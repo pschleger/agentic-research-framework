@@ -132,7 +132,7 @@ Stop at the first failure.
 The test cases are in [`fixtures/`](fixtures/), one folder per case, each with a `case.toml`, a design file and the expected output. Only the fields listed in each `expected.json` are compared, so hashes are not checked. Run them with:
 
 ```
-python3 tools/run_fixtures.py packs/covering-designs -- path/to/checker
+uv run --project server arf-selftest packs/covering-designs -- path/to/checker
 ```
 
 The 17 cases cover valid designs at and below the size to beat, the lexicographic ordering of uncovered subsets, a design missing exactly one subset, each malformed reason, header mismatch, relabelling, repeated blocks, block order, the t = 1 case, the lower-bound alarm and Windows line endings. During drafting the expected outputs were confirmed with a throwaway implementation, which is not part of this repository.

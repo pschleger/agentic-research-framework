@@ -22,7 +22,7 @@ runner_command = ""        # the crash-injecting test runner; to be built
 runner_sha256 = ""
 
 [checker.oracle_exit_codes]
-# The oracle's own exit codes, used by tools/run_fixtures.py and the test runner.
+# The oracle's own exit codes, used by the checker self-test and the test runner.
 0 = "outcome"
 2 = "alarm"                # the log broke the source contract; a test-runner bug
 3 = "error"

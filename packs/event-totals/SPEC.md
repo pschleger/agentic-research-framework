@@ -186,7 +186,7 @@ On exit code 2, the program prints `{"error": "horizon_violation", "id": ..., "f
 The test cases are in [`fixtures/`](fixtures/), one folder per case. Each has a `case.toml` with a description, the command-line arguments and the expected exit code, plus the input log and the expected output. Run them with:
 
 ```
-python3 tools/run_fixtures.py packs/event-totals -- python3 path/to/oracle.py
+uv run --project server arf-selftest packs/event-totals -- python3 path/to/oracle.py
 ```
 
 The 20 cases cover empty logs, duplicates, conflicts, the midnight boundary, net-zero days, wrong types (`10.5`, `true`, `NaN`, repeated keys), blank and truncated lines, the byte-length limit on IDs, the amount bounds, extra fields, both sides of the horizon boundary, and prefix mode. During drafting the expected outputs were confirmed with a throwaway implementation, which is not part of this repository.

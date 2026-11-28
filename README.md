@@ -43,8 +43,8 @@ python3 -m pytest -q ledger/tests
 Run a pack's fixtures against an oracle or a checker written from its spec:
 
 ```
-python3 tools/run_fixtures.py packs/covering-designs -- path/to/checker
-python3 tools/run_fixtures.py packs/event-totals -- python3 path/to/oracle.py
+uv run --project server arf-selftest packs/covering-designs -- path/to/checker
+uv run --project server arf-selftest packs/event-totals -- python3 path/to/oracle.py
 ```
 
 The runner prints PASS or FAIL for each case with the differences, and exits non-zero if any case fails.
