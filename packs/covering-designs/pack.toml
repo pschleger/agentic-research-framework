@@ -14,8 +14,10 @@ claim_format = "A design file in the format of SPEC.md, B.2, with its cell."
 
 [checker]
 # Written blind by two checker-author agents from SPEC.md, Part 2, and cross-checked (acceptance rule 3).
-command = ""               # for example "./checker"; fill in when written
+command = ["{checker}", "--cell", "{cell}", "--record", "{size_to_beat}", "--lower", "{lower}", "--design", "{candidate}"]
+path = "checker"           # the frozen checker's file
 sha256 = ""                # frozen hash; also the checker version in every CheckRun
+score_field = "blocks"
 
 [checker.exit_codes]
 # The checker's exit codes mapped onto the core verdict set.
@@ -37,7 +39,13 @@ covering_repository_snapshot_date = ""
 starting_designs = "baseline/starting"    # tiers 1 and 2
 reserve_designs = ""       # tier 1 only; store outside anything agents can read
 
+[review]
+required = 0
+
 [score]
+per_instance = "blocks"    # block count of the best verified design
+aggregate = "sum"
+better = "lower"
 primary = "best_verified_block_count"
 per_cell = "blocks_saved"  # starting size minus best verified size
 
@@ -47,10 +55,27 @@ solvers = []               # pinned SAT and ILP solvers, with versions
 papers_bundle = ""         # frozen bundle of key construction papers
 size_caps = { max_t_subsets = 1000000000, max_marking_ops = 10000000000 }
 
-[tiers]
-calibration = { cells = 3, tokens_per_cell_per_agent_arm = [20000, 40000] }
-benchmark = { cells = 24, selection_seed = "" }
-stretch = { starting = "snapshot records" }
+# Cells small enough to solve in seconds; the tier new users run first.
+[tiers.smoke]
+instances = [
+  { id = "c-5-3-2", params = { cell = "5,3,2", size_to_beat = 5, lower = 4 }, starting = "baseline/starting/smoke-5-3-2.txt" },
+  { id = "c-7-3-2", params = { cell = "7,3,2", size_to_beat = 9, lower = 7 }, starting = "baseline/starting/smoke-7-3-2.txt" },
+]
+
+# Instances for the tiers below are selected at the freeze date.
+[tiers.calibration]
+instances = []
+cells = 3
+tokens_per_cell_per_agent_arm = [20000, 40000]
+
+[tiers.benchmark]
+instances = []
+cells = 24
+selection_seed = ""
+
+[tiers.stretch]
+instances = []
+starting = "snapshot records"
 
 [access]
 agents_read = ["SPEC.md", "fixtures", "checker", "baseline/starting"]

@@ -1,0 +1,276 @@
+"""Problem pack manifests.
+
+A pack is a directory holding `pack.toml`, a specification, fixtures and a
+checker. The core never interprets a pack's instance parameters: it fills them
+into the checker's command template and runs the result as an argv list.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .ledger.interface import VERDICTS
+
+PLACEHOLDER = re.compile(r"\{(\w+)\}")
+CHECK_BUILTINS = {"candidate", "checker", "pack"}
+REPRODUCE_BUILTINS = {"candidate", "trace", "checker", "pack"}
+AGGREGATES = ("sum", "min", "max")
+DIRECTIONS = ("lower", "higher")
+
+REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
+    "pack": ("name", "version", "spec"),
+    "target": ("version", "statement", "claim_format"),
+    "checker": ("command", "sha256", "path", "exit_codes"),
+    "self_test": ("fixtures",),
+    "score": ("per_instance", "aggregate", "better"),
+    "access": ("agents_read", "agents_run", "withheld"),
+}
+
+
+class PackError(Exception):
+    """A pack manifest does not conform. `problems` lists every fault found."""
+
+    def __init__(self, root: Path, problems: list[str]) -> None:
+        self.root = root
+        self.problems = problems
+        super().__init__(f"{root}: " + "; ".join(problems))
+
+
+@dataclass(frozen=True)
+class Instance:
+    id: str
+    params: dict[str, Any]
+    starting: Path | None
+
+
+def _fill(template: list[str], values: dict[str, Any]) -> list[str]:
+    """Substitute placeholders. Each template element stays one argv element
+    whatever the value contains."""
+    return [PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), part) for part in template]
+
+
+def _is_argv(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(v, str) for v in value)
+
+
+class Pack:
+    def __init__(self, root: Path, manifest: dict[str, Any]) -> None:
+        self.root = root
+        self.manifest = manifest
+        self.name: str = manifest["pack"]["name"]
+        self.version: str = manifest["pack"]["version"]
+        self.spec_path: Path = root / manifest["pack"]["spec"]
+        target = manifest["target"]
+        self.target_version: int = target["version"]
+        self.statement: str = target["statement"]
+        self.claim_format: str = target["claim_format"]
+        checker = manifest["checker"]
+        self.command: list[str] = list(checker["command"])
+        self.checker_path: Path = root / checker["path"]
+        self.checker_sha256: str = checker["sha256"]
+        self.score_field: str | None = checker.get("score_field")
+        self.exit_codes: dict[str, str] = dict(checker["exit_codes"])
+        self.fixtures_path: Path = root / manifest["self_test"]["fixtures"]
+        review = manifest.get("review", {})
+        self.required_reviews: int = review.get("required", 0)
+        self.reproduce: list[str] | None = review.get("reproduce")
+        self.aggregate: str = manifest["score"]["aggregate"]
+        self.better: str = manifest["score"]["better"]
+        self.baseline_rev: str = str(manifest.get("baseline", {}).get("revision", ""))
+        self._tiers: dict[str, list[Instance]] = {
+            tier: [Instance(i["id"], dict(i.get("params", {})),
+                            root / i["starting"] if i.get("starting") else None)
+                   for i in table.get("instances", [])]
+            for tier, table in manifest.get("tiers", {}).items()
+        }
+
+    # ---- instances ----------------------------------------------------
+    def tiers(self) -> list[str]:
+        return list(self._tiers)
+
+    def instances(self, tier: str) -> list[Instance]:
+        if tier not in self._tiers:
+            raise KeyError(f"pack {self.name} has no tier {tier!r}")
+        return list(self._tiers[tier])
+
+    def instance(self, instance_id: str) -> Instance:
+        for instances in self._tiers.values():
+            for inst in instances:
+                if inst.id == instance_id:
+                    return inst
+        raise KeyError(f"pack {self.name} has no instance {instance_id!r}")
+
+    def required_reviews_for(self, tier: str) -> int:
+        return self.manifest["tiers"][tier].get("required_reviews", self.required_reviews)
+
+    # ---- command lines ------------------------------------------------
+    def check_argv(self, instance_id: str, candidate: Path, command: list[str] | None = None,
+                   checker: Path | None = None) -> list[str]:
+        """The checker's argv for one instance and candidate file. `command` and
+        `checker` replace the manifest's template and checker file, for a
+        checker held outside the pack."""
+        values = {**self.instance(instance_id).params, "candidate": candidate,
+                  "checker": checker or self.checker_path, "pack": self.root}
+        return _fill(command or self.command, values)
+
+    def selftest_argv(self, command: list[str] | None = None,
+                      checker: Path | None = None) -> list[str]:
+        """The command the self-test runs: the template up to and including
+        `{checker}`. Each fixture case supplies the remaining arguments."""
+        template = command or self.command
+        end = next(i for i, part in enumerate(template) if "{checker}" in part) + 1
+        return _fill(template[:end], {"checker": checker or self.checker_path, "pack": self.root})
+
+    def reproduce_argv(self, candidate: Path, trace: Path) -> list[str] | None:
+        if self.reproduce is None:
+            return None
+        return _fill(self.reproduce, {"candidate": candidate, "trace": trace,
+                                      "checker": self.checker_path, "pack": self.root})
+
+    def verdict_for(self, exit_code: int) -> str:
+        return self.exit_codes.get(str(exit_code), "error")
+
+    # ---- revisions ----------------------------------------------------
+    def content_hash(self) -> str:
+        """SHA-256 over the manifest and the specification."""
+        digest = hashlib.sha256()
+        for path in (self.root / "pack.toml", self.spec_path):
+            digest.update(path.read_bytes())
+        return digest.hexdigest()
+
+    def fixture_rev(self) -> str:
+        """SHA-256 over every fixture file's relative path and bytes."""
+        digest = hashlib.sha256()
+        for path in sorted(p for p in self.fixtures_path.rglob("*") if p.is_file()):
+            digest.update(path.relative_to(self.fixtures_path).as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+        return digest.hexdigest()
+
+
+def _placeholders(template: list[str]) -> set[str]:
+    return {name for part in template for name in PLACEHOLDER.findall(part)}
+
+
+def _problems(root: Path, m: dict[str, Any]) -> list[str]:
+    problems: list[str] = []
+    for table, keys in REQUIRED_KEYS.items():
+        if not isinstance(m.get(table), dict):
+            problems.append(f"missing table [{table}]")
+            continue
+        for key in keys:
+            if key not in m[table]:
+                problems.append(f"[{table}] is missing {key}")
+
+    pack, target, checker = m.get("pack", {}), m.get("target", {}), m.get("checker", {})
+    if "spec" in pack and not (root / str(pack["spec"])).is_file():
+        problems.append(f"[pack] spec {pack['spec']!r} is not a file")
+    if "version" in target and not isinstance(target["version"], int):
+        problems.append("[target] version must be an integer")
+
+    instances: list[dict[str, Any]] = []
+    tiers = m.get("tiers", {})
+    if not isinstance(tiers, dict) or not tiers:
+        problems.append("no [tiers.<name>] table")
+        tiers = {}
+    seen: set[str] = set()
+    for tier, table in tiers.items():
+        entries = table.get("instances") if isinstance(table, dict) else None
+        if not isinstance(entries, list):
+            problems.append(f"[tiers.{tier}] is missing instances")
+            continue
+        for inst in entries:
+            if not isinstance(inst, dict) or not isinstance(inst.get("id"), str):
+                problems.append(f"[tiers.{tier}] has an instance without an id")
+                continue
+            if inst["id"] in seen:
+                problems.append(f"instance id {inst['id']!r} is used more than once")
+            seen.add(inst["id"])
+            if not isinstance(inst.get("params", {}), dict):
+                problems.append(f"instance {inst['id']}: params must be a table")
+                continue
+            if inst.get("starting") and not (root / inst["starting"]).is_file():
+                problems.append(f"instance {inst['id']}: starting {inst['starting']!r} is not a file")
+            instances.append(inst)
+
+    if "command" in checker:
+        if not _is_argv(checker["command"]):
+            problems.append("[checker] command must be a non-empty list of strings")
+        else:
+            names = _placeholders(checker["command"])
+            if "checker" not in names:
+                problems.append("[checker] command does not use {checker}")
+            if "candidate" not in names:
+                problems.append("[checker] command does not use {candidate}")
+            for name in sorted(names - CHECK_BUILTINS):
+                lacking = [i["id"] for i in instances if name not in i.get("params", {})]
+                if lacking or not instances:
+                    where = ", ".join(lacking) if lacking else "any instance"
+                    problems.append(f"[checker] command placeholder {{{name}}} "
+                                    f"is not a parameter of {where}")
+    for key in ("sha256", "path"):
+        if key in checker and not isinstance(checker[key], str):
+            problems.append(f"[checker] {key} must be a string")
+    codes = checker.get("exit_codes")
+    if isinstance(codes, dict):
+        for code, verdict in codes.items():
+            if verdict not in VERDICTS:
+                problems.append(f"[checker.exit_codes] {code} maps to unknown verdict {verdict!r}")
+    elif "exit_codes" in checker:
+        problems.append("[checker.exit_codes] must be a table")
+
+    review = m.get("review", {})
+    if not isinstance(review.get("required", 0), int):
+        problems.append("[review] required must be an integer")
+    if "reproduce" in review:
+        if not _is_argv(review["reproduce"]):
+            problems.append("[review] reproduce must be a non-empty list of strings")
+        else:
+            for name in sorted(_placeholders(review["reproduce"]) - REPRODUCE_BUILTINS):
+                problems.append(f"[review] reproduce placeholder {{{name}}} is not known")
+
+    score = m.get("score", {})
+    if "aggregate" in score and score["aggregate"] not in AGGREGATES:
+        problems.append(f"[score] aggregate must be one of {', '.join(AGGREGATES)}")
+    if "better" in score and score["better"] not in DIRECTIONS:
+        problems.append(f"[score] better must be one of {', '.join(DIRECTIONS)}")
+    return problems
+
+
+def load_pack(root: str | Path) -> Pack:
+    """Load and validate a pack. Raise PackError listing every problem found."""
+    root = Path(root)
+    manifest_path = root / "pack.toml"
+    try:
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise PackError(root, [f"cannot read pack.toml: {exc}"]) from exc
+    problems = _problems(root, manifest)
+    if problems:
+        raise PackError(root, problems)
+    return Pack(root, manifest)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """arf-pack-validate PACK_DIR...: print each pack's problems; exit 1 if any."""
+    dirs = sys.argv[1:] if argv is None else argv
+    if not dirs:
+        print("usage: arf-pack-validate PACK_DIR...", file=sys.stderr)
+        return 2
+    failed = False
+    for d in dirs:
+        try:
+            load_pack(d)
+        except PackError as exc:
+            failed = True
+            print(f"{d}: does not conform")
+            for problem in exc.problems:
+                print(f"  - {problem}")
+        else:
+            print(f"{d}: ok")
+    return 1 if failed else 0

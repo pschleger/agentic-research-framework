@@ -24,6 +24,8 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "Defect": ("attempt_id", "attempt_revision", "root_cause", "stage_caught", "minimal_trace"),
 }
 
+VERDICTS = ("accepted", "unmet", "rejected_with_counterexample", "malformed", "alarm", "error")
+
 ATTEMPT_STATES = ("open", "candidate", "in_review", "verified", "accepted",
                   "refuted", "known", "closed", "expired")
 

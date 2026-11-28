@@ -1,0 +1,52 @@
+# Toy pack for the server's own tests. The claim is a text file holding one integer.
+
+[pack]
+name = "toy-pack"
+version = "0.1.0"
+spec = "SPEC.md"
+
+[target]
+version = 1
+statement = "An integer at or above the floor and below the number to beat."
+claim_format = "A text file holding one integer."
+
+[checker]
+command = ["python3", "{checker}", "--beat", "{beat}", "--floor", "{floor}", "--candidate", "{candidate}"]
+path = "checker.py"
+sha256 = ""
+score_field = "score"
+
+[checker.exit_codes]
+0 = "accepted"
+1 = "unmet"
+2 = "rejected_with_counterexample"
+3 = "malformed"
+4 = "alarm"
+
+[self_test]
+fixtures = "fixtures"
+
+[review]
+required = 0
+
+[tiers.smoke]
+instances = [
+  { id = "i1", params = { beat = 10, floor = 3 } },
+  { id = "i2", params = { beat = "5 ; rm", floor = 1 } },
+]
+
+[tiers.review]
+required_reviews = 2
+instances = [
+  { id = "r1", params = { beat = 10, floor = 3 } },
+]
+
+[score]
+per_instance = "the integer"
+aggregate = "sum"
+better = "lower"
+
+[access]
+agents_read = ["SPEC.md", "fixtures", "checker.py"]
+agents_run = ["checker.py"]
+withheld = []

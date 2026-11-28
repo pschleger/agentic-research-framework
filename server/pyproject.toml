@@ -5,6 +5,9 @@ description = "Ledger service core for the agentic research framework"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+arf-pack-validate = "arf.pack:main"
+
 [dependency-groups]
 dev = ["pytest"]
 
