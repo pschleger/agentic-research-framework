@@ -105,17 +105,23 @@ class FileLedger:
         return events
 
     def _log(self, op: str, kind: str, entity_id: str, actor: Actor, **payload: Any) -> None:
+        """Append an event. Every operation logs after its checks pass and
+        before it changes state, so an event that cannot be written leaves the
+        ledger as it was."""
         prev = event_hash(self._events[-1]) if self._events else ""
         event = {"seq": len(self._events) + 1, "prev": prev, "op": op, "kind": kind,
                  "id": entity_id, "actor": {"id": actor.id, "role": actor.role},
                  **copy.deepcopy(payload)}
-        self._events.append(event)
-        if not self._replaying:
+        try:
             line = (json.dumps(event, sort_keys=True) + "\n").encode("utf-8")
+        except TypeError as exc:
+            raise ValueError(f"a ledger value cannot be written as JSON: {exc}") from exc
+        if not self._replaying:
             with self.events_path.open("ab") as f:
                 f.write(line)
                 f.flush()
                 os.fsync(f.fileno())
+        self._events.append(event)
 
     def replay(self, events: Iterable[dict[str, Any]]) -> None:
         """Re-apply events through the same guarded operations. A replay that
@@ -141,7 +147,7 @@ class FileLedger:
                 elif op == "update":
                     self.update(e["kind"], e["id"], e["data"], actor)
                 elif op == "freeze_checker":
-                    self.freeze_checker(e["id"], e["draft_id"], actor)
+                    self.freeze_checker(e["id"], e["draft_id"], actor, _checker_id=e["checker_id"])
                 elif op == "set_target_state":
                     self.set_target_state(e["id"], e["to"], actor)
                 elif op == "approve_target":
@@ -157,9 +163,9 @@ class FileLedger:
         return [copy.deepcopy(e) for e in self._events]
 
     # ---- writes -------------------------------------------------------
-    def _new_id(self, kind: str) -> str:
-        self._counter += 1
-        return f"{kind.lower()}-{self._counter:06d}"
+    def _next_id(self, kind: str) -> str:
+        """The ID the next new entity takes. The counter moves when it is stored."""
+        return f"{kind.lower()}-{self._counter + 1:06d}"
 
     def _stored(self, kind: str, entity_id: str) -> dict[str, Any]:
         try:
@@ -167,11 +173,9 @@ class FileLedger:
         except KeyError:
             raise KeyError(f"no {kind} with id {entity_id!r}") from None
 
-    def _store(self, kind: str, fields: dict[str, Any], actor: Actor,
-               _id: str | None = None) -> dict[str, Any]:
-        entity_id = _id or self._new_id(kind)
-        if _id:  # keep the counter ahead of replayed IDs
-            self._counter = max(self._counter, int(_id.rsplit("-", 1)[1]))
+    def _store(self, kind: str, entity_id: str, fields: dict[str, Any],
+               actor: Actor) -> dict[str, Any]:
+        self._counter = max(self._counter, int(entity_id.rsplit("-", 1)[1]))
         record = {"id": entity_id, **copy.deepcopy(fields),
                   "created_by": {"id": actor.id, "role": actor.role}}
         self._entities[kind][entity_id] = record
@@ -216,11 +220,12 @@ class FileLedger:
             holder = actor.id if actor.role == "worker" else None
             extra.update(revision=1, state="open", author=holder, claimed_by=holder)
 
-        record = self._store(kind, {**fields, **extra}, actor, _id)
+        entity_id = _id or self._next_id(kind)
+        self._log("create", kind, entity_id, actor, data=fields)
+        record = self._store(kind, entity_id, {**fields, **extra}, actor)
         if kind == "Attempt":
-            self._revisions[record["id"]] = [copy.deepcopy(record)]
-        self._log("create", kind, record["id"], actor, data=fields)
-        return record["id"]
+            self._revisions[entity_id] = [copy.deepcopy(record)]
+        return entity_id
 
     def _set_attempt(self, attempt_id: str, **changes: Any) -> None:
         """Change bookkeeping fields on an attempt and its current revision."""
@@ -236,11 +241,11 @@ class FileLedger:
         forbidden = REVISION_FIXED & set(changes)
         if forbidden:
             raise ValueError(f"cannot change {', '.join(sorted(forbidden))}")
+        self._log("revise", "Attempt", attempt_id, actor, data=changes)
         new = {**copy.deepcopy(att), **copy.deepcopy(changes),
                "revision": att["revision"] + 1, "author": actor.id}
         self._entities["Attempt"][attempt_id] = new
         self._revisions[attempt_id].append(copy.deepcopy(new))
-        self._log("revise", "Attempt", attempt_id, actor, data=changes)
         return new["revision"]
 
     def claim_attempt(self, attempt_id: str, actor: Actor) -> None:
@@ -254,8 +259,8 @@ class FileLedger:
         changes = {"claimed_by": actor.id}
         if att["author"] is None:
             changes["author"] = actor.id
-        self._set_attempt(attempt_id, **changes)
         self._log("claim", "Attempt", attempt_id, actor)
+        self._set_attempt(attempt_id, **changes)
 
     def release_attempt(self, attempt_id: str, actor: Actor) -> None:
         att = self._stored("Attempt", attempt_id)
@@ -263,8 +268,8 @@ class FileLedger:
             _refuse("only the coordinator or the ledger service releases an attempt")
         if att["state"] != "open":
             _refuse("only an open attempt can be released")
-        self._set_attempt(attempt_id, claimed_by=None)
         self._log("release", "Attempt", attempt_id, actor)
+        self._set_attempt(attempt_id, claimed_by=None)
 
     def update(self, kind: str, entity_id: str, changes: dict[str, Any], actor: Actor) -> None:
         record = self._stored(kind, entity_id)
@@ -284,21 +289,22 @@ class FileLedger:
                 _refuse("only the worker that holds the attempt changes its claim")
             if guards.current_candidate(self, record) is not None:
                 _refuse("a revision with a candidate is immutable; revise the attempt")
+        self._log("update", kind, entity_id, actor, data=changes)
         if kind == "Attempt":
             self._set_attempt(entity_id, **changes)
         else:
             record.update(copy.deepcopy(changes))
-        self._log("update", kind, entity_id, actor, data=changes)
 
     def transition(self, attempt_id: str, name: str, evidence: dict[str, Any],
                    actor: Actor) -> str:
         att = self._stored("Attempt", attempt_id)
         guards.check(self, att, name, evidence, actor)
-        self._set_attempt(attempt_id, state=name)
         self._log("transition", "Attempt", attempt_id, actor, to=name, evidence=evidence)
+        self._set_attempt(attempt_id, state=name)
         return name
 
-    def freeze_checker(self, target_id: str, draft_id: str, actor: Actor) -> str:
+    def freeze_checker(self, target_id: str, draft_id: str, actor: Actor,
+                       _checker_id: str | None = None) -> str:
         """Freeze a draft as the target's checker. Allowed once per target
         version, by the human owner. Until then, claims on the target cannot
         reach verified. The Checker's authors are the authors of every draft
@@ -326,15 +332,16 @@ class FileLedger:
                                   target_version=target["version"]):
                 if self.query("Artifact", attempt_id=att["id"], kind="candidate"):
                     _refuse("a candidate already exists for this target version")
-        checker = self._store("Checker", {
+        checker_id = _checker_id or self._next_id("Checker")
+        self._log("freeze_checker", "Target", target_id, actor, draft_id=draft_id,
+                  checker_id=checker_id)
+        self._store("Checker", checker_id, {
             "pack": target["pack"], "target_id": target_id,
             "target_version": target["version"], "sha256": draft["sha256"],
             "command": draft["command"], "authors": authors, "draft_id": draft_id}, actor)
-        target.update(checker_hash=draft["sha256"], checker_id=checker["id"])
+        target.update(checker_hash=draft["sha256"], checker_id=checker_id)
         target["state"] = "active" if target.get("approved_by") else "checker_frozen"
-        self._log("freeze_checker", "Target", target_id, actor, draft_id=draft_id,
-                  checker_id=checker["id"])
-        return checker["id"]
+        return checker_id
 
     def set_target_state(self, target_id: str, state: str, actor: Actor) -> None:
         target = self._stored("Target", target_id)
@@ -347,8 +354,8 @@ class FileLedger:
             _refuse(f"role {actor.role!r} may not move a target to {state}")
         if TARGET_STATES.index(state) <= TARGET_STATES.index(target["state"]):
             _refuse(f"a target moves forward only: it is {target['state']}")
-        target["state"] = state
         self._log("set_target_state", "Target", target_id, actor, to=state)
+        target["state"] = state
 
     def approve_target(self, target_id: str, actor: Actor) -> None:
         """Record the human owner's approval of a branch target. An approved
@@ -358,17 +365,17 @@ class FileLedger:
             _refuse("only the human owner approves a branch target")
         if target["role"] != "branch":
             _refuse("only a branch target is approved")
+        self._log("approve_target", "Target", target_id, actor)
         target["approved_by"] = actor.id
         if target["state"] == "checker_frozen":
             target["state"] = "active"
-        self._log("approve_target", "Target", target_id, actor)
 
     def mark_reproduced(self, defect_id: str, actor: Actor) -> None:
         defect = self._stored("Defect", defect_id)
         if actor.role != "service":
             _refuse("only the ledger service marks a Defect reproduced")
-        defect["reproduced"] = True
         self._log("mark_reproduced", "Defect", defect_id, actor)
+        defect["reproduced"] = True
 
     # ---- artifacts ----------------------------------------------------
     def artifact_path(self, sha256: str) -> pathlib.Path:

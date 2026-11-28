@@ -307,3 +307,45 @@ def test_every_operation_replays(tmp_path):
         assert fresh.query(kind) == led.query(kind)
     assert fresh.get("Attempt", att, 1) == led.get("Attempt", att, 1)
     assert FileLedger(led.root).export() == led.export()
+
+
+def test_reproduced_defect_blocks_verification(tmp_path):
+    led, _, _, att = build(tmp_path, required_reviews=2)
+    rev, digest = add_candidate(led, att)
+    to_review(led, att)
+    led.create("CheckRun", checkrun_fields(att, rev, digest), SERVICE)
+    for ref in (REF_A, Actor("ref-b", "referee")):
+        add_review(led, att, rev, digest, ref)
+    defect = add_defect(led, att, rev, actor=Actor("ref-c", "referee"), reproduce=False)
+    led.mark_reproduced(defect, SERVICE)
+    with pytest.raises(GuardError, match="reproduced defect"):
+        led.transition(att, "verified", {}, SERVICE)
+
+
+def test_failed_append_leaves_no_state(tmp_path):
+    led, target, run, att = build(tmp_path)
+    before = led.export()
+    led.events_path.chmod(0o444)
+    try:
+        with pytest.raises(OSError):
+            new_attempt(led, run, target)
+        with pytest.raises(OSError):
+            led.update("Run", run, {"mode": "hands_on"}, OWNER)
+    finally:
+        led.events_path.chmod(0o644)
+    assert led.export() == before
+    assert len(led.query("Attempt")) == 1 and led.get("Run", run)["mode"] == "autonomous"
+    second = new_attempt(led, run, target)  # the ledger keeps working
+    reopened = FileLedger(led.root)
+    assert reopened.export() == led.export()
+    assert reopened.get("Attempt", second) == led.get("Attempt", second)
+
+
+def test_value_that_is_not_json_is_refused_cleanly(tmp_path):
+    led, _, _, att = build(tmp_path)
+    before = led.export()
+    with pytest.raises(ValueError, match="JSON"):
+        led.transition(att, "closed", {"blocker_artifact": b"raw bytes"}, WORKER)
+    assert led.export() == before and led.get("Attempt", att)["state"] == "open"
+    assert led.transition(att, "closed", {"blocker_artifact": "abc"}, WORKER) == "closed"
+    assert FileLedger(led.root).export() == led.export()

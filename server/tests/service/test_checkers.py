@@ -107,8 +107,10 @@ def test_compare_checkers_reports_drafts_and_disagreements(svc, unfrozen):
     a, b = two_drafts(svc, unfrozen["target_id"], second="wrong")
     report = svc.compare_checkers(COORD, unfrozen["target_id"])
     assert report["drafts"] == [
-        {"draft_id": a["draft_id"], "author": "author-1", "self_test": a["self_test"]},
-        {"draft_id": b["draft_id"], "author": "author-2", "self_test": b["self_test"]}]
+        {"draft_id": a["draft_id"], "author": "author-1", "sha256": a["sha256"],
+         "command": TOY_COMMAND, "self_test": a["self_test"]},
+        {"draft_id": b["draft_id"], "author": "author-2", "sha256": b["sha256"],
+         "command": TOY_COMMAND, "self_test": b["self_test"]}]
     (found,) = report["disagreements"]
     assert found["case"] == "T02"
     assert found["a"]["draft_id"] == a["draft_id"] and found["b"]["draft_id"] == b["draft_id"]

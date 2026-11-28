@@ -122,7 +122,8 @@ def check(view, attempt: dict[str, Any], to_state: str, evidence: dict[str, Any]
 def binding_rule(view, attempt: dict[str, Any]) -> None:
     """A passing CheckRun and the required Reviews must match the attempt as it
     stands now: revision, candidate digest, frozen checker, frozen baseline and
-    fixtures. The CheckRun must be the ledger service's own."""
+    fixtures. The CheckRun must be the ledger service's own, and no reproduced
+    defect may stand against the current revision."""
     run = view.get("Run", attempt["run_id"])
     target = view.get("Target", attempt["target_id"])
     _require(target["version"] == attempt["target_version"],
@@ -133,6 +134,8 @@ def binding_rule(view, attempt: dict[str, Any]) -> None:
              "an author of the checker also produced this attempt (acceptance rule 3)")
     _require(current_candidate(view, attempt) is not None,
              "no candidate artifact for the current revision")
+    _require(not has_reproduced_defect(view, attempt),
+             "a reproduced defect stands against the current revision")
 
     passing = [
         c for c in view.query("CheckRun", attempt_id=attempt["id"])

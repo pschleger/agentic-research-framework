@@ -34,15 +34,16 @@ def _compared_keys(case_dir: Path, a: dict | None, b: dict | None) -> list[str]:
 def cross_check(pack: Pack, draft_a: Path, draft_b: Path, extra_cases: Sequence[Path] = (),
                 command_a: list[str] | None = None, command_b: list[str] | None = None,
                 timeout: float = 60.0) -> list[Disagreement]:
-    """Run both drafts on every fixture case and every extra case directory.
-    `command_a` and `command_b` are the drafts' own command templates; the
-    pack's template is used when they are omitted."""
-    argv_a = pack.selftest_argv(command_a, checker=Path(draft_a))
-    argv_b = pack.selftest_argv(command_b, checker=Path(draft_b))
+    """Run both drafts on every fixture case and every extra case directory,
+    each in an empty directory with a minimal environment. `command_a` and
+    `command_b` are the drafts' own command templates; the pack's template is
+    used when they are omitted."""
+    argv_a = pack.selftest_argv(command_a, checker=Path(draft_a).resolve())
+    argv_b = pack.selftest_argv(command_b, checker=Path(draft_b).resolve())
     found = []
     for case in [*case_dirs(pack.fixtures_path), *map(Path, extra_cases)]:
-        exit_a, out_a, problems_a = run_program(case, argv_a, timeout)
-        exit_b, out_b, problems_b = run_program(case, argv_b, timeout)
+        exit_a, out_a, problems_a = run_program(case, argv_a, timeout, isolated=True)
+        exit_b, out_b, problems_b = run_program(case, argv_b, timeout, isolated=True)
         keys = _compared_keys(case, out_a, out_b)
         same = (exit_a == exit_b and (out_a is None) == (out_b is None)
                 and all((out_a or {}).get(k) == (out_b or {}).get(k)

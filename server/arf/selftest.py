@@ -21,6 +21,7 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,15 +41,25 @@ def case_dirs(fixtures_dir: Path, only: set[str] | None = None) -> list[Path]:
     return [c for c in cases if only is None or c.name in only]
 
 
-def run_program(case_dir: Path, command: list[str],
-                timeout: float) -> tuple[int | None, dict | None, list[str]]:
+def run_program(case_dir: Path, command: list[str], timeout: float,
+                isolated: bool = False) -> tuple[int | None, dict | None, list[str]]:
     """Run `command` with the case's arguments. Return the exit code, the parsed
-    output object, and any problems that kept either from being obtained."""
+    output object, and any problems that kept either from being obtained.
+    `isolated` runs the program in an empty temporary directory with a minimal
+    environment, as the verifier runs a frozen checker; the command must then
+    name its program by absolute path."""
     case_dir = case_dir.resolve()
     spec = tomllib.loads((case_dir / "case.toml").read_text(encoding="utf-8"))
     args = [a.replace("{dir}", str(case_dir)) for a in spec["args"]]
     try:
-        proc = subprocess.run(command + args, capture_output=True, timeout=timeout)
+        if isolated:
+            from .verifier import minimal_environment
+            with tempfile.TemporaryDirectory(prefix="arf-selftest-") as tmp:
+                proc = subprocess.run(command + args, capture_output=True, timeout=timeout,
+                                      cwd=tmp, env=minimal_environment(),
+                                      stdin=subprocess.DEVNULL)
+        else:
+            proc = subprocess.run(command + args, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None, None, [f"timed out after {timeout:g}s"]
     except OSError as exc:
@@ -62,10 +73,11 @@ def run_program(case_dir: Path, command: list[str],
     return proc.returncode, output, []
 
 
-def run_case(case_dir: Path, command: list[str], timeout: float) -> CaseResult:
+def run_case(case_dir: Path, command: list[str], timeout: float,
+             isolated: bool = False) -> CaseResult:
     spec = tomllib.loads((case_dir / "case.toml").read_text(encoding="utf-8"))
     expected = json.loads((case_dir / "expected.json").read_text(encoding="utf-8"))
-    exit_code, output, problems = run_program(case_dir, command, timeout)
+    exit_code, output, problems = run_program(case_dir, command, timeout, isolated)
     if exit_code is not None and exit_code != spec["expected_exit"]:
         problems.insert(0, f"exit code {exit_code}, expected {spec['expected_exit']}")
     if output is not None:
@@ -79,8 +91,9 @@ def run_case(case_dir: Path, command: list[str], timeout: float) -> CaseResult:
 
 
 def run_fixtures(fixtures_dir: Path, command: list[str], timeout: float = 60.0,
-                 only: set[str] | None = None) -> list[CaseResult]:
-    return [run_case(case, command, timeout) for case in case_dirs(fixtures_dir, only)]
+                 only: set[str] | None = None, isolated: bool = False) -> list[CaseResult]:
+    return [run_case(case, command, timeout, isolated)
+            for case in case_dirs(fixtures_dir, only)]
 
 
 def main(argv: list[str] | None = None) -> int:

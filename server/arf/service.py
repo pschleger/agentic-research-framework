@@ -29,6 +29,11 @@ SERVICE = Actor("ledger-service", "service")
 REFEREE_KINDS = ("Attempt", "Artifact", "CheckRun", "Target")
 REFEREE_ARTIFACT_KINDS = ("candidate", "check_output")
 
+# What the worker of an attempt may open: its own work, the checker's output,
+# and the trace and reproduction of a defect filed against it.
+WORKER_ARTIFACT_KINDS = ("candidate", "check_output", "self_check_output", "blocker",
+                         "defect_trace", "reproduce_output")
+
 RELATIONS = ("special_case", "weaker_claim", "generalization", "related_question")
 
 # Tool name -> roles it is for.
@@ -81,6 +86,17 @@ class LedgerService:
 
     def _run_pack(self, run: dict[str, Any]) -> Pack:
         return self.pack(run["pack"])
+
+    def _frozen_pack(self, run: dict[str, Any]) -> Pack:
+        """The run's pack, for executing anything that decides a verdict. The
+        manifest and specification must be those recorded when the run started:
+        the exit-code map, instance parameters and commands are part of the
+        check as much as the checker file is."""
+        pack = self._run_pack(run)
+        _require(pack.content_hash() == run["pack_hash"],
+                 f"the pack has changed since run {run['id']} started: its manifest or "
+                 "specification no longer matches the hash the run recorded")
+        return pack
 
     def _held_attempt(self, actor: Actor, attempt_id: str) -> dict[str, Any]:
         """The attempt, if `actor` is the worker that holds it."""
@@ -250,8 +266,9 @@ class LedgerService:
                                         command_b=b["command"], timeout=self.check_timeout)
                 disagreements += [{"case": d.case, "a": {"draft_id": a["id"], **d.a},
                                    "b": {"draft_id": b["id"], **d.b}} for d in found]
-        return {"drafts": [{"draft_id": d["id"], "author": d["author"],
-                            "self_test": d.get("self_test")} for d in drafts],
+        return {"drafts": [{"draft_id": d["id"], "author": d["author"], "sha256": d["sha256"],
+                            "command": d["command"], "self_test": d.get("self_test")}
+                           for d in drafts],
                 "disagreements": disagreements}
 
     @tool("coordinator")
@@ -370,10 +387,15 @@ class LedgerService:
         pack = self.pack(target["pack"])
         problems = pack.command_problems(command)
         _require(not problems, "the checker command cannot be used: " + "; ".join(problems))
+        # A scoring target's checker runs under the command the pack declares, so
+        # the frozen hash covers everything the check executes.
+        _require(target["role"] != "scoring" or list(command) == pack.command,
+                 "a scoring target's checker runs under the manifest's [checker] command: "
+                 f"{pack.command}")
         digest = self.ledger.put_artifact(bytes(data))
         with self._draft_file(digest) as path:
             results = run_fixtures(pack.fixtures_path, pack.selftest_argv(command, checker=path),
-                                   timeout=self.check_timeout)
+                                   timeout=self.check_timeout, isolated=True)
         self_test = {"passed": sum(r.passed for r in results),
                      "failed": [r.name for r in results if not r.passed]}
         draft_id = self.ledger.create("CheckerDraft", {
@@ -462,15 +484,23 @@ class LedgerService:
         _require(isinstance(minimal_trace, (bytes, bytearray)) and bool(minimal_trace),
                  "a defect needs a minimal trace")
         candidate = self._candidate(att)
-        pack = self._run_pack(self.ledger.get("Run", att["run_id"]))
-        trace_sha = self.ledger.put_artifact(bytes(minimal_trace))
-        fields = {"attempt_id": attempt_id, "attempt_revision": att["revision"],
-                  "root_cause": root_cause, "stage_caught": stage, "minimal_trace": trace_sha,
-                  "failing_candidate": candidate["sha256"]}
+        pack = self._frozen_pack(self.ledger.get("Run", att["run_id"]))
         outcome = run_reproduce(pack, self.ledger.get_artifact(candidate["sha256"]),
                                 bytes(minimal_trace), timeout=self.check_timeout)
+
+        def keep(data: bytes, kind: str, by: Actor) -> str:
+            digest = self.ledger.put_artifact(data)
+            self.ledger.create("Artifact", {
+                "attempt_id": attempt_id, "attempt_revision": att["revision"], "kind": kind,
+                "sha256": digest, "size": len(data)}, by)
+            return digest
+
+        fields = {"attempt_id": attempt_id, "attempt_revision": att["revision"],
+                  "root_cause": root_cause, "stage_caught": stage,
+                  "minimal_trace": keep(bytes(minimal_trace), "defect_trace", actor),
+                  "failing_candidate": candidate["sha256"]}
         if outcome is not None:
-            fields["reproduce_output"] = self.ledger.put_artifact(outcome[1])
+            fields["reproduce_output"] = keep(outcome[1], "reproduce_output", SERVICE)
         defect_id = self.ledger.create("Defect", fields, actor)
         reproduced = bool(outcome and outcome[0])
         if reproduced:
@@ -484,7 +514,7 @@ class LedgerService:
         _require(bool(target["checker_hash"]),
                  f"no checker is frozen for target {target['id']} version {target['version']}")
         checker = self.ledger.get("Checker", target["checker_id"])
-        pack = self._run_pack(self.ledger.get("Run", att["run_id"]))
+        pack = self._frozen_pack(self.ledger.get("Run", att["run_id"]))
         path = (pack.checker_path if target["role"] == "scoring"
                 else self.ledger.artifact_path(checker["sha256"]))
         return pack, checker, path
@@ -534,8 +564,10 @@ class LedgerService:
         checkrun_id = self.ledger.create("CheckRun", {
             "attempt_id": attempt_id, "attempt_revision": att["revision"],
             "candidate_sha256": candidate["sha256"], "target_version": att["target_version"],
-            "checker_hash": target["checker_hash"], "baseline_rev": run["baseline_rev"],
-            "fixture_rev": run["fixture_rev"], "command": outcome.command,
+            # The baseline and fixtures as found now; the binding rule compares
+            # them with the run's frozen values.
+            "checker_hash": target["checker_hash"], "baseline_rev": pack.baseline_rev,
+            "fixture_rev": pack.fixture_rev(), "command": outcome.command,
             "exit_code": outcome.exit_code, "verdict": outcome.verdict,
             "scope": f"{target['statement']} Instance {att['instance']}: "
                      f"{json.dumps(params, sort_keys=True)}",
@@ -567,11 +599,16 @@ class LedgerService:
 
     @tool("coordinator", "human_owner", "worker", "referee")
     def open_output(self, actor: Actor, sha256: str) -> bytes:
-        """The full bytes of a stored output or candidate of an attempt the
-        caller may read."""
+        """The full bytes of a stored artifact the caller may read: for a
+        worker or referee, those of an attempt it works on; for the coordinator
+        and the owner, also logged messages and checker drafts."""
         for art in self.ledger.query("Artifact", sha256=sha256):
             if self._may_read(actor, art):
                 return self.ledger.get_artifact(sha256)
+        if actor.role in ("coordinator", "human_owner") and (
+                self.ledger.query("Message", content_sha256=sha256)
+                or self.ledger.query("CheckerDraft", sha256=sha256)):
+            return self.ledger.get_artifact(sha256)
         raise GuardError(f"no output with hash {sha256!r} that {actor.id} may read")
 
     def _may_read(self, actor: Actor, art: dict[str, Any]) -> bool:
@@ -579,7 +616,7 @@ class LedgerService:
             return True
         att = self.ledger.get("Attempt", art["attempt_id"])
         if actor.role == "worker":
-            return (art["kind"] in ("candidate", "check_output", "self_check_output", "blocker")
+            return (art["kind"] in WORKER_ARTIFACT_KINDS
                     and (att["claimed_by"] == actor.id
                          or actor.id in guards.attempt_authors(self.ledger, att)))
         if actor.role == "referee":
