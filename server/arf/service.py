@@ -8,12 +8,15 @@ checker itself, and acts as `SERVICE` for the steps no agent may take.
 from __future__ import annotations
 
 import functools
+import json
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
 from .ledger.interface import KINDS, MODES, Actor, GuardError
+from .ledger import guards
 from .pack import Pack, PackError, load_pack
+from .verifier import CheckerTampered, CheckOutcome, run_check
 
 SERVICE = Actor("ledger-service", "service")
 
@@ -47,6 +50,7 @@ class LedgerService:
     def __init__(self, ledger, packs_root: str | Path) -> None:
         self.ledger = ledger
         self.packs_root = Path(packs_root)
+        self.check_timeout = 600.0
         self._lock = threading.RLock()
 
     # ---- lookups ------------------------------------------------------
@@ -131,7 +135,23 @@ class LedgerService:
         }
 
     def _best(self, run: dict[str, Any], attempts: list[dict[str, Any]]) -> dict[str, dict]:
-        return {}
+        """The best verified score per instance on the run's scoring target."""
+        lower = self._run_pack(run).better == "lower"
+        best: dict[str, dict] = {}
+        for att in attempts:
+            if (att["state"] not in ("verified", "accepted")
+                    or att["target_id"] != run["scoring_target_id"]):
+                continue
+            scores = [c["score"] for c in self.ledger.query("CheckRun", attempt_id=att["id"])
+                      if c["verdict"] == "accepted" and c.get("score") is not None
+                      and guards.bound_to_current(self.ledger, att, c)]
+            if not scores:
+                continue
+            score = min(scores) if lower else max(scores)
+            held = best.get(att["instance"])
+            if held is None or (score < held["score"] if lower else score > held["score"]):
+                best[att["instance"]] = {"attempt_id": att["id"], "score": score}
+        return best
 
     @tool("coordinator", "referee")
     def query(self, actor: Actor, kind: str, fields: list[str], **filters: Any) -> list[dict]:
@@ -228,6 +248,122 @@ class LedgerService:
         return self.ledger.transition(
             attempt_id, "closed", {"blocker": blocker, "blocker_artifact": digest}, actor)
 
+    @tool("worker")
+    def self_check(self, actor: Actor, attempt_id: str, data: bytes) -> dict:
+        att = self._held_attempt(actor, attempt_id)
+        _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
+        outcome = self._run_checker(att, bytes(data))
+        digest = self._store_output(att, outcome, "self_check_output")
+        return {"verdict": outcome.verdict, "score": outcome.score,
+                "summary": _summary(outcome.output), "output_sha256": digest}
+
+    # ---- checks -------------------------------------------------------
+    def _frozen_checker(self, att: dict[str, Any]) -> tuple[Pack, dict[str, Any], Path]:
+        """The pack, the frozen Checker record and the checker file for an attempt."""
+        target = self.ledger.get("Target", att["target_id"])
+        _require(bool(target["checker_hash"]),
+                 f"no checker is frozen for target {target['id']} version {target['version']}")
+        checker = self.ledger.get("Checker", target["checker_id"])
+        pack = self._run_pack(self.ledger.get("Run", att["run_id"]))
+        path = (pack.checker_path if target["role"] == "scoring"
+                else self.ledger.artifact_path(checker["sha256"]))
+        return pack, checker, path
+
+    def _run_checker(self, att: dict[str, Any], candidate: bytes) -> CheckOutcome:
+        pack, checker, path = self._frozen_checker(att)
+        try:
+            return run_check(pack, att["instance"], candidate, checker["sha256"],
+                             timeout=self.check_timeout, checker_path=path,
+                             command=checker["command"])
+        except CheckerTampered as exc:
+            raise GuardError(str(exc)) from exc
+
+    def _store_output(self, att: dict[str, Any], outcome: CheckOutcome, kind: str) -> str:
+        digest = self.ledger.put_artifact(outcome.output)
+        self.ledger.create("Artifact", {
+            "attempt_id": att["id"], "attempt_revision": att["revision"], "kind": kind,
+            "sha256": digest, "size": len(outcome.output)}, SERVICE)
+        return digest
+
+    def _try_verify(self, attempt_id: str) -> tuple[str, str | None]:
+        """Promote to verified if the binding rule holds. Return the state and,
+        when the attempt stays in review, what is still missing."""
+        try:
+            return self.ledger.transition(attempt_id, "verified", {}, SERVICE), None
+        except GuardError as exc:
+            return self.ledger.get("Attempt", attempt_id)["state"], str(exc)
+
+    @tool("coordinator")
+    def request_check(self, actor: Actor, attempt_id: str) -> dict:
+        att = self._get("Attempt", attempt_id)
+        _require(att["state"] in ("candidate", "in_review"),
+                 f"attempt {attempt_id} is {att['state']}; a check needs a candidate "
+                 "or an attempt in review")
+        run = self.ledger.get("Run", att["run_id"])
+        target = self.ledger.get("Target", att["target_id"])
+        _require(att["state"] == "in_review" or run["required_reviews"] == 0,
+                 "this run requires reviews; call assign_review before request_check")
+        candidate = self._candidate(att)
+        outcome = self._run_checker(att, self.ledger.get_artifact(candidate["sha256"]))
+
+        if att["state"] == "candidate":
+            self.ledger.transition(attempt_id, "in_review", {}, SERVICE)
+        output_sha = self._store_output(att, outcome, "check_output")
+        pack = self._run_pack(run)
+        params = pack.instance(att["instance"]).params
+        checkrun_id = self.ledger.create("CheckRun", {
+            "attempt_id": attempt_id, "attempt_revision": att["revision"],
+            "candidate_sha256": candidate["sha256"], "target_version": att["target_version"],
+            "checker_hash": target["checker_hash"], "baseline_rev": run["baseline_rev"],
+            "fixture_rev": run["fixture_rev"], "command": outcome.command,
+            "exit_code": outcome.exit_code, "verdict": outcome.verdict,
+            "scope": f"{target['statement']} Instance {att['instance']}: "
+                     f"{json.dumps(params, sort_keys=True)}",
+            "environment_digest": outcome.environment_digest, "score": outcome.score,
+            "output_sha256": output_sha, "duration_s": outcome.duration_s}, SERVICE)
+
+        result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
+                  "checkrun_id": checkrun_id, "summary": _summary(outcome.output),
+                  "output_sha256": output_sha}
+        if outcome.verdict == "accepted":
+            result["state"], pending = self._try_verify(attempt_id)
+            if pending:
+                result["pending"] = pending
+            return result
+        if outcome.verdict == "rejected_with_counterexample":
+            defect_id = self.ledger.create("Defect", {
+                "attempt_id": attempt_id, "attempt_revision": att["revision"],
+                "root_cause": "the checker found a counterexample", "stage_caught": "check",
+                "minimal_trace": output_sha, "failing_candidate": candidate["sha256"]}, SERVICE)
+            self.ledger.mark_reproduced(defect_id, SERVICE)
+        result["state"] = self.ledger.transition(attempt_id, "open", {}, SERVICE)
+        self.ledger.release_attempt(attempt_id, SERVICE)
+        return result
+
+    @tool("human_owner")
+    def accept_result(self, actor: Actor, attempt_id: str) -> str:
+        self._get("Attempt", attempt_id)
+        return self.ledger.transition(attempt_id, "accepted", {}, actor)
+
+    @tool("coordinator", "human_owner", "worker", "referee")
+    def open_output(self, actor: Actor, sha256: str) -> bytes:
+        """The full bytes of a stored output or candidate of an attempt the
+        caller may read."""
+        for art in self.ledger.query("Artifact", sha256=sha256):
+            if self._may_read(actor, art):
+                return self.ledger.get_artifact(sha256)
+        raise GuardError(f"no output with hash {sha256!r} that {actor.id} may read")
+
+    def _may_read(self, actor: Actor, art: dict[str, Any]) -> bool:
+        if actor.role in ("coordinator", "human_owner"):
+            return True
+        att = self.ledger.get("Attempt", art["attempt_id"])
+        if actor.role == "worker":
+            return (art["kind"] in ("candidate", "check_output", "self_check_output", "blocker")
+                    and (att["claimed_by"] == actor.id
+                         or actor.id in guards.attempt_authors(self.ledger, att)))
+        return False
+
     # ---- service internals --------------------------------------------
     def log_message(self, run_id: str, sender: str, recipient: str, content: bytes) -> str:
         with self._lock:
@@ -242,3 +378,13 @@ class LedgerService:
             return self.ledger.create("Usage", {
                 "run_id": run_id, "agent_id": agent_id, "role": role, "tokens": tokens,
                 "wall_clock_s": wall_clock_s, "attempt_id": attempt_id}, SERVICE)
+
+
+def _summary(output: bytes) -> Any:
+    """The checker's JSON object when the output is one, and otherwise the
+    whole output as text. Nothing is shortened."""
+    try:
+        parsed = json.loads(output.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return output.decode("utf-8", errors="replace")
+    return parsed if isinstance(parsed, dict) else output.decode("utf-8", errors="replace")
