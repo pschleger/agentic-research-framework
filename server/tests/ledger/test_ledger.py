@@ -1,7 +1,8 @@
 """Tests for the reference ledger: the binding rule, role checks and replay."""
 import pytest
 
-from ledger import Actor, FileLedger, GuardError
+from arf.ledger import Actor, FileLedger, GuardError
+from arf.ledger.filestore import ChainError, event_hash
 
 OWNER = Actor("alice", "human_owner")
 COORD = Actor("coord-1", "coordinator")
@@ -191,14 +192,31 @@ def test_export_replays_to_the_same_state(setup, tmp_path):
     assert reopened.get("Attempt", att)["state"] == "verified"
 
 
-def test_tampered_export_fails_replay(setup, tmp_path):
+def verified_export(setup):
     led, _, _, att = setup
     rev, digest = add_candidate(led, att)
     to_review(led, att)
     pass_checks(led, att, rev, digest)
     led.transition(att, "verified", {}, COORD)
-    events = led.export()
-    # Remove the CheckRun from the log: the verified transition is no longer justified.
-    tampered = [e for e in events if e.get("kind") != "CheckRun"]
-    with pytest.raises(GuardError):
+    return led.export()
+
+
+def test_tampered_export_fails_replay(setup, tmp_path):
+    # Remove the CheckRun from the log: the chain no longer holds.
+    tampered = [e for e in verified_export(setup) if e.get("kind") != "CheckRun"]
+    with pytest.raises(ChainError):
         FileLedger(tmp_path / "audit").replay(tampered)
+
+
+def test_guards_still_checked_on_replay(setup, tmp_path):
+    # A forger who rebuilds the chain after removing the CheckRun still fails:
+    # the verified transition is no longer justified.
+    rebuilt, prev = [], ""
+    for e in verified_export(setup):
+        if e.get("kind") == "CheckRun":
+            continue
+        e = {**e, "seq": len(rebuilt) + 1, "prev": prev}
+        rebuilt.append(e)
+        prev = event_hash(e)
+    with pytest.raises(GuardError):
+        FileLedger(tmp_path / "audit").replay(rebuilt)

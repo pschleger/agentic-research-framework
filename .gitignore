@@ -9,3 +9,7 @@ runs/
 # Personal sandbox profile
 .sandbox/
 .DS_Store
+# Throwaway spike code
+spikes/
+.venv/
+.superpowers/

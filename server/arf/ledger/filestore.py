@@ -1,14 +1,16 @@
 """File-based reference ledger.
 
 State lives in memory and every operation is appended to events.jsonl, so a
-run can be replayed and audited from that file alone. Artifact bytes go into a
-content-addressed folder. Intended for pilots and tests, not concurrent writers.
+run can be replayed and audited from that file alone. Each event carries the
+hash of the one before it. Artifact bytes go into a content-addressed folder.
+Intended for pilots and tests, not concurrent writers.
 """
 from __future__ import annotations
 
 import copy
 import hashlib
 import json
+import os
 import pathlib
 from typing import Any, Iterable
 
@@ -21,6 +23,25 @@ CREATE_ROLES = {
     "Run": {"human_owner"},
     "Target": {"human_owner", "coordinator"},
 }
+
+
+class ChainError(Exception):
+    """The event log is damaged: a line is not valid JSON, or an event does not
+    carry the hash of the event before it."""
+
+
+def event_hash(event: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(event, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def verify_chain(events: list[dict[str, Any]]) -> None:
+    """Raise ChainError unless every event's `prev` is the hash of the event
+    before it, and the first event's `prev` is empty."""
+    prev = ""
+    for position, event in enumerate(events, start=1):
+        if event.get("prev") != prev:
+            raise ChainError(f"event {position} does not follow the event before it")
+        prev = event_hash(event)
 
 
 class FileLedger:
@@ -42,19 +63,34 @@ class FileLedger:
     # ---- events -------------------------------------------------------
     @staticmethod
     def _read_events(path: pathlib.Path) -> list[dict[str, Any]]:
-        with path.open(encoding="utf-8") as f:
-            return [json.loads(line) for line in f if line.strip()]
+        events = []
+        with path.open("rb") as f:
+            for number, line in enumerate(f, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    events.append(json.loads(line.decode("utf-8")))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ChainError(f"{path}: line {number} is not valid JSON ({exc})") from exc
+        return events
 
     def _log(self, event: dict[str, Any]) -> None:
-        event = {"seq": len(self._events) + 1, **event}
+        prev = event_hash(self._events[-1]) if self._events else ""
+        event = {"seq": len(self._events) + 1, "prev": prev, **event}
         self._events.append(event)
         if not self._replaying:
-            with self.events_path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(event, sort_keys=True) + "\n")
+            line = (json.dumps(event, sort_keys=True) + "\n").encode("utf-8")
+            with self.events_path.open("ab") as f:
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
 
     def replay(self, events: Iterable[dict[str, Any]]) -> None:
         """Re-apply events through the same guarded operations. A replay that
-        raises GuardError means the event log does not justify its own state."""
+        raises GuardError means the event log does not justify its own state, and
+        ChainError means the log itself was altered."""
+        events = list(events)
+        verify_chain(events)
         self._replaying = True
         try:
             for e in events:
