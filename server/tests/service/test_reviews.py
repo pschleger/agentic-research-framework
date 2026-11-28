@@ -202,3 +202,17 @@ def test_defect_needs_a_slot(svc, review_run):
     attempt, _ = in_review(svc, review_run)
     with pytest.raises(GuardError, match="slot"):
         svc.file_defect(R1, attempt, "drive-by", b"7")
+
+
+def test_assign_revision_reopens_after_reproduced_defect(svc, review_run):
+    attempt, _ = in_review(svc, review_run)
+    svc.my_assignment(R1, attempt)
+    with pytest.raises(GuardError):  # nothing yet justifies sending it back
+        svc.assign_revision(COORD, attempt)
+    assert state(svc, attempt) == "in_review"
+    svc.file_defect(R1, attempt, "the integer is the trace", b"7")
+    svc.assign_revision(COORD, attempt)
+    stored = svc.ledger.get("Attempt", attempt)
+    assert stored["state"] == "open" and stored["claimed_by"] is None
+    svc.my_brief(W2, attempt)
+    assert svc.submit_candidate(W2, attempt, b"6", "revised", "cat candidate")["revision"] == 2
