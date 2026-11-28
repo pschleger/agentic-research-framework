@@ -108,6 +108,12 @@ class Pack:
     def required_reviews_for(self, tier: str) -> int:
         return self.manifest["tiers"][tier].get("required_reviews", self.required_reviews)
 
+    def command_problems(self, command: Any) -> list[str]:
+        """Faults in a checker command template offered for this pack."""
+        instances = [{"id": i.id, "params": i.params}
+                     for tier in self._tiers.values() for i in tier]
+        return command_problems(command, instances)
+
     # ---- command lines ------------------------------------------------
     def check_argv(self, instance_id: str, candidate: Path, command: list[str] | None = None,
                    checker: Path | None = None) -> list[str]:
@@ -157,6 +163,23 @@ def _placeholders(template: list[str]) -> set[str]:
     return {name for part in template for name in PLACEHOLDER.findall(part)}
 
 
+def command_problems(command: Any, instances: list[dict[str, Any]]) -> list[str]:
+    """Faults in a checker command template, given the instances it must serve."""
+    if not _is_argv(command):
+        return ["command must be a non-empty list of strings"]
+    problems = []
+    names = _placeholders(command)
+    for required in ("checker", "candidate"):
+        if required not in names:
+            problems.append(f"command does not use {{{required}}}")
+    for name in sorted(names - CHECK_BUILTINS):
+        lacking = [i["id"] for i in instances if name not in i.get("params", {})]
+        if lacking or not instances:
+            where = ", ".join(lacking) if lacking else "any instance"
+            problems.append(f"command placeholder {{{name}}} is not a parameter of {where}")
+    return problems
+
+
 def _problems(root: Path, m: dict[str, Any]) -> list[str]:
     problems: list[str] = []
     for table, keys in REQUIRED_KEYS.items():
@@ -199,20 +222,7 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
             instances.append(inst)
 
     if "command" in checker:
-        if not _is_argv(checker["command"]):
-            problems.append("[checker] command must be a non-empty list of strings")
-        else:
-            names = _placeholders(checker["command"])
-            if "checker" not in names:
-                problems.append("[checker] command does not use {checker}")
-            if "candidate" not in names:
-                problems.append("[checker] command does not use {candidate}")
-            for name in sorted(names - CHECK_BUILTINS):
-                lacking = [i["id"] for i in instances if name not in i.get("params", {})]
-                if lacking or not instances:
-                    where = ", ".join(lacking) if lacking else "any instance"
-                    problems.append(f"[checker] command placeholder {{{name}}} "
-                                    f"is not a parameter of {where}")
+        problems += [f"[checker] {p}" for p in command_problems(checker["command"], instances)]
     for key in ("sha256", "path"):
         if key in checker and not isinstance(checker[key], str):
             problems.append(f"[checker] {key} must be a string")

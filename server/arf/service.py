@@ -7,15 +7,19 @@ checker itself, and acts as `SERVICE` for the steps no agent may take.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
 from .ledger.interface import KINDS, MODES, Actor, GuardError
+from .crosscheck import cross_check
 from .ledger import guards
 from .pack import Pack, PackError, load_pack
+from .selftest import run_fixtures
 from .verifier import CheckerTampered, CheckOutcome, run_check, run_reproduce
 
 SERVICE = Actor("ledger-service", "service")
@@ -24,6 +28,8 @@ SERVICE = Actor("ledger-service", "service")
 # peer's verdict or identity.
 REFEREE_KINDS = ("Attempt", "Artifact", "CheckRun", "Target")
 REFEREE_ARTIFACT_KINDS = ("candidate", "check_output")
+
+RELATIONS = ("special_case", "weaker_claim", "generalization", "related_question")
 
 # Tool name -> roles it is for.
 ENTITLED: dict[str, tuple[str, ...]] = {}
@@ -116,6 +122,31 @@ class LedgerService:
                 "checker_frozen": bool(target["checker_hash"])}
 
     @tool("human_owner")
+    def freeze_checker(self, actor: Actor, target_id: str, draft_id: str) -> dict:
+        target = self._get("Target", target_id)
+        draft = self._get("CheckerDraft", draft_id)
+        _require(draft["target_id"] == target_id, "the draft was written for a different target")
+        test = draft.get("self_test") or {}
+        _require(bool(test.get("passed")) and not test.get("failed"),
+                 f"draft {draft_id} does not pass its self-test: {test}")
+        authors = {d["author"] for d in self.ledger.query("CheckerDraft", target_id=target_id)}
+        _require(len(authors) >= 2, "freezing needs drafts by two distinct checker authors; "
+                                    f"this target has {len(authors)}")
+        checker_id = self.ledger.freeze_checker(target_id, draft_id, actor)
+        if target["role"] == "scoring":
+            path = self.pack(target["pack"]).checker_path
+            path.write_bytes(self.ledger.get_artifact(draft["sha256"]))
+        else:
+            path = self.ledger.artifact_path(draft["sha256"])
+        path.chmod(0o755)
+        return {"checker_id": checker_id, "sha256": draft["sha256"]}
+
+    @tool("human_owner")
+    def approve_branch(self, actor: Actor, target_id: str) -> None:
+        self._get("Target", target_id)
+        self.ledger.approve_target(target_id, actor)
+
+    @tool("human_owner")
     def set_mode(self, actor: Actor, run_id: str, mode: str) -> None:
         run = self._get("Run", run_id)
         _require(mode in MODES, f"unknown mode {mode!r}; one of {', '.join(MODES)}")
@@ -188,6 +219,40 @@ class LedgerService:
             "instance": instance, "route": route, "claim": "", "brief": brief}, actor)
         self.log_message(run_id, actor.id, attempt_id, brief.encode("utf-8"))
         return attempt_id
+
+    @tool("coordinator")
+    def open_branch_target(self, actor: Actor, run_id: str, statement: str, relation: str,
+                           reason: str) -> str:
+        run = self._get("Run", run_id)
+        _require(relation in RELATIONS, f"relation is one of {', '.join(RELATIONS)}")
+        _require(bool(statement), "a branch target needs a statement")
+        parent = self.ledger.get("Target", run["scoring_target_id"])
+        return self.ledger.create("Target", {
+            "pack": run["pack"], "version": 1, "role": "branch", "statement": statement,
+            "claim_format": parent.get("claim_format", ""), "baseline_rev": run["baseline_rev"],
+            "run_id": run_id, "parent_id": parent["id"], "parent_version": parent["version"],
+            "relation": relation, "reason": reason}, actor)
+
+    @tool("coordinator")
+    def compare_checkers(self, actor: Actor, target_id: str) -> dict:
+        """Each draft's self-test, and the cases where the latest drafts of two
+        different authors disagree."""
+        target = self._get("Target", target_id)
+        pack = self.pack(target["pack"])
+        drafts = self.ledger.query("CheckerDraft", target_id=target_id)
+        latest = list({d["author"]: d for d in drafts}.values())
+        disagreements = []
+        for i, a in enumerate(latest):
+            for b in latest[i + 1:]:
+                with self._draft_file(a["sha256"]) as path_a, \
+                        self._draft_file(b["sha256"]) as path_b:
+                    found = cross_check(pack, path_a, path_b, command_a=a["command"],
+                                        command_b=b["command"], timeout=self.check_timeout)
+                disagreements += [{"case": d.case, "a": {"draft_id": a["id"], **d.a},
+                                   "b": {"draft_id": b["id"], **d.b}} for d in found]
+        return {"drafts": [{"draft_id": d["id"], "author": d["author"],
+                            "self_test": d.get("self_test")} for d in drafts],
+                "disagreements": disagreements}
 
     @tool("coordinator")
     def close_attempt(self, actor: Actor, attempt_id: str, to: str, evidence: dict) -> str:
@@ -270,6 +335,48 @@ class LedgerService:
         digest = self._store_output(att, outcome, "self_check_output")
         return {"verdict": outcome.verdict, "score": outcome.score,
                 "summary": _summary(outcome.output), "output_sha256": digest}
+
+    # ---- checker author -----------------------------------------------
+    @contextlib.contextmanager
+    def _draft_file(self, sha256: str):
+        """A stored checker draft as an executable file in a directory of its own."""
+        with tempfile.TemporaryDirectory(prefix="arf-draft-") as tmp:
+            path = Path(tmp).resolve() / "checker"
+            path.write_bytes(self.ledger.get_artifact(sha256))
+            path.chmod(0o755)
+            yield path
+
+    @tool("checker_author")
+    def target_spec(self, actor: Actor, target_id: str) -> dict:
+        target = self._get("Target", target_id)
+        pack = self.pack(target["pack"])
+        return {"target_id": target_id, "statement": target["statement"],
+                "claim_format": target.get("claim_format") or pack.claim_format,
+                "spec_path": str(pack.spec_path), "fixtures_path": str(pack.fixtures_path),
+                "exit_codes": dict(pack.exit_codes)}
+
+    @tool("checker_author")
+    def submit_checker(self, actor: Actor, target_id: str, data: bytes,
+                       command: list[str]) -> dict:
+        target = self._get("Target", target_id)
+        _require(not target["checker_hash"],
+                 f"target {target_id} already has a frozen checker")
+        _require(isinstance(data, (bytes, bytearray)) and bool(data),
+                 "the checker must be non-empty bytes")
+        pack = self.pack(target["pack"])
+        problems = pack.command_problems(command)
+        _require(not problems, "the checker command cannot be used: " + "; ".join(problems))
+        digest = self.ledger.put_artifact(bytes(data))
+        with self._draft_file(digest) as path:
+            results = run_fixtures(pack.fixtures_path, pack.selftest_argv(command, checker=path),
+                                   timeout=self.check_timeout)
+        self_test = {"passed": sum(r.passed for r in results),
+                     "failed": [r.name for r in results if not r.passed]}
+        draft_id = self.ledger.create("CheckerDraft", {
+            "target_id": target_id, "sha256": digest, "command": list(command),
+            "self_test": self_test,
+            "self_test_detail": {r.name: r.detail for r in results if not r.passed}}, actor)
+        return {"draft_id": draft_id, "sha256": digest, "self_test": self_test}
 
     # ---- referee ------------------------------------------------------
     def _slots(self, att: dict[str, Any]) -> list[dict[str, Any]]:

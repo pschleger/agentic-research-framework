@@ -69,3 +69,18 @@ def checkrun_unmet(svc, attempt):
         "fixture_rev": run["fixture_rev"], "command": ["checker"], "exit_code": 1,
         "verdict": "unmet", "scope": "test", "environment_digest": "env"}, SERVICE)
     led.transition(attempt, "open", {}, SERVICE)
+
+
+TOY_COMMAND = ["python3", "{checker}", "--beat", "{beat}", "--floor", "{floor}",
+               "--candidate", "{candidate}"]
+
+
+def toy_checker(svc, variant="good"):
+    """The toy checker's source: `good`, `wrong` (fails fixture T02) or `subtle`
+    (passes every fixture, wrong when the candidate is 11)."""
+    source = svc.pack(TOY).checker_path.read_text(encoding="utf-8")
+    if variant == "wrong":
+        return source.replace("if n >= opts.beat:", "if n > opts.beat:").encode()
+    if variant == "subtle":
+        return source.replace("if n >= opts.beat:", "if n >= opts.beat and n != 11:").encode()
+    return (source + "# an independent copy\n" if variant == "copy" else source).encode()
