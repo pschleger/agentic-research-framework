@@ -8,3 +8,4 @@ reserve/
 runs/
 # Personal sandbox profile
 .sandbox/
+.DS_Store
