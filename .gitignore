@@ -10,6 +10,6 @@ runs/
 .sandbox/
 .DS_Store
 # Throwaway spike code
-spikes/
+/spikes/
 .venv/
 .superpowers/
