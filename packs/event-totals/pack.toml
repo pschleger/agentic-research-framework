@@ -1,0 +1,67 @@
+# Problem pack manifest for Pilot A. See docs/BRIEF.md, section 3, for the pack contract.
+# Empty strings are placeholders to fill in at the freeze date.
+
+[pack]
+name = "event-totals"
+version = "0.1.0"
+spec = "SPEC.md"
+purpose = "Exercise program candidates, review and defects on the unchanged core"
+
+[target]
+version = 1
+statement = "An incremental implementation of daily totals that meets the recovery contract and resource limits in SPEC.md, Part 1."
+claim_format = "A candidate implementation exposing the run and export commands in SPEC.md, Candidate contract."
+
+[checker]
+# Acceptance is the test runner comparing a candidate with the reference oracle.
+# The oracle is written blind by two checker-author agents from SPEC.md, Part 2, and cross-checked (acceptance rule 3).
+kind = "test-runner-plus-oracle"
+oracle_command = ""        # for example "python3 oracle.py"; fill in when written
+oracle_sha256 = ""         # frozen hash; also the checker version in every CheckRun
+runner_command = ""        # the crash-injecting test runner; to be built
+runner_sha256 = ""
+
+[checker.oracle_exit_codes]
+# The oracle's own exit codes, used by tools/run_fixtures.py and the test runner.
+0 = "outcome"
+2 = "alarm"                # the log broke the source contract; a test-runner bug
+3 = "error"
+
+[checker.verdicts]
+# Test-runner results mapped onto the core verdict set.
+match = "accepted"
+mismatch = "rejected_with_counterexample"
+oracle_alarm = "alarm"
+runner_error = "error"
+
+[self_test]
+fixtures = "fixtures"
+negative_controls = [
+  "double-count-after-C3",
+  "arrival-time-buckets",
+  "forget-ids-after-half-H",
+  "apply-after-conflict",
+  "dedup-by-offset-only",
+  "dedup-state-in-memory-only",
+]
+
+[baseline]
+description = "Full recomputation, which is the oracle itself, for the performance comparison"
+revision = ""
+
+[score]
+primary = "pass_fail"
+secondary = ["elapsed_seconds", "peak_rss_bytes", "peak_dedup_state_bytes"]
+
+[inputs]
+network = "package registries only"
+parameters = { horizon = 10000, max_events = 1000000 }
+
+[heldout]
+path = "heldout"           # final replay traces and crash schedules; never committed where agents can read
+
+[access]
+agents_read = ["SPEC.md", "fixtures", "oracle"]
+agents_run = ["oracle", "runner"]
+agents_write = []
+withheld = ["heldout"]

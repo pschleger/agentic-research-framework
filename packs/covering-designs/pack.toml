@@ -1,0 +1,59 @@
+# Problem pack manifest for Pilot B. See docs/BRIEF.md, section 3, for the pack contract.
+# Empty strings are placeholders to fill in at the freeze date.
+
+[pack]
+name = "covering-designs"
+version = "0.1.0"
+spec = "SPEC.md"
+purpose = "Test whether coordination improves the search"
+
+[target]
+version = 1
+statement = "For each selected cell (v, k, t), a covering design with fewer blocks than the starting design."
+claim_format = "A design file in the format of SPEC.md, B.2, with its cell."
+
+[checker]
+# Written blind by two checker-author agents from SPEC.md, Part 2, and cross-checked (acceptance rule 3).
+command = ""               # for example "./checker"; fill in when written
+sha256 = ""                # frozen hash; also the checker version in every CheckRun
+
+[checker.exit_codes]
+# The checker's exit codes mapped onto the core verdict set.
+0 = "accepted"             # improvement
+1 = "unmet"                # valid_not_improvement
+2 = "rejected_with_counterexample"
+3 = "malformed"
+4 = "alarm"                # below_lower_bound; stop the pilot
+5 = "error"
+
+[self_test]
+fixtures = "fixtures"
+negative_controls = ["B18", "B04", "B06", "B09"]
+
+[baseline]
+# Pin both at the freeze date.
+zenodo_doi = ""            # exact version DOI of the La Jolla Coverings Repository dataset
+covering_repository_snapshot_date = ""
+starting_designs = "baseline/starting"    # tiers 1 and 2
+reserve_designs = ""       # tier 1 only; store outside anything agents can read
+
+[score]
+primary = "best_verified_block_count"
+per_cell = "blocks_saved"  # starting size minus best verified size
+
+[inputs]
+network = "package registries only"
+solvers = []               # pinned SAT and ILP solvers, with versions
+papers_bundle = ""         # frozen bundle of key construction papers
+size_caps = { max_t_subsets = 1000000000, max_marking_ops = 10000000000 }
+
+[tiers]
+calibration = { cells = 3, tokens_per_cell_per_agent_arm = [20000, 40000] }
+benchmark = { cells = 24, selection_seed = "" }
+stretch = { starting = "snapshot records" }
+
+[access]
+agents_read = ["SPEC.md", "fixtures", "checker", "baseline/starting"]
+agents_run = ["checker", "solvers"]
+agents_write = []
+withheld = ["reserve_designs", "record table and record designs in tiers 1 and 2"]

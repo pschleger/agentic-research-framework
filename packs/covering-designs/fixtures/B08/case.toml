@@ -1,0 +1,3 @@
+description = "Seven-block design for (7,3,2)"
+args = ["--cell", "7,3,2", "--record", "7", "--lower", "7", "--design", "{dir}/design.txt"]
+expected_exit = 1

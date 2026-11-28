@@ -1,0 +1,5 @@
+{
+  "verdict": "malformed",
+  "reason": "repeated_element",
+  "line": 3
+}
