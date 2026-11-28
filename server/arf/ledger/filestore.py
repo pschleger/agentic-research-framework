@@ -15,14 +15,42 @@ import pathlib
 from typing import Any, Iterable
 
 from . import guards
-from .interface import KINDS, REQUIRED_FIELDS, Actor, GuardError
+from .interface import (KINDS, MODES, REQUIRED_FIELDS, TARGET_STATES, VERDICTS, Actor,
+                        GuardError)
 
-CREATE_ROLES = {
-    "CheckRun": {"verifier"},
-    "Review": {"referee"},
+CREATE_ROLES: dict[str, set[str]] = {
     "Run": {"human_owner"},
     "Target": {"human_owner", "coordinator"},
+    "Attempt": {"coordinator", "worker"},
+    "Artifact": {"worker", "referee", "service"},
+    "CheckRun": {"service"},
+    "Review": {"referee"},
+    "Defect": {"referee", "service"},
+    "CheckerDraft": {"checker_author"},
+    "Checker": {"service"},
+    "Message": {"service"},
+    "Usage": {"service"},
 }
+
+# (kind, field) -> roles that may change it through update().
+UPDATABLE: dict[tuple[str, str], set[str]] = {
+    ("Run", "mode"): {"human_owner"},
+    ("Run", "mode_history"): {"human_owner"},
+    ("Attempt", "review_slots"): {"coordinator", "service"},
+    ("Attempt", "claim"): {"worker"},
+    ("Attempt", "notes"): {"worker"},
+}
+
+# Target states a role may set directly. checker_frozen is reached only by
+# freezing a checker.
+TARGET_STATE_ROLES: dict[str, set[str]] = {
+    "specified": {"coordinator", "human_owner"},
+    "active": {"human_owner"},
+    "retired": {"human_owner"},
+}
+
+REVISION_FIXED = {"id", "revision", "state", "author", "claimed_by", "review_slots",
+                  "run_id", "target_id", "target_version", "created_by"}
 
 
 class ChainError(Exception):
@@ -44,14 +72,16 @@ def verify_chain(events: list[dict[str, Any]]) -> None:
         prev = event_hash(event)
 
 
+def _refuse(message: str) -> None:
+    raise GuardError(message)
+
+
 class FileLedger:
-    def __init__(self, root: str | pathlib.Path,
-                 signature_check: guards.SignatureCheck | None = None) -> None:
+    def __init__(self, root: str | pathlib.Path) -> None:
         self.root = pathlib.Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "artifacts").mkdir(exist_ok=True)
         self.events_path = self.root / "events.jsonl"
-        self.signature_check = signature_check
         self._entities: dict[str, dict[str, dict[str, Any]]] = {k: {} for k in KINDS}
         self._revisions: dict[str, list[dict[str, Any]]] = {}
         self._events: list[dict[str, Any]] = []
@@ -74,9 +104,11 @@ class FileLedger:
                     raise ChainError(f"{path}: line {number} is not valid JSON ({exc})") from exc
         return events
 
-    def _log(self, event: dict[str, Any]) -> None:
+    def _log(self, op: str, kind: str, entity_id: str, actor: Actor, **payload: Any) -> None:
         prev = event_hash(self._events[-1]) if self._events else ""
-        event = {"seq": len(self._events) + 1, "prev": prev, **event}
+        event = {"seq": len(self._events) + 1, "prev": prev, "op": op, "kind": kind,
+                 "id": entity_id, "actor": {"id": actor.id, "role": actor.role},
+                 **copy.deepcopy(payload)}
         self._events.append(event)
         if not self._replaying:
             line = (json.dumps(event, sort_keys=True) + "\n").encode("utf-8")
@@ -95,27 +127,55 @@ class FileLedger:
         try:
             for e in events:
                 actor = Actor(**e["actor"])
-                if e["op"] == "create":
+                op = e["op"]
+                if op == "create":
                     self.create(e["kind"], e["data"], actor, _id=e["id"])
-                elif e["op"] == "revise":
+                elif op == "revise":
                     self.revise(e["id"], e["data"], actor)
-                elif e["op"] == "transition":
+                elif op == "transition":
                     self.transition(e["id"], e["to"], e["evidence"], actor)
-                elif e["op"] == "freeze_checker":
-                    self.freeze_checker(e["id"], e["data"]["checker_hash"],
-                                        e["data"]["checker_author"], actor)
+                elif op == "claim":
+                    self.claim_attempt(e["id"], actor)
+                elif op == "release":
+                    self.release_attempt(e["id"], actor)
+                elif op == "update":
+                    self.update(e["kind"], e["id"], e["data"], actor)
+                elif op == "freeze_checker":
+                    self.freeze_checker(e["id"], e["draft_id"], actor)
+                elif op == "set_target_state":
+                    self.set_target_state(e["id"], e["to"], actor)
+                elif op == "approve_target":
+                    self.approve_target(e["id"], actor)
+                elif op == "mark_reproduced":
+                    self.mark_reproduced(e["id"], actor)
                 else:
-                    raise ValueError(f"unknown op {e['op']!r}")
+                    raise ValueError(f"unknown op {op!r}")
         finally:
             self._replaying = False
 
-    def export(self) -> Iterable[dict[str, Any]]:
+    def export(self) -> list[dict[str, Any]]:
         return [copy.deepcopy(e) for e in self._events]
 
     # ---- writes -------------------------------------------------------
     def _new_id(self, kind: str) -> str:
         self._counter += 1
         return f"{kind.lower()}-{self._counter:06d}"
+
+    def _stored(self, kind: str, entity_id: str) -> dict[str, Any]:
+        try:
+            return self._entities[kind][entity_id]
+        except KeyError:
+            raise KeyError(f"no {kind} with id {entity_id!r}") from None
+
+    def _store(self, kind: str, fields: dict[str, Any], actor: Actor,
+               _id: str | None = None) -> dict[str, Any]:
+        entity_id = _id or self._new_id(kind)
+        if _id:  # keep the counter ahead of replayed IDs
+            self._counter = max(self._counter, int(_id.rsplit("-", 1)[1]))
+        record = {"id": entity_id, **copy.deepcopy(fields),
+                  "created_by": {"id": actor.id, "role": actor.role}}
+        self._entities[kind][entity_id] = record
+        return record
 
     def create(self, kind: str, fields: dict[str, Any], actor: Actor,
                _id: str | None = None) -> str:
@@ -124,89 +184,216 @@ class FileLedger:
         missing = [f for f in REQUIRED_FIELDS[kind] if f not in fields]
         if missing:
             raise ValueError(f"{kind} is missing fields: {', '.join(missing)}")
-        allowed = CREATE_ROLES.get(kind)
-        if allowed and actor.role not in allowed:
-            raise GuardError(f"role {actor.role!r} may not create {kind}")
-        if kind == "CheckRun":
-            run = self._attempt_run(fields["attempt_id"])
-            if actor.id != fields["verifier_id"] or actor.id not in run["verifiers"]:
-                raise GuardError("CheckRun must be created by the registered verifier it names")
-        if kind == "Review" and actor.id != fields["referee_id"]:
-            raise GuardError("Review must be created by the referee it names")
+        if actor.role not in CREATE_ROLES[kind]:
+            _refuse(f"role {actor.role!r} may not create {kind}")
+
+        extra: dict[str, Any] = {}
         if kind in ("Artifact", "CheckRun", "Review", "Defect"):
             att = self.get("Attempt", fields["attempt_id"])
             if fields["attempt_revision"] > att["revision"]:
                 raise ValueError("attempt_revision does not exist yet")
-
-        entity_id = _id or self._new_id(kind)
-        if _id:  # keep the counter ahead of replayed IDs
-            self._counter = max(self._counter, int(_id.rsplit("-", 1)[1]))
-        record = {"id": entity_id, **copy.deepcopy(fields)}
+        if kind == "Artifact" and fields["kind"] == "candidate":
+            if actor.role != "worker" or actor.id != att.get("claimed_by"):
+                _refuse("only the worker that holds the attempt adds a candidate")
+            if att["state"] != "open":
+                _refuse("a candidate is added only to an open attempt")
+            if fields["attempt_revision"] != att["revision"]:
+                _refuse("a candidate is added only to the current revision")
+        if kind == "CheckRun" and fields["verdict"] not in VERDICTS:
+            raise ValueError(f"unknown verdict {fields['verdict']!r}")
+        if kind == "Review" and actor.id != fields["referee_id"]:
+            _refuse("Review must be created by the referee it names")
+        if kind == "Defect":
+            if actor.id in guards.attempt_authors(self, att):
+                _refuse("a Defect is never filed by an author of the attempt")
+            extra["reproduced"] = False
+        if kind == "CheckerDraft":
+            self._stored("Target", fields["target_id"])
+            extra["author"] = actor.id
+        if kind == "Target":
+            extra.update(state="proposed", checker_hash="", checker_id=None)
         if kind == "Attempt":
-            record.update(revision=1, state="open", author=actor.id)
-            self._revisions[entity_id] = [copy.deepcopy(record)]
-        self._entities[kind][entity_id] = record
-        self._log({"op": "create", "kind": kind, "id": entity_id,
-                   "data": copy.deepcopy(fields), "actor": vars(actor)})
-        return entity_id
+            holder = actor.id if actor.role == "worker" else None
+            extra.update(revision=1, state="open", author=holder, claimed_by=holder)
+
+        record = self._store(kind, {**fields, **extra}, actor, _id)
+        if kind == "Attempt":
+            self._revisions[record["id"]] = [copy.deepcopy(record)]
+        self._log("create", kind, record["id"], actor, data=fields)
+        return record["id"]
+
+    def _set_attempt(self, attempt_id: str, **changes: Any) -> None:
+        """Change bookkeeping fields on an attempt and its current revision."""
+        self._entities["Attempt"][attempt_id].update(copy.deepcopy(changes))
+        self._revisions[attempt_id][-1].update(copy.deepcopy(changes))
 
     def revise(self, attempt_id: str, changes: dict[str, Any], actor: Actor) -> int:
-        att = self._entities["Attempt"][attempt_id]
+        att = self._stored("Attempt", attempt_id)
         if att["state"] != "open":
-            raise GuardError("only an open attempt can be revised")
-        forbidden = {"id", "revision", "state", "author", "run_id"} & set(changes)
+            _refuse("only an open attempt can be revised")
+        if actor.role != "worker" or actor.id != att["claimed_by"]:
+            _refuse("only the worker that holds the attempt revises it")
+        forbidden = REVISION_FIXED & set(changes)
         if forbidden:
             raise ValueError(f"cannot change {', '.join(sorted(forbidden))}")
         new = {**copy.deepcopy(att), **copy.deepcopy(changes),
                "revision": att["revision"] + 1, "author": actor.id}
         self._entities["Attempt"][attempt_id] = new
         self._revisions[attempt_id].append(copy.deepcopy(new))
-        self._log({"op": "revise", "kind": "Attempt", "id": attempt_id,
-                   "data": copy.deepcopy(changes), "actor": vars(actor)})
+        self._log("revise", "Attempt", attempt_id, actor, data=changes)
         return new["revision"]
+
+    def claim_attempt(self, attempt_id: str, actor: Actor) -> None:
+        att = self._stored("Attempt", attempt_id)
+        if actor.role != "worker":
+            _refuse("only a worker claims an attempt")
+        if att["state"] != "open":
+            _refuse("only an open attempt can be claimed")
+        if att["claimed_by"] is not None:
+            _refuse(f"attempt {attempt_id} is already claimed")
+        changes = {"claimed_by": actor.id}
+        if att["author"] is None:
+            changes["author"] = actor.id
+        self._set_attempt(attempt_id, **changes)
+        self._log("claim", "Attempt", attempt_id, actor)
+
+    def release_attempt(self, attempt_id: str, actor: Actor) -> None:
+        att = self._stored("Attempt", attempt_id)
+        if actor.role not in ("coordinator", "service"):
+            _refuse("only the coordinator or the ledger service releases an attempt")
+        if att["state"] != "open":
+            _refuse("only an open attempt can be released")
+        self._set_attempt(attempt_id, claimed_by=None)
+        self._log("release", "Attempt", attempt_id, actor)
+
+    def update(self, kind: str, entity_id: str, changes: dict[str, Any], actor: Actor) -> None:
+        record = self._stored(kind, entity_id)
+        for field in changes:
+            roles = UPDATABLE.get((kind, field))
+            if roles is None:
+                _refuse(f"{kind}.{field} cannot be changed")
+            if actor.role not in roles:
+                _refuse(f"role {actor.role!r} may not change {kind}.{field}")
+        if kind == "Run" and "mode" in changes:
+            if changes["mode"] not in MODES:
+                raise ValueError(f"unknown mode {changes['mode']!r}")
+            if record.get("mode_locked"):
+                _refuse("this run's mode is locked")
+        if kind == "Attempt" and {"claim", "notes"} & set(changes):
+            if actor.id != record["claimed_by"]:
+                _refuse("only the worker that holds the attempt changes its claim")
+            if guards.current_candidate(self, record) is not None:
+                _refuse("a revision with a candidate is immutable; revise the attempt")
+        if kind == "Attempt":
+            self._set_attempt(entity_id, **changes)
+        else:
+            record.update(copy.deepcopy(changes))
+        self._log("update", kind, entity_id, actor, data=changes)
 
     def transition(self, attempt_id: str, name: str, evidence: dict[str, Any],
                    actor: Actor) -> str:
-        att = self._entities["Attempt"][attempt_id]
-        guards.check(self, att, name, evidence, actor, self.signature_check)
-        att["state"] = name
-        self._revisions[attempt_id][-1]["state"] = name
-        self._log({"op": "transition", "kind": "Attempt", "id": attempt_id,
-                   "to": name, "evidence": copy.deepcopy(evidence), "actor": vars(actor)})
+        att = self._stored("Attempt", attempt_id)
+        guards.check(self, att, name, evidence, actor)
+        self._set_attempt(attempt_id, state=name)
+        self._log("transition", "Attempt", attempt_id, actor, to=name, evidence=evidence)
         return name
 
-    def freeze_checker(self, target_id: str, checker_hash: str, checker_author: str,
-                       actor: Actor) -> None:
-        """Record the frozen checker for a target version. Allowed once, by the
-        human owner. Until then, claims on the target cannot reach verified."""
-        target = self._entities["Target"][target_id]
+    def freeze_checker(self, target_id: str, draft_id: str, actor: Actor) -> str:
+        """Freeze a draft as the target's checker. Allowed once per target
+        version, by the human owner. Until then, claims on the target cannot
+        reach verified. The Checker's authors are the authors of every draft
+        written for the target."""
+        target = self._stored("Target", target_id)
+        draft = self._stored("CheckerDraft", draft_id)
         if actor.role != "human_owner":
-            raise GuardError("only the human owner freezes a checker")
-        if target.get("checker_hash"):
-            raise GuardError("this target version already has a frozen checker")
-        if not checker_hash:
-            raise ValueError("checker_hash is empty")
-        target.update(checker_hash=checker_hash, checker_author=checker_author)
-        self._log({"op": "freeze_checker", "kind": "Target", "id": target_id,
-                   "data": {"checker_hash": checker_hash, "checker_author": checker_author},
-                   "actor": vars(actor)})
+            _refuse("only the human owner freezes a checker")
+        if target["checker_hash"]:
+            _refuse("this target version already has a frozen checker")
+        if draft["target_id"] != target_id:
+            _refuse("the draft was written for a different target")
+        if not draft["sha256"]:
+            raise ValueError("the draft has no hash")
+        drafts = self.query("CheckerDraft", target_id=target_id)
+        authors = sorted({d["author"] for d in drafts})
+        if target["role"] == "branch":
+            attempt_authors = set()
+            for att in self._entities["Attempt"].values():
+                attempt_authors |= guards.attempt_authors(self, att)
+            if attempt_authors & set(authors):
+                _refuse("an author of a checker draft for this target also authored an attempt")
+        else:
+            for att in self.query("Attempt", target_id=target_id,
+                                  target_version=target["version"]):
+                if self.query("Artifact", attempt_id=att["id"], kind="candidate"):
+                    _refuse("a candidate already exists for this target version")
+        checker = self._store("Checker", {
+            "pack": target["pack"], "target_id": target_id,
+            "target_version": target["version"], "sha256": draft["sha256"],
+            "command": draft["command"], "authors": authors, "draft_id": draft_id}, actor)
+        target.update(checker_hash=draft["sha256"], checker_id=checker["id"])
+        target["state"] = "active" if target.get("approved_by") else "checker_frozen"
+        self._log("freeze_checker", "Target", target_id, actor, draft_id=draft_id,
+                  checker_id=checker["id"])
+        return checker["id"]
+
+    def set_target_state(self, target_id: str, state: str, actor: Actor) -> None:
+        target = self._stored("Target", target_id)
+        if state == "checker_frozen":
+            _refuse("a target reaches checker_frozen only when its checker is frozen "
+                    "(freeze_checker)")
+        if state not in TARGET_STATES:
+            raise ValueError(f"unknown target state {state!r}")
+        if actor.role not in TARGET_STATE_ROLES.get(state, set()):
+            _refuse(f"role {actor.role!r} may not move a target to {state}")
+        if TARGET_STATES.index(state) <= TARGET_STATES.index(target["state"]):
+            _refuse(f"a target moves forward only: it is {target['state']}")
+        target["state"] = state
+        self._log("set_target_state", "Target", target_id, actor, to=state)
+
+    def approve_target(self, target_id: str, actor: Actor) -> None:
+        """Record the human owner's approval of a branch target. An approved
+        target with a frozen checker is active."""
+        target = self._stored("Target", target_id)
+        if actor.role != "human_owner":
+            _refuse("only the human owner approves a branch target")
+        if target["role"] != "branch":
+            _refuse("only a branch target is approved")
+        target["approved_by"] = actor.id
+        if target["state"] == "checker_frozen":
+            target["state"] = "active"
+        self._log("approve_target", "Target", target_id, actor)
+
+    def mark_reproduced(self, defect_id: str, actor: Actor) -> None:
+        defect = self._stored("Defect", defect_id)
+        if actor.role != "service":
+            _refuse("only the ledger service marks a Defect reproduced")
+        defect["reproduced"] = True
+        self._log("mark_reproduced", "Defect", defect_id, actor)
+
+    # ---- artifacts ----------------------------------------------------
+    def artifact_path(self, sha256: str) -> pathlib.Path:
+        return self.root / "artifacts" / sha256[:2] / sha256
 
     def put_artifact(self, data: bytes) -> str:
         digest = hashlib.sha256(data).hexdigest()
-        path = self.root / "artifacts" / digest[:2] / digest
+        path = self.artifact_path(digest)
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         return digest
 
-    # ---- reads --------------------------------------------------------
-    def _attempt_run(self, attempt_id: str) -> dict[str, Any]:
-        return self.get("Run", self.get("Attempt", attempt_id)["run_id"])
+    def get_artifact(self, sha256: str) -> bytes:
+        try:
+            return self.artifact_path(sha256).read_bytes()
+        except OSError:
+            raise KeyError(f"no artifact with hash {sha256!r}") from None
 
+    # ---- reads --------------------------------------------------------
     def get(self, kind: str, entity_id: str, revision: int | None = None) -> dict[str, Any]:
         if kind == "Attempt" and revision is not None:
+            self._stored(kind, entity_id)
             return copy.deepcopy(self._revisions[entity_id][revision - 1])
-        return copy.deepcopy(self._entities[kind][entity_id])
+        return copy.deepcopy(self._stored(kind, entity_id))
 
     def query(self, kind: str, /, **filters: Any) -> list[dict[str, Any]]:
         return [copy.deepcopy(e) for e in self._entities[kind].values()

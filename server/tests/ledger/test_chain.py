@@ -17,8 +17,8 @@ def event_hash(event):
 def three_targets(root):
     led = FileLedger(root)
     for n in range(3):
-        led.create("Target", {"version": n + 1, "role": "scoring", "statement": "s",
-                              "baseline_rev": "b1", "checker_hash": ""}, OWNER)
+        led.create("Target", {"pack": "toy", "version": n + 1, "role": "scoring",
+                              "statement": "s", "baseline_rev": "b1"}, OWNER)
     return led
 
 

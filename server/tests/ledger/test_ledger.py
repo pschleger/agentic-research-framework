@@ -3,54 +3,99 @@ import pytest
 
 from arf.ledger import Actor, FileLedger, GuardError
 from arf.ledger.filestore import ChainError, event_hash
+from arf.ledger.interface import KINDS
 
 OWNER = Actor("alice", "human_owner")
 COORD = Actor("coord-1", "coordinator")
 WORKER = Actor("worker-1", "worker")
+WORKER_2 = Actor("worker-2", "worker")
 REF_A = Actor("ref-a", "referee")
 REF_B = Actor("ref-b", "referee")
-VERIFIER = Actor("verifier-1", "verifier")
-SCHED = Actor("sched", "scheduler")
+CA_1 = Actor("author-1", "checker_author")
+CA_2 = Actor("author-2", "checker_author")
+SERVICE = Actor("ledger-service", "service")
+
+
+def new_target(led, role="scoring", actor=OWNER):
+    return led.create("Target", {"pack": "toy", "version": 1, "role": role,
+                                 "statement": "find X", "baseline_rev": "b1"}, actor)
+
+
+def new_draft(led, target, author=CA_1, sha256="chk-hash"):
+    return led.create("CheckerDraft", {"target_id": target, "sha256": sha256,
+                                       "command": ["checker", "{candidate}"]}, author)
+
+
+def new_run(led, target, required_reviews=2):
+    return led.create("Run", {"scoring_target_id": target, "scoring_target_version": 1,
+                              "baseline_rev": "b1", "fixture_rev": "f1",
+                              "required_reviews": required_reviews, "pack": "toy",
+                              "pack_hash": "p1", "tier": "smoke", "mode": "autonomous"}, OWNER)
+
+
+def new_attempt(led, run, target, actor=WORKER):
+    return led.create("Attempt", {"run_id": run, "target_id": target, "target_version": 1,
+                                  "instance": "i1", "route": "local-search",
+                                  "claim": "design of size 40"}, actor)
+
+
+def build(tmp_path, role="scoring", required_reviews=2, freeze=True):
+    led = FileLedger(tmp_path / "ledger")
+    target = new_target(led, role)
+    if freeze:
+        led.freeze_checker(target, new_draft(led, target), OWNER)
+    run = new_run(led, target, required_reviews)
+    att = new_attempt(led, run, target)
+    return led, target, run, att
 
 
 @pytest.fixture
 def setup(tmp_path):
-    led = FileLedger(tmp_path / "ledger")
-    target = led.create("Target", {"version": 1, "role": "scoring", "statement": "find X",
-                                   "baseline_rev": "b1", "checker_hash": ""}, OWNER)
-    led.freeze_checker(target, "chk-hash", "bob", OWNER)
-    run = led.create("Run", {"scoring_target_id": target, "scoring_target_version": 1,
-                             "baseline_rev": "b1", "fixture_rev": "f1",
-                             "verifiers": ["verifier-1"], "required_reviews": 2}, OWNER)
-    att = led.create("Attempt", {"run_id": run, "target_id": target, "target_version": 1,
-                                 "route": "local-search", "claim": "design of size 40"}, WORKER)
-    return led, target, run, att
+    return build(tmp_path)
 
 
-def add_candidate(led, att, data=b"candidate v1"):
+def add_candidate(led, att, data=b"candidate v1", actor=WORKER):
     rev = led.get("Attempt", att)["revision"]
     digest = led.put_artifact(data)
     led.create("Artifact", {"attempt_id": att, "attempt_revision": rev, "kind": "candidate",
-                            "sha256": digest, "replay_command": "make replay"}, WORKER)
+                            "sha256": digest, "replay_command": "make replay"}, actor)
     return rev, digest
 
 
-def pass_checks(led, att, rev, digest, **overrides):
+def checkrun_fields(att, rev, digest, **overrides):
     fields = {"attempt_id": att, "attempt_revision": rev, "candidate_sha256": digest,
               "target_version": 1, "checker_hash": "chk-hash", "baseline_rev": "b1",
-              "fixture_rev": "f1", "verifier_id": "verifier-1", "command": "checker ...",
-              "verdict": "accepted", "scope": "full coverage check"}
+              "fixture_rev": "f1", "command": ["checker", "..."], "exit_code": 0,
+              "verdict": "accepted", "scope": "full coverage check",
+              "environment_digest": "env-1"}
     fields.update(overrides)
-    led.create("CheckRun", fields, VERIFIER)
+    return fields
+
+
+def add_review(led, att, rev, digest, ref, result="pass"):
+    return led.create("Review", {"attempt_id": att, "attempt_revision": rev,
+                                 "candidate_sha256": digest, "referee_id": ref.id,
+                                 "assigned_check": "assumptions", "result": result}, ref)
+
+
+def pass_checks(led, att, rev, digest, **overrides):
+    led.create("CheckRun", checkrun_fields(att, rev, digest, **overrides), SERVICE)
     for ref in (REF_A, REF_B):
-        led.create("Review", {"attempt_id": att, "attempt_revision": rev,
-                              "candidate_sha256": digest, "referee_id": ref.id,
-                              "assigned_check": "assumptions", "result": "pass"}, ref)
+        add_review(led, att, rev, digest, ref)
 
 
-def to_review(led, att):
-    led.transition(att, "candidate", {}, WORKER)
+def to_review(led, att, actor=WORKER):
+    led.transition(att, "candidate", {}, actor)
     led.transition(att, "in_review", {"referees": ["ref-a", "ref-b"]}, COORD)
+
+
+def add_defect(led, att, rev, actor=REF_A, reproduce=True):
+    defect = led.create("Defect", {"attempt_id": att, "attempt_revision": rev,
+                                   "root_cause": "rc1", "stage_caught": "review",
+                                   "minimal_trace": "t1"}, actor)
+    if reproduce:
+        led.mark_reproduced(defect, SERVICE)
+    return defect
 
 
 def test_happy_path_to_accepted(setup):
@@ -64,16 +109,20 @@ def test_happy_path_to_accepted(setup):
     assert led.transition(att, "accepted", {}, OWNER) == "accepted"
 
 
+def test_records_carry_their_creator(setup):
+    led, target, run, att = setup
+    assert led.get("Target", target)["created_by"] == {"id": "alice", "role": "human_owner"}
+    assert led.get("Attempt", att)["created_by"] == {"id": "worker-1", "role": "worker"}
+
+
 def test_revision_two_cannot_use_revision_one_pass(setup):
     led, _, _, att = setup
     rev1, digest1 = add_candidate(led, att, b"v1")
     to_review(led, att)
     pass_checks(led, att, rev1, digest1)
-    # A defect is found; the worker revises.
-    led.create("Defect", {"attempt_id": att, "attempt_revision": rev1, "root_cause": "rc1",
-                          "stage_caught": "review", "minimal_trace": "t1",
-                          "reproduced": True}, REF_A)
-    led.transition(att, "open", {}, WORKER)
+    # A defect is found and reproduced; the worker revises.
+    add_defect(led, att, rev1)
+    led.transition(att, "open", {}, SERVICE)
     led.revise(att, {"claim": "design of size 40, fixed"}, WORKER)
     add_candidate(led, att, b"v2")
     to_review(led, att)
@@ -81,12 +130,18 @@ def test_revision_two_cannot_use_revision_one_pass(setup):
         led.transition(att, "verified", {}, COORD)
 
 
-def test_wrong_checker_hash_is_refused(setup):
+@pytest.mark.parametrize("override", [
+    {"checker_hash": "some-other-checker"},
+    {"baseline_rev": "b2"},
+    {"fixture_rev": "f2"},
+    {"target_version": 2},
+])
+def test_checkrun_not_matching_the_frozen_values_is_refused(setup, override):
     led, _, _, att = setup
     rev, digest = add_candidate(led, att)
     to_review(led, att)
-    pass_checks(led, att, rev, digest, checker_hash="some-other-checker")
-    with pytest.raises(GuardError):
+    pass_checks(led, att, rev, digest, **override)
+    with pytest.raises(GuardError, match="no passing CheckRun"):
         led.transition(att, "verified", {}, COORD)
 
 
@@ -99,111 +154,80 @@ def test_stale_candidate_digest_is_refused(setup):
     pass_checks(led, att, rev, first)
     with pytest.raises(GuardError):
         led.transition(att, "verified", {}, COORD)
-    pass_checks(led, att, rev, digest2)
+    led.create("CheckRun", checkrun_fields(att, rev, digest2), SERVICE)
+    for ref in (REF_A, REF_B):
+        add_review(led, att, rev, digest2, ref)
     assert led.transition(att, "verified", {}, COORD) == "verified"
-
-
-def test_agents_cannot_create_checkruns_or_impersonate(setup):
-    led, _, _, att = setup
-    rev, digest = add_candidate(led, att)
-    fields = {"attempt_id": att, "attempt_revision": rev, "candidate_sha256": digest,
-              "target_version": 1, "checker_hash": "chk-hash", "baseline_rev": "b1",
-              "fixture_rev": "f1", "verifier_id": "verifier-1", "command": "x",
-              "verdict": "accepted", "scope": "x"}
-    with pytest.raises(GuardError):
-        led.create("CheckRun", fields, WORKER)
-    with pytest.raises(GuardError):
-        led.create("CheckRun", fields, Actor("verifier-2", "verifier"))
 
 
 def test_too_few_reviews_is_refused(setup):
     led, _, _, att = setup
     rev, digest = add_candidate(led, att)
     to_review(led, att)
-    led.create("CheckRun", {"attempt_id": att, "attempt_revision": rev,
-                            "candidate_sha256": digest, "target_version": 1,
-                            "checker_hash": "chk-hash", "baseline_rev": "b1",
-                            "fixture_rev": "f1", "verifier_id": "verifier-1",
-                            "command": "x", "verdict": "accepted", "scope": "x"}, VERIFIER)
-    led.create("Review", {"attempt_id": att, "attempt_revision": rev,
-                          "candidate_sha256": digest, "referee_id": "ref-a",
-                          "assigned_check": "a", "result": "pass"}, REF_A)
+    led.create("CheckRun", checkrun_fields(att, rev, digest), SERVICE)
+    add_review(led, att, rev, digest, REF_A)
     with pytest.raises(GuardError, match="passing reviews"):
         led.transition(att, "verified", {}, COORD)
 
 
-def test_checker_author_cannot_verify_own_attempt(tmp_path):
-    led = FileLedger(tmp_path / "l")
-    t = led.create("Target", {"version": 1, "role": "branch", "statement": "s",
-                              "baseline_rev": "b1", "checker_hash": ""}, COORD)
-    led.freeze_checker(t, "chk", "worker-1", OWNER)  # the worker wrote the checker
-    r = led.create("Run", {"scoring_target_id": t, "scoring_target_version": 1,
-                           "baseline_rev": "b1", "fixture_rev": "f1",
-                           "verifiers": ["verifier-1"], "required_reviews": 0}, OWNER)
-    a = led.create("Attempt", {"run_id": r, "target_id": t, "target_version": 1,
-                               "route": "r", "claim": "c"}, WORKER)
-    rev, digest = add_candidate(led, a)
-    led.transition(a, "candidate", {}, WORKER)
-    led.transition(a, "in_review", {"referees": ["ref-a"]}, COORD)
-    led.create("CheckRun", {"attempt_id": a, "attempt_revision": rev, "candidate_sha256": digest,
-                            "target_version": 1, "checker_hash": "chk", "baseline_rev": "b1",
-                            "fixture_rev": "f1", "verifier_id": "verifier-1", "command": "x",
-                            "verdict": "accepted", "scope": "x"}, VERIFIER)
-    with pytest.raises(GuardError, match="acceptance rule 3"):
-        led.transition(a, "verified", {}, COORD)
+def test_review_only_by_the_referee_it_names(setup):
+    led, _, _, att = setup
+    rev, digest = add_candidate(led, att)
+    fields = {"attempt_id": att, "attempt_revision": rev, "candidate_sha256": digest,
+              "referee_id": "ref-a", "assigned_check": "a", "result": "pass"}
+    with pytest.raises(GuardError):
+        led.create("Review", fields, REF_B)
+    with pytest.raises(GuardError):
+        led.create("Review", fields, Actor("ref-a", "worker"))
 
 
 def test_unfrozen_branch_checker_blocks_verified(tmp_path):
-    led = FileLedger(tmp_path / "l")
-    t = led.create("Target", {"version": 1, "role": "branch", "statement": "s",
-                              "baseline_rev": "b1", "checker_hash": ""}, COORD)
-    r = led.create("Run", {"scoring_target_id": t, "scoring_target_version": 1,
-                           "baseline_rev": "b1", "fixture_rev": "f1",
-                           "verifiers": ["verifier-1"], "required_reviews": 0}, OWNER)
-    a = led.create("Attempt", {"run_id": r, "target_id": t, "target_version": 1,
-                               "route": "r", "claim": "c"}, WORKER)
-    add_candidate(led, a)
-    led.transition(a, "candidate", {}, WORKER)
-    led.transition(a, "in_review", {"referees": ["ref-a"]}, COORD)
+    led, _, _, a = build(tmp_path, role="branch", required_reviews=0, freeze=False)
+    rev, digest = add_candidate(led, a)
+    to_review(led, a)
     with pytest.raises(GuardError, match="no checker frozen"):
         led.transition(a, "verified", {}, COORD)
 
 
-def test_expiry_only_by_scheduler(setup):
+def test_expiry_only_by_service(setup):
     led, _, _, att = setup
     with pytest.raises(GuardError):
         led.transition(att, "expired", {}, WORKER)
-    assert led.transition(att, "expired", {}, SCHED) == "expired"
+    assert led.transition(att, "expired", {}, SERVICE) == "expired"
 
 
-def test_export_replays_to_the_same_state(setup, tmp_path):
+def test_unknown_verdict_is_not_stored(setup):
+    led, _, _, att = setup
+    rev, digest = add_candidate(led, att)
+    with pytest.raises(ValueError):
+        led.create("CheckRun", checkrun_fields(att, rev, digest, verdict="fine"), SERVICE)
+
+
+def verified_ledger(setup):
     led, _, _, att = setup
     rev, digest = add_candidate(led, att)
     to_review(led, att)
     pass_checks(led, att, rev, digest)
     led.transition(att, "verified", {}, COORD)
+    return led, att
 
+
+def test_export_replays_to_the_same_state(setup, tmp_path):
+    led, att = verified_ledger(setup)
     fresh = FileLedger(tmp_path / "replayed")
     fresh.replay(led.export())
-    for kind in ("Run", "Target", "Attempt", "Artifact", "CheckRun", "Review"):
+    for kind in KINDS:
         assert fresh.query(kind) == led.query(kind)
+    assert fresh.export() == led.export()
 
     reopened = FileLedger(led.root)  # reload from events.jsonl on disk
     assert reopened.get("Attempt", att)["state"] == "verified"
 
 
-def verified_export(setup):
-    led, _, _, att = setup
-    rev, digest = add_candidate(led, att)
-    to_review(led, att)
-    pass_checks(led, att, rev, digest)
-    led.transition(att, "verified", {}, COORD)
-    return led.export()
-
-
 def test_tampered_export_fails_replay(setup, tmp_path):
     # Remove the CheckRun from the log: the chain no longer holds.
-    tampered = [e for e in verified_export(setup) if e.get("kind") != "CheckRun"]
+    led, _ = verified_ledger(setup)
+    tampered = [e for e in led.export() if e.get("kind") != "CheckRun"]
     with pytest.raises(ChainError):
         FileLedger(tmp_path / "audit").replay(tampered)
 
@@ -211,8 +235,9 @@ def test_tampered_export_fails_replay(setup, tmp_path):
 def test_guards_still_checked_on_replay(setup, tmp_path):
     # A forger who rebuilds the chain after removing the CheckRun still fails:
     # the verified transition is no longer justified.
+    led, _ = verified_ledger(setup)
     rebuilt, prev = [], ""
-    for e in verified_export(setup):
+    for e in led.export():
         if e.get("kind") == "CheckRun":
             continue
         e = {**e, "seq": len(rebuilt) + 1, "prev": prev}
