@@ -1,0 +1,100 @@
+"""The verifier: runs a frozen checker on the exact bytes of a candidate.
+
+The checker runs as an argv list, never through a shell, in a fresh temporary
+directory holding only the candidate, with a minimal environment and a
+timeout. This does not contain a hostile program.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .pack import Pack
+
+
+class CheckerTampered(Exception):
+    """The checker file's bytes do not match the frozen hash."""
+
+
+@dataclass(frozen=True)
+class CheckOutcome:
+    verdict: str
+    exit_code: int | None
+    score: float | None
+    output: bytes
+    command: list[str]
+    environment_digest: str
+    duration_s: float
+
+
+def environment_digest(pack: Pack, frozen_sha256: str) -> str:
+    parts = (platform.platform(), sys.version, pack.content_hash(), frozen_sha256)
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def minimal_environment() -> dict[str, str]:
+    return {"PATH": os.environ.get("PATH", os.defpath)}
+
+
+def _as_bytes(stream: bytes | None) -> bytes:
+    return stream or b""
+
+
+def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str,
+              timeout: float = 600.0, checker_path: Path | None = None,
+              command: list[str] | None = None) -> CheckOutcome:
+    """Run the frozen checker on `candidate` for one instance. `checker_path`
+    and `command` name a checker held outside the pack directory."""
+    checker = checker_path or pack.checker_path
+    try:
+        actual = hashlib.sha256(checker.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise CheckerTampered(f"cannot read the checker at {checker}: {exc}") from exc
+    if actual != frozen_sha256:
+        raise CheckerTampered(f"the checker at {checker} has hash {actual}, "
+                              f"not the frozen hash {frozen_sha256}")
+
+    digest = environment_digest(pack, frozen_sha256)
+    with tempfile.TemporaryDirectory(prefix="arf-check-") as tmp:
+        workdir = Path(tmp).resolve()
+        candidate_path = workdir / "candidate"
+        candidate_path.write_bytes(candidate)
+        argv = pack.check_argv(instance_id, candidate_path, command=command, checker=checker)
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(argv, cwd=workdir, env=minimal_environment(),
+                                  capture_output=True, stdin=subprocess.DEVNULL,
+                                  timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            output = (_as_bytes(exc.stdout) + _as_bytes(exc.stderr)
+                      + f"\nchecker timed out after {timeout:g}s\n".encode())
+            return CheckOutcome("error", None, None, output, argv, digest,
+                                time.monotonic() - started)
+        except OSError as exc:
+            return CheckOutcome("error", None, None,
+                                f"could not start the checker: {exc}\n".encode(),
+                                argv, digest, time.monotonic() - started)
+        duration = time.monotonic() - started
+
+    output = proc.stdout + proc.stderr
+    verdict = pack.verdict_for(proc.returncode)
+    score = None
+    try:
+        parsed = json.loads(proc.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        parsed = None
+    if not isinstance(parsed, dict):
+        verdict = "error"
+    elif pack.score_field:
+        value = parsed.get(pack.score_field)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            score = value
+    return CheckOutcome(verdict, proc.returncode, score, output, argv, digest, duration)
