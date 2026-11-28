@@ -4,7 +4,7 @@ A Claude Code plugin for agentic research with independent verification. Your se
 
 The framework is modelled on Anthropic's August 2026 zeta experiment. The brief gives the case, the rules and the evaluation. The design describes the plugin.
 
-**Status:** design stage. The brief, the plugin design, the pack specs and fixtures, the fixture runner and a file-based ledger exist. The plugin itself is not built yet. See [Next steps](#next-steps).
+**Status:** the ledger service core is built and tested on the file-based ledger, with the server layer of the conformance suite running in CI. The brief, the plugin design, and the pack specs and fixtures exist. The plugin around the core (MCP server, Cyoda store, hooks, role instructions, setup) is not built yet. See [Next steps](#next-steps).
 
 ## Layout
 
@@ -22,22 +22,29 @@ packs/
     SPEC.md             Problem, recovery contract, and the reference-oracle spec
     pack.toml           Pack manifest
     fixtures/           20 oracle test cases
-tools/
-  run_fixtures.py       Runs a pack's fixtures against any oracle or checker
-ledger/
-  interface.py          The ledger interface
-  guards.py             Attempt workflow and the binding rule, independent of the store
-  filestore.py          File-based ledger with append-only export and replay
-  tests/                Tests for the binding rule, role checks and replay
+server/                 The ledger service core, a Python package run with uv
+  arf/ledger/           Entity model, attempt workflow and binding rule, and the file-based
+                        ledger with a hash-chained, replayable export
+  arf/pack.py           Pack manifests and the manifest validator
+  arf/selftest.py       Runs a pack's fixtures against any oracle or checker
+  arf/verifier.py       Runs a frozen checker on the exact bytes of a candidate
+  arf/crosscheck.py     Compares two independently written checkers case by case
+  arf/service.py        The role-facing service: one method per ledger tool
+  tests/                Unit tests, the server-layer conformance suite and a toy pack
 ```
 
 ## Getting started
 
-Requires Python 3.11 or later. The ledger tests need pytest.
+Requires Python 3.11 or later and [uv](https://docs.astral.sh/uv/). Run every command from the repository root. The tests are deterministic and involve no model.
 
 ```
-python3 -m pip install pytest
-python3 -m pytest -q ledger/tests
+uv run --project server pytest -q
+```
+
+Check that a pack's manifest conforms to the schema:
+
+```
+uv run --project server arf-pack-validate packs/covering-designs
 ```
 
 Run a pack's fixtures against an oracle or a checker written from its spec:
@@ -62,8 +69,8 @@ These come from the acceptance rules in the brief, section 2.
 ## Next steps
 
 1. **Run the four spikes** in the design, section 11, starting with a local cyoda-go under JWT auth.
-2. **Build the plugin core:** the ledger service, hooks, role instructions, setup, and the smoke tier of the covering-designs pack.
-3. **Pass the conformance suite** and set up CI.
+2. **Build the plugin around the ledger service core:** the MCP server, the Cyoda store with replay parity, hooks, role instructions and setup, and freeze a checker for the smoke tier of the covering-designs pack.
+3. **Pass the hook, setup and session layers of the conformance suite.**
 4. **Pilot B calibration:** pin the baseline (the Zenodo version DOI and the Covering Repository snapshot date), choose the no-model solver and the three calibration cells, and write the preregistration before tier 2.
 5. **Choose and run a second pack** of a different shape on the unchanged core.
 

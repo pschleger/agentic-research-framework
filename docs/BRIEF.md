@@ -117,7 +117,7 @@ Long runs produce more attempts and artifacts than a coordinator's context can h
 
 **Store.** The ledger is held in a local cyoda-go instance, an entity database with workflow state machines and a full audit history. Agents never reach it directly. They call a ledger service that holds the credentials, establishes each caller's role from the harness and not from the caller, evaluates the guards, and runs the verifier. See [`docs/ledger-cyoda.md`](ledger-cyoda.md). [7][s7]
 
-**Interface.** The ledger service offers: create, revise, get by ID and revision, query by field, transition with evidence, freeze a checker, history, and export. Each role sees only the operations it needs. Export writes every entity and transition to an append-only, hash-chained JSON Lines file, alongside a content-addressed artifact store, so a run can be replayed and audited without the backing store. A file-based ledger in [`ledger/`](../ledger/) replays an export under the same guards; it is the independent auditor and the test double.
+**Interface.** The ledger service offers: create, revise, get by ID and revision, query by field, transition with evidence, freeze a checker, history, and export. Each role sees only the operations it needs. Export writes every entity and transition to an append-only, hash-chained JSON Lines file, alongside a content-addressed artifact store, so a run can be replayed and audited without the backing store. A file-based ledger in [`server/arf/ledger/`](../server/arf/ledger/) replays an export under the same guards; it is the independent auditor and the test double.
 
 | Entity | Key fields |
 | --- | --- |

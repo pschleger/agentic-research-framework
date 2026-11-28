@@ -18,7 +18,7 @@ cyoda-go has no per-role permissions. Any client token reaches every data operat
 
 - **Agents get no credentials.** Only the ledger service holds the M2M client's secret, in a directory agents cannot read.
 - **JWT mode is required.** Agents have a shell. In mock mode any of them could call the local API directly.
-- **The service enforces roles and guards.** It establishes each caller's role from the harness, evaluates the guards in `ledger/guards.py` under a per-attempt lock, and only then fires the Cyoda transition.
+- **The service enforces roles and guards.** It establishes each caller's role from the harness, evaluates the guards in `server/arf/ledger/guards.py` under a per-attempt lock, and only then fires the Cyoda transition.
 
 ## Mapping
 
@@ -29,7 +29,7 @@ cyoda-go has no per-role permissions. Any client token reaches every data operat
 | Guards and the binding rule | Evaluated by the ledger service before it names the transition |
 | Attempt revisions | Entity history, plus an explicit `revision` field, because the binding rule compares it directly |
 | Timebox expiry | A scheduled transition |
-| Export | The audit history of every entity, written as hash-chained JSON Lines in the event format of `ledger/filestore.py` |
+| Export | The audit history of every entity, written as hash-chained JSON Lines in the event format of `server/arf/ledger/filestore.py` |
 | Artifact bytes | Outside cyoda-go, in a content-addressed store. Entities hold only the hash and URI. |
 
 ## Replay parity
