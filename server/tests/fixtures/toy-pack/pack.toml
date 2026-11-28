@@ -28,6 +28,7 @@ fixtures = "fixtures"
 
 [review]
 required = 0
+reproduce = ["python3", "{pack}/reproduce.py", "{candidate}", "{trace}"]
 
 [tiers.smoke]
 instances = [

@@ -16,9 +16,14 @@ from typing import Any, Callable
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .ledger import guards
 from .pack import Pack, PackError, load_pack
-from .verifier import CheckerTampered, CheckOutcome, run_check
+from .verifier import CheckerTampered, CheckOutcome, run_check, run_reproduce
 
 SERVICE = Actor("ledger-service", "service")
+
+# What a referee may query. Reviews, defects and review slots would reveal a
+# peer's verdict or identity.
+REFEREE_KINDS = ("Attempt", "Artifact", "CheckRun", "Target")
+REFEREE_ARTIFACT_KINDS = ("candidate", "check_output")
 
 # Tool name -> roles it is for.
 ENTITLED: dict[str, tuple[str, ...]] = {}
@@ -156,8 +161,17 @@ class LedgerService:
     @tool("coordinator", "referee")
     def query(self, actor: Actor, kind: str, fields: list[str], **filters: Any) -> list[dict]:
         _require(kind in KINDS, f"unknown kind {kind!r}; one of {', '.join(KINDS)}")
+        hidden: set[str] = set()
+        if actor.role == "referee":
+            _require(kind in REFEREE_KINDS,
+                     f"a referee queries only {', '.join(REFEREE_KINDS)}")
+            _require("review_slots" not in filters, "a referee does not query review slots")
+            hidden = {"review_slots"}
         rows = self.ledger.query(kind, **filters)
-        return [{"id": row["id"], **{f: row.get(f) for f in fields}} for row in rows]
+        if actor.role == "referee" and kind == "Artifact":
+            rows = [r for r in rows if r["kind"] in REFEREE_ARTIFACT_KINDS]
+        return [{"id": row["id"],
+                 **{f: None if f in hidden else row.get(f) for f in fields}} for row in rows]
 
     @tool("coordinator")
     def open_attempt(self, actor: Actor, run_id: str, instance: str, route: str, brief: str,
@@ -256,6 +270,101 @@ class LedgerService:
         digest = self._store_output(att, outcome, "self_check_output")
         return {"verdict": outcome.verdict, "score": outcome.score,
                 "summary": _summary(outcome.output), "output_sha256": digest}
+
+    # ---- referee ------------------------------------------------------
+    def _slots(self, att: dict[str, Any]) -> list[dict[str, Any]]:
+        """The review slots opened for the attempt's current revision."""
+        return [slot for slot in att.get("review_slots") or []
+                if slot["revision"] == att["revision"]]
+
+    def _my_slot(self, actor: Actor, att: dict[str, Any]) -> dict[str, Any]:
+        for slot in self._slots(att):
+            if slot["referee"] == actor.id:
+                return slot
+        raise GuardError(f"{actor.id} holds no review slot on revision {att['revision']} "
+                         f"of attempt {att['id']}; call my_assignment first")
+
+    @tool("coordinator")
+    def assign_review(self, actor: Actor, attempt_id: str, checks: list[str]) -> list[str]:
+        att = self._get("Attempt", attempt_id)
+        _require(att["state"] in ("candidate", "in_review"),
+                 f"attempt {attempt_id} is {att['state']}; a review needs a candidate")
+        _require(bool(checks) and all(isinstance(c, str) and c for c in checks),
+                 "assign_review needs at least one check to assign")
+        existing = att.get("review_slots") or []
+        new = [{"id": f"{attempt_id}-r{att['revision']}-s{len(existing) + n}",
+                "revision": att["revision"], "check": check, "referee": None}
+               for n, check in enumerate(checks, start=1)]
+        self.ledger.update("Attempt", attempt_id, {"review_slots": existing + new}, actor)
+        ids = [slot["id"] for slot in new]
+        if att["state"] == "candidate":
+            self.ledger.transition(attempt_id, "in_review", {"review_slots": ids}, actor)
+        return ids
+
+    @tool("referee")
+    def my_assignment(self, actor: Actor, attempt_id: str) -> dict:
+        att = self._get("Attempt", attempt_id)
+        _require(actor.id not in guards.attempt_authors(self.ledger, att),
+                 "an author of the attempt does not review it")
+        slots = self._slots(att)
+        mine = next((s for s in slots if s["referee"] == actor.id), None)
+        if mine is None:
+            mine = next((s for s in slots if s["referee"] is None), None)
+            _require(mine is not None,
+                     f"no free review slot on revision {att['revision']} of attempt {attempt_id}")
+            updated = [{**s, "referee": actor.id} if s["id"] == mine["id"] else s
+                       for s in att["review_slots"]]
+            self.ledger.update("Attempt", attempt_id, {"review_slots": updated}, SERVICE)
+        candidate = self._candidate(att)
+        inst = self._run_pack(self.ledger.get("Run", att["run_id"])).instance(att["instance"])
+        return {"attempt_id": attempt_id, "revision": att["revision"],
+                "candidate_sha256": candidate["sha256"], "assigned_check": mine["check"],
+                "claim": att["claim"], "instance": att["instance"], "params": inst.params}
+
+    @tool("referee")
+    def submit_review(self, actor: Actor, attempt_id: str, result: str,
+                      evidence: bytes | None = None) -> str:
+        att = self._get("Attempt", attempt_id)
+        slot = self._my_slot(actor, att)
+        _require(result in ("pass", "fail"), "a review's result is pass or fail")
+        _require(not self.ledger.query("Review", attempt_id=attempt_id, referee_id=actor.id,
+                                       attempt_revision=att["revision"]),
+                 f"{actor.id} has already reviewed revision {att['revision']}")
+        fields = {"attempt_id": attempt_id, "attempt_revision": att["revision"],
+                  "candidate_sha256": self._candidate(att)["sha256"], "referee_id": actor.id,
+                  "assigned_check": slot["check"], "result": result, "slot_id": slot["id"]}
+        if evidence is not None:
+            fields["evidence_artifact"] = self.ledger.put_artifact(bytes(evidence))
+            self.ledger.create("Artifact", {
+                "attempt_id": attempt_id, "attempt_revision": att["revision"],
+                "kind": "review_evidence", "sha256": fields["evidence_artifact"]}, actor)
+        review_id = self.ledger.create("Review", fields, actor)
+        if att["state"] == "in_review":
+            self._try_verify(attempt_id)
+        return review_id
+
+    @tool("referee")
+    def file_defect(self, actor: Actor, attempt_id: str, root_cause: str,
+                    minimal_trace: bytes, stage: str = "review") -> dict:
+        att = self._get("Attempt", attempt_id)
+        self._my_slot(actor, att)
+        _require(isinstance(minimal_trace, (bytes, bytearray)) and bool(minimal_trace),
+                 "a defect needs a minimal trace")
+        candidate = self._candidate(att)
+        pack = self._run_pack(self.ledger.get("Run", att["run_id"]))
+        trace_sha = self.ledger.put_artifact(bytes(minimal_trace))
+        fields = {"attempt_id": attempt_id, "attempt_revision": att["revision"],
+                  "root_cause": root_cause, "stage_caught": stage, "minimal_trace": trace_sha,
+                  "failing_candidate": candidate["sha256"]}
+        outcome = run_reproduce(pack, self.ledger.get_artifact(candidate["sha256"]),
+                                bytes(minimal_trace), timeout=self.check_timeout)
+        if outcome is not None:
+            fields["reproduce_output"] = self.ledger.put_artifact(outcome[1])
+        defect_id = self.ledger.create("Defect", fields, actor)
+        reproduced = bool(outcome and outcome[0])
+        if reproduced:
+            self.ledger.mark_reproduced(defect_id, SERVICE)
+        return {"defect_id": defect_id, "reproduced": reproduced}
 
     # ---- checks -------------------------------------------------------
     def _frozen_checker(self, att: dict[str, Any]) -> tuple[Pack, dict[str, Any], Path]:
@@ -362,6 +471,10 @@ class LedgerService:
             return (art["kind"] in ("candidate", "check_output", "self_check_output", "blocker")
                     and (att["claimed_by"] == actor.id
                          or actor.id in guards.attempt_authors(self.ledger, att)))
+        if actor.role == "referee":
+            return (art["kind"] in REFEREE_ARTIFACT_KINDS
+                    and any(slot["referee"] == actor.id
+                            for slot in att.get("review_slots") or []))
         return False
 
     # ---- service internals --------------------------------------------

@@ -98,3 +98,30 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             score = value
     return CheckOutcome(verdict, proc.returncode, score, output, argv, digest, duration)
+
+
+def run_reproduce(pack: Pack, candidate: bytes, trace: bytes,
+                  timeout: float = 600.0) -> tuple[bool, bytes] | None:
+    """Run the pack's declared reproduce command on a candidate and a referee's
+    trace, in a clean directory. Return whether the defect reproduced (a
+    non-zero exit) and the complete output, or None when the pack declares no
+    reproduce command. The trace is data: it is written to a file and never
+    becomes part of the command."""
+    with tempfile.TemporaryDirectory(prefix="arf-reproduce-") as tmp:
+        workdir = Path(tmp).resolve()
+        candidate_path, trace_path = workdir / "candidate", workdir / "trace"
+        argv = pack.reproduce_argv(candidate_path, trace_path)
+        if argv is None:
+            return None
+        candidate_path.write_bytes(candidate)
+        trace_path.write_bytes(trace)
+        try:
+            proc = subprocess.run(argv, cwd=workdir, env=minimal_environment(),
+                                  capture_output=True, stdin=subprocess.DEVNULL,
+                                  timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            return False, (_as_bytes(exc.stdout) + _as_bytes(exc.stderr)
+                           + f"\nreproduce command timed out after {timeout:g}s\n".encode())
+        except OSError as exc:
+            return False, f"could not start the reproduce command: {exc}\n".encode()
+    return proc.returncode != 0, proc.stdout + proc.stderr
