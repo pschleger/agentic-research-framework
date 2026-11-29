@@ -3,13 +3,14 @@
 The checker runs as an argv list, never through a shell, in a fresh temporary
 directory holding only the candidate, with a minimal environment and a
 timeout, inside the execution sandbox where one is available (see
-`arf.sandbox`). This does not contain a determined hostile program.
+`arf.sandbox`). Its programs are found on the directories of `exec_path`,
+never on the PATH the server was started with. This does not contain a
+determined hostile program.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import platform
 import subprocess
 import sys
@@ -44,10 +45,6 @@ def environment_digest(pack: Pack, frozen_sha256: str) -> str:
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
-def minimal_environment() -> dict[str, str]:
-    return {"PATH": os.environ.get("PATH", os.defpath)}
-
-
 def _as_bytes(stream: bytes | None) -> bytes:
     return stream or b""
 
@@ -55,11 +52,13 @@ def _as_bytes(stream: bytes | None) -> bytes:
 def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str,
               timeout: float = 600.0, checker_path: Path | None = None,
               command: list[str] | None = None, hidden: Sequence[Path] = (),
-              heldout: Path | None = None) -> CheckOutcome:
+              heldout: Path | None = None,
+              exec_path: Sequence[str] = sandbox.DEFAULT_EXEC_PATH) -> CheckOutcome:
     """Run the frozen checker on `candidate` for one instance. `checker_path`
     and `command` name a checker held outside the pack directory. The checker
     cannot read under `hidden` except the checker, the pack and `heldout`, the
-    held-out directory that fills `{heldout}`."""
+    held-out directory that fills `{heldout}`. Its programs are found on the
+    directories of `exec_path`."""
     checker = checker_path or pack.checker_path
     try:
         actual = hashlib.sha256(checker.read_bytes()).hexdigest()
@@ -81,8 +80,9 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
         started = time.monotonic()
         try:
             proc = subprocess.run(sandbox.wrap(argv, workdir, readable, hidden), cwd=workdir,
-                                  env=minimal_environment(), capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=timeout)
+                                  env=sandbox.environment(exec_path, workdir),
+                                  capture_output=True, stdin=subprocess.DEVNULL,
+                                  timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             output = (_as_bytes(exc.stdout) + _as_bytes(exc.stderr)
                       + f"\nchecker timed out after {timeout:g}s\n".encode())
@@ -112,15 +112,17 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
 
 
 def run_reproduce(pack: Pack, candidate: bytes, trace: bytes, timeout: float = 600.0,
-                  checker_path: Path | None = None,
-                  hidden: Sequence[Path] = ()) -> tuple[bool, bytes] | None:
+                  checker_path: Path | None = None, hidden: Sequence[Path] = (),
+                  exec_path: Sequence[str] = sandbox.DEFAULT_EXEC_PATH
+                  ) -> tuple[bool, bytes] | None:
     """Run the pack's declared reproduce command on a candidate and a referee's
     trace, in a clean directory inside the execution sandbox. Return whether
     the defect reproduced (a non-zero exit) and the complete output, or None
     when the pack declares no reproduce command. The trace is data: it is
     written to a file and never becomes part of the command. `checker_path`
     names a checker held outside the pack, for a command that uses `{checker}`.
-    The command cannot read under `hidden` except the checker and the pack."""
+    The command cannot read under `hidden` except the checker and the pack,
+    and finds its programs on the directories of `exec_path`."""
     with tempfile.TemporaryDirectory(prefix="arf-reproduce-") as tmp:
         workdir = Path(tmp).resolve()
         candidate_path, trace_path = workdir / "candidate", workdir / "trace"
@@ -132,8 +134,9 @@ def run_reproduce(pack: Pack, candidate: bytes, trace: bytes, timeout: float = 6
         readable = [checker_path or pack.checker_path, pack.root]
         try:
             proc = subprocess.run(sandbox.wrap(argv, workdir, readable, hidden), cwd=workdir,
-                                  env=minimal_environment(), capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=timeout)
+                                  env=sandbox.environment(exec_path, workdir),
+                                  capture_output=True, stdin=subprocess.DEVNULL,
+                                  timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             return False, (_as_bytes(exc.stdout) + _as_bytes(exc.stderr)
                            + f"\nreproduce command timed out after {timeout:g}s\n".encode())

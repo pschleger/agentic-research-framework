@@ -18,7 +18,7 @@ from arf.pack import PackError, load_pack
 from arf.registry import PackRegistry
 from arf.service import LedgerService
 
-from helpers import CA1, CA2, COORD, OWNER, TOY, frozen_run, submitted
+from helpers import CA1, CA2, COORD, EXEC_PATH, OWNER, TOY, frozen_run, submitted
 
 needs_sandbox = pytest.mark.skipif(sandbox.kind() == "none",
                                    reason="no execution sandbox can start here")
@@ -40,7 +40,8 @@ def service_in(data, packs_root, **kwargs):
     every program it runs, as the server builds it."""
     registry = PackRegistry(data)
     registry.register(packs_root / TOY)
-    return LedgerService(FileLedger(data / "ledger"), registry, hidden=[data], **kwargs)
+    return LedgerService(FileLedger(data / "ledger"), registry, hidden=[data],
+                         exec_path=EXEC_PATH, **kwargs)
 
 
 def freeze_source(svc, target_id, source):
@@ -80,6 +81,29 @@ def test_arf_sandbox_none_forces_none(monkeypatch):
     assert sandbox.kind() == "seatbelt"
     monkeypatch.setenv("ARF_SANDBOX", "none")
     assert sandbox.kind() == "none"
+
+
+def test_nothing_is_looked_up_on_path(monkeypatch, tmp_path):
+    """`sandbox-exec`, `bwrap` and the probe's command are named by absolute
+    path in system directories, whatever PATH holds."""
+    for name in ("sandbox-exec", "bwrap", "true"):
+        planted = tmp_path / name
+        planted.write_text("#!/bin/sh\nexit 0\n")
+        planted.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert sandbox._executable("seatbelt") == "/usr/bin/sandbox-exec"
+    assert os.path.dirname(sandbox._executable("bubblewrap")) in ("/usr/bin", "/bin")
+    tried = []
+    monkeypatch.setattr(sandbox, "_started", lambda argv: tried.append(argv) or False)
+    assert sandbox._detect.__wrapped__() == "none"
+    assert len(tried) == 2
+    for argv in tried:
+        program, command = argv[0], argv[-1]
+        assert os.path.dirname(program) in ("/usr/bin", "/bin")
+        assert os.path.dirname(command) in ("/usr/bin", "/bin")
+    for mechanism in ("seatbelt", "bubblewrap"):
+        monkeypatch.setattr(sandbox, "kind", lambda: mechanism)
+        assert os.path.dirname(sandbox.wrap(["x"], tmp_path, [], [])[0]) in ("/usr/bin", "/bin")
 
 
 def test_wrap_is_identity_without_a_mechanism(monkeypatch, tmp_path):

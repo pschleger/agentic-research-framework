@@ -5,13 +5,38 @@ import os
 import pathlib
 import shutil
 import socket
+import sys
 
 import pytest
 
+from arf import config, sandbox
 from arf.cyoda.client import MODEL_VERSION
 from arf.cyoda.instance import MODELS, CyodaInstance
 from arf.cyoda.ledger import CyodaLedger, LedgerHalted
 from arf.ledger import Actor, FileLedger
+
+def _python_directories() -> list[str]:
+    """The directory of the interpreter the tests run under, and of the file
+    it links to: both hold a real `python3`."""
+    found = []
+    for program in (sys.executable, os.path.realpath(sys.executable)):
+        directory = os.path.dirname(os.path.abspath(program))
+        if directory not in found:
+            found.append(directory)
+    return found
+
+
+# The directories the tests' servers and services find programs on: where a
+# real `python3` is, ahead of the system directories.
+PYTHON_DIRECTORIES = _python_directories()
+EXEC_PATH = PYTHON_DIRECTORIES + [d for d in sandbox.DEFAULT_EXEC_PATH
+                                  if d not in PYTHON_DIRECTORIES]
+
+def server_config(data_dir, *values, **named) -> config.Config:
+    """A configuration for a server the tests start: `config.Config` with the
+    tests' program directories."""
+    return config.Config(data_dir, *values, **{"exec_path": list(EXEC_PATH), **named})
+
 
 # (C): tests that run a local cyoda-go instance.
 needs_cyoda = pytest.mark.skipif(shutil.which("cyoda") is None, reason="cyoda is not on PATH")

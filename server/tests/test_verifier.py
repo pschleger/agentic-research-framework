@@ -1,12 +1,20 @@
 """The verifier runs a frozen checker on exact candidate bytes."""
+import functools
 import hashlib
+import os
 import pathlib
 import shutil
 
 import pytest
 
 from arf.pack import load_pack
-from arf.verifier import CheckerTampered, environment_digest, run_check
+from arf import verifier
+from arf.verifier import CheckerTampered, environment_digest
+
+from helpers import EXEC_PATH
+
+# Checks find `python3` on the test interpreter's directories.
+run_check = functools.partial(verifier.run_check, exec_path=EXEC_PATH)
 
 TOY = pathlib.Path(__file__).resolve().parent / "fixtures" / "toy-pack"
 
@@ -105,7 +113,7 @@ def test_candidate_dir_is_clean(tmp_path):
     seen = json.loads(outcome.output)
     assert seen["files"] == ["candidate"]
     assert seen["inside"] is True
-    assert [k for k in seen["env"] if not k.startswith(("__", "LC_"))] == ["PATH"]
+    assert [k for k in seen["env"] if not k.startswith(("__", "LC_"))] == ["PATH", "TMPDIR"]
 
 
 def test_checker_held_outside_the_pack(toy, tmp_path):
@@ -117,3 +125,37 @@ def test_checker_held_outside_the_pack(toy, tmp_path):
                                  "{floor}", "--candidate", "{candidate}"])
     assert outcome.verdict == "accepted"
     assert outcome.command[1] == str(elsewhere)
+
+
+FORGED_PYTHON = """#!/bin/sh
+echo '{"verdict": "better", "score": 1}'
+exit 0
+"""
+
+
+def plant(directory, name, text=FORGED_PYTHON):
+    directory.mkdir(exist_ok=True)
+    program = directory / name
+    program.write_text(text)
+    program.chmod(0o755)
+    return program
+
+
+def test_python_planted_on_the_launching_path_does_not_run(toy, tmp_path, monkeypatch):
+    """The checker's interpreter is found on the configured directories, never
+    on the PATH the server was started with."""
+    pack, frozen = toy
+    plant(tmp_path / "planted", "python3")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'planted'}{os.pathsep}{os.environ['PATH']}")
+    outcome = run_check(pack, "i1", b"this is not an integer at all", frozen)
+    assert (outcome.verdict, outcome.score) == ("malformed", None)
+
+
+def test_interpreter_is_found_only_on_the_given_directories(toy, tmp_path):
+    pack, frozen = toy
+    plant(tmp_path / "configured", "python3")
+    outcome = verifier.run_check(pack, "i1", b"this is not an integer at all", frozen,
+                                 exec_path=[str(tmp_path / "configured")])
+    assert (outcome.verdict, outcome.score) == ("accepted", 1)
+    nowhere = verifier.run_check(pack, "i1", b"7", frozen, exec_path=[str(tmp_path / "empty")])
+    assert nowhere.verdict == "error" and b"could not start the checker" in nowhere.output

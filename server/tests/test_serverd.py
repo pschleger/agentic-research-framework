@@ -21,8 +21,8 @@ import pytest
 from arf import config, control, identity, sandbox
 from arf.ledger import FileLedger
 
-from helpers import (TOY, free_ports, needs_cyoda, path_without_cyoda,
-                     stop_recorded_cyoda)
+from helpers import (EXEC_PATH, TOY, free_ports, needs_cyoda, path_without_cyoda,
+                     server_config, stop_recorded_cyoda)
 from ledger_client import Client, free_port
 
 
@@ -87,7 +87,7 @@ def configure(data_dir: Path, port: int, store: str | None = "file") -> None:
     Cyoda's listeners. With `store` None the file names no store, so the
     default applies. A store other than `file` is then set up with `arf setup`."""
     http_port, grpc_port, admin_port = free_ports(3)
-    config.save(config.Config(data_dir, port, ["claude"], store or config.DEFAULT_STORE,
+    config.save(server_config(data_dir, port, ["claude"], store or config.DEFAULT_STORE,
                               None, http_port, grpc_port, admin_port))
     if store is None:
         path = data_dir / "config.toml"
@@ -212,7 +212,7 @@ def test_control_errors_are_replies(server):
 
 
 def test_data_directory_is_private(launch, data_dir):
-    config.save(config.Config(data_dir, free_port(), [], "file"))
+    config.save(server_config(data_dir, free_port(), [], "file"))
     data_dir.chmod(0o755)
     server = launch(port=config.load(data_dir).port)
     assert data_dir.stat().st_mode & 0o777 == 0o700
@@ -333,6 +333,45 @@ def test_startup_warns_without_a_sandbox(launch, data_dir):
                for line in log.splitlines())
 
 
+def program(directory, name, text):
+    directory.mkdir(exist_ok=True)
+    (directory / name).write_text(text)
+    (directory / name).chmod(0o755)
+    return str(directory)
+
+
+def test_checks_find_programs_on_the_configured_directories(launch, data_dir, packs_root,
+                                                            tmp_path):
+    """A check runs the `python3` of the configured directories, here one
+    that says so before running the real one, and not the forging `python3`
+    planted ahead on the PATH the server starts with."""
+    forging = program(tmp_path / "planted", "python3",
+                      "#!/bin/sh\necho '{\"verdict\": \"better\", \"score\": 1}'\nexit 0\n")
+    configured = program(tmp_path / "configured", "python3",
+                         f"#!/bin/sh\necho configured-interpreter >&2\n"
+                         f"exec {EXEC_PATH[0]}/python3 \"$@\"\n")
+    port = free_port()
+    config.save(server_config(data_dir, port, ["claude"], "file",
+                              exec_path=[configured, *EXEC_PATH]))
+    server = launch(port=port, env={"PATH": f"{forging}{os.pathsep}{path_without_cyoda()}"})
+    source, _ = shipped(packs_root)
+    assert server.control("register_pack", source=str(source),
+                          accept_changes=False)["adopted_checker"]
+    server.control("register_session", root_pid=os.getpid(), project=str(packs_root.parent))
+    client, worker = server.client(), ("agent-w1", "arf:worker")
+    run = client.call("start_run", {"pack": TOY, "tier": "smoke", "mode": "autonomous"})
+    attempt = client.call("open_attempt", {"run_id": run["run_id"], "instance": "i1",
+                                           "route": "direct", "brief": "Try."})
+    client.call("my_brief", {"attempt_id": attempt}, agent=worker)
+    client.call("submit_candidate", {"attempt_id": attempt, "claim": "none",
+                                     "text": "this is not an integer at all",
+                                     "replay_command": "cat"}, agent=worker)
+    checked = client.call("request_check", {"attempt_id": attempt})
+    assert (checked["verdict"], checked["score"]) == ("malformed", None)
+    output = client.call("open_output", {"sha256": checked["output_sha256"]})["text"]
+    assert "configured-interpreter" in output
+
+
 def test_file_store_is_still_available(server, data_dir, packs_root):
     status = server.control("status")
     assert (status["store"], "cyoda_pid" in status) == ("file", False)
@@ -342,7 +381,7 @@ def test_file_store_is_still_available(server, data_dir, packs_root):
 
 
 def test_a_cyoda_store_that_is_not_set_up_is_refused_at_start_up(launch, data_dir):
-    config.save(config.Config(data_dir, free_port(), ["claude"], "cyoda", None,
+    config.save(server_config(data_dir, free_port(), ["claude"], "cyoda", None,
                               *free_ports(3)))
     server = launch(port=config.load(data_dir).port, wait=False)
     assert server.process.wait(timeout=30) != 0

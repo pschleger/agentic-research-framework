@@ -13,18 +13,28 @@ call; on Linux it is `bubblewrap`. Where neither can start a sandbox, for
 example when the server itself runs inside one, programs run unwrapped and
 `kind()` says `none`. Setting the environment variable `ARF_SANDBOX=none`
 forces that, to run the server without a sandbox deliberately.
+
+Nothing here is looked up on `PATH`: the mechanisms are named by absolute path
+in system directories, and the programs the server runs find theirs on the
+directories of `exec_path`, which `arf setup` records.
 """
 from __future__ import annotations
 
 import functools
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Sequence
 
 KINDS = ("seatbelt", "bubblewrap", "none")
-EXECUTABLES = {"seatbelt": "sandbox-exec", "bubblewrap": "bwrap"}
+# Where each mechanism's program may be: the first that exists is used.
+EXECUTABLES = {"seatbelt": ("/usr/bin/sandbox-exec",),
+               "bubblewrap": ("/usr/bin/bwrap", "/bin/bwrap")}
+# The command a probe runs.
+TRUE = ("/usr/bin/true", "/bin/true")
+# The directories a program the server runs finds programs on, unless the
+# configuration names others.
+DEFAULT_EXEC_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 _SEATBELT_PROBE = "(version 1)(allow default)"
 
@@ -43,14 +53,25 @@ def _started(argv: list[str]) -> bool:
         return False
 
 
+def _first(candidates: Sequence[str]) -> str:
+    """The first of `candidates` that is a file, or the first when none is."""
+    return next((path for path in candidates if os.path.isfile(path)), candidates[0])
+
+
 def _executable(mechanism: str) -> str:
-    return shutil.which(EXECUTABLES[mechanism]) or EXECUTABLES[mechanism]
+    return _first(EXECUTABLES[mechanism])
+
+
+def environment(exec_path: Sequence[str], workdir: Path) -> dict[str, str]:
+    """The whole environment of a program the server runs: the configured
+    directories as its PATH, and its working directory for temporary files."""
+    return {"PATH": os.pathsep.join(str(d) for d in exec_path), "TMPDIR": str(workdir)}
 
 
 @functools.cache
 def _detect() -> str:
     """The mechanism that can start a trivial sandbox here. Probed once per process."""
-    true = shutil.which("true") or "/usr/bin/true"
+    true = _first(TRUE)
     if _started([_executable("seatbelt"), "-p", _SEATBELT_PROBE, "--", true]):
         return "seatbelt"
     if _started([_executable("bubblewrap"), *_BWRAP_BASE, "--", true]):

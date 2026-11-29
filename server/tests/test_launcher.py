@@ -23,8 +23,8 @@ from arf.cyoda.instance import CyodaInstance
 from arf.cyoda.ledger import CyodaLedger
 from arf.serverd import running_server
 
-from helpers import (OWNER, TOY, free_ports, needs_cyoda, path_without_cyoda,
-                     stop_recorded_cyoda)
+from helpers import (EXEC_PATH, OWNER, TOY, free_ports, needs_cyoda, path_without_cyoda,
+                     server_config, stop_recorded_cyoda)
 from ledger_client import Client, ToolError, free_port
 from test_serverd import base, data_dir  # noqa: F401  (fixtures)
 from test_serverd import cyoda_ports, setup
@@ -74,7 +74,7 @@ def arf(data_dir, project, stop_server):
 def file_config(data_dir, command, port=None):
     """Write the configuration: the file store, and `command` as the session
     command, on `port` or a free one."""
-    config.save(config.Config(data_dir, port or free_port(), command, "file"))
+    config.save(server_config(data_dir, port or free_port(), command, "file"))
 
 
 def control_status(data_dir):
@@ -114,7 +114,7 @@ SESSION = textwrap.dedent(f"""
 def cyoda_config(data_dir, store="cyoda"):
     """Write a configuration on `store` with free ports for the server and
     Cyoda, naming no cyoda binary."""
-    config.save(config.Config(data_dir, free_port(), ["unused"], store, None, *free_ports(3)))
+    config.save(server_config(data_dir, free_port(), ["unused"], store, None, *free_ports(3)))
 
 
 def test_setup_writes_config_and_prints_paths(data_dir):
@@ -134,6 +134,29 @@ def test_setup_writes_config_and_prints_paths(data_dir):
     assert str(package) in out
     assert ("must not grant access to the data directory, and must grant read but not write "
             "access to the installed code") in out
+
+
+def test_setup_records_the_directories_programs_are_found_on(data_dir, tmp_path):
+    toolchain = tmp_path / "toolchain"
+    toolchain.mkdir()
+    system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    done = setup(data_dir, "--store", "file")
+    assert done.returncode == 0, done.stderr
+    assert config.load(data_dir).exec_path == system
+    done = setup(data_dir, "--store", "file", "--exec-path", str(toolchain))
+    assert done.returncode == 0, done.stderr
+    recorded = [str(toolchain.resolve()), *system]
+    assert config.load(data_dir).exec_path == recorded
+    out = " ".join(done.stdout.split())
+    assert "Programs from: " + " ".join(recorded) in out
+    assert ("read but not write access to the installed code and to the directories programs "
+            "are run from") in out
+    # Setup run again without the option keeps what is recorded.
+    assert setup(data_dir, "--store", "file").returncode == 0
+    assert config.load(data_dir).exec_path == recorded
+    refused = setup(data_dir, "--store", "file", "--exec-path", str(tmp_path / "missing"))
+    assert refused.returncode == 2 and "is not a directory" in refused.stderr
+    assert config.load(data_dir).exec_path == recorded
 
 
 def test_setup_without_a_terminal_records_claude(data_dir):

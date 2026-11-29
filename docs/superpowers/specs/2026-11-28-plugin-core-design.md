@@ -103,9 +103,9 @@ Setup is a script in the repository's `bin/`, run by the owner outside any sandb
 1. Creates the data directory, outside the project, with permissions for the owner only.
 2. Installs the server, the launcher and the plugin's files (hooks, agents, skills and the MCP entry) from the repository into a location outside the project and outside Claude's configuration directory, and tells the owner how to put the launcher on their `PATH`. A checkout of the repository is writable from inside a session that works on it, so it is never the code that runs; the installed copy is. Re-running setup installs a new version.
 3. Finds or installs the `cyoda` binary, starts a local instance on SQLite with JWT auth, creates an M2M client for the ledger server, stores its secret in the data directory, and imports the entity models and workflows.
-4. Records the owner's session command.
+4. Records the owner's session command, and the directories on which the server finds the programs a checker's command names: the system's, and any the owner adds for a toolchain a pack needs.
 
-Setup does not configure the owner's sandbox. It prints the paths of the data directory and the installed code and states that the session's sandbox must not grant access to the first, and must grant read but not write access to the second.
+Setup does not configure the owner's sandbox. It prints the paths of the data directory, the installed code and the directories the server runs programs from, and states that the session's sandbox must not grant access to the first, and must grant read but not write access to the others.
 
 ## 4. The ledger
 
@@ -225,7 +225,7 @@ Full checker output is always stored as an artifact. Agents see a compact view f
 
 `self_check` runs the same checker for a worker and records evidence only, never a CheckRun.
 
-**The execution sandbox.** The server runs four kinds of program: checker drafts for their self-test and cross-check, before the owner has reviewed them; frozen checkers; a pack's reproduce command; and, in packs whose candidates are programs, candidate code. All of them run as argv lists, never through a shell, in a clean temporary directory with a minimal environment and a timeout. Agents cannot supply commands: a referee supplies a trace, and reproduction uses the command the pack declares.
+**The execution sandbox.** The server runs four kinds of program: checker drafts for their self-test and cross-check, before the owner has reviewed them; frozen checkers; a pack's reproduce command; and, in packs whose candidates are programs, candidate code. All of them run as argv lists, never through a shell, in a clean temporary directory with a minimal environment and a timeout. The environment's `PATH` is the list of directories setup recorded, never the `PATH` of the shell the server was started from. Agents cannot supply commands: a referee supplies a trace, and reproduction uses the command the pack declares.
 
 On macOS the server also runs each of them under a `sandbox-exec` profile that:
 

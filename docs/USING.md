@@ -38,7 +38,8 @@ This installs the framework with `uv tool install` and then runs `arf setup`, wh
 3. creates the data directory, `~/.local/share/arf`, readable only by you;
 4. writes the configuration file, `config.toml`, in the data directory, with the path of the `cyoda` binary it found;
 5. provisions a local Cyoda instance in the data directory: a signing key, a client for the ledger server with its secret, and the ledger's models and workflows. It starts the instance to do so and stops it again;
-6. prints the data directory, the `cyoda` binary, the location of the installed code, and the plugin's location.
+6. records `exec_path`, the directories on which the server finds the programs a checker's command names, such as `python3`: `/usr/bin`, `/bin`, `/usr/sbin` and `/sbin`;
+7. prints the data directory, the `cyoda` binary, the location of the installed code, the plugin's location and the `exec_path` directories.
 
 Running setup again is safe: it keeps what is provisioned. While the ledger server runs, setup leaves its Cyoda instance alone. If the server runs on the file store, setup stops and asks you to run `arf stop` first.
 
@@ -47,6 +48,14 @@ To give the session command without being asked, put it last:
 ```
 bin/arf-setup --session-command my-sandbox claude --model opus
 ```
+
+If a pack's checker needs a program that is not in the system directories, such as a newer Python or a solver, name its directory with `--exec-path`, once for each directory. The server looks in those directories first, then in the system ones:
+
+```
+bin/arf-setup --exec-path /opt/homebrew/bin --session-command my-sandbox claude
+```
+
+The server never uses the `PATH` of the shell you start `arf` in to find a checker's programs, so a virtualenv that happens to be active, or a project directory on your `PATH`, cannot supply the interpreter a check runs.
 
 If the installer says that its directory is not on your `PATH`, run `uv tool update-shell` and open a new terminal.
 
@@ -58,6 +67,7 @@ Settings worth knowing:
 - `port` in `config.toml` changes the server's port, `47615` by default. The server listens on `127.0.0.1` only.
 - `store` in `config.toml` says where the ledger is kept: `cyoda`, the default, or `file`, a plain event log that needs no Cyoda. `arf setup --store file` (or `--store cyoda`) sets it. A new store starts empty: runs recorded in the other store stay there.
 - `cyoda_http_port`, `cyoda_grpc_port` and `cyoda_admin_port` in `config.toml` are the Cyoda instance's ports, `47616`, `47617` and `47618` by default, all on `127.0.0.1`.
+- `exec_path` in `config.toml` lists the directories on which checkers and reproduce commands find their programs. `arf setup --exec-path DIR` sets it; setup run without the option keeps it.
 - `cyoda_path` in `config.toml` is the `cyoda` binary the server runs. Setup records it, and the server never looks `cyoda` up on `PATH`. After moving or upgrading `cyoda`, run `arf setup` again.
 
 ## Where the data lives
@@ -187,9 +197,10 @@ The session, and everything an agent in it runs, shares one set of file permissi
 If your session command starts Claude in a sandbox that denies access to the data directory, the operating system keeps agents away from all of it. Configure your sandbox so that it:
 
 - grants no access to the data directory;
-- grants read access, but not write access, to the installed code, which includes the `cyoda` binary.
+- grants read access, but not write access, to the installed code, which includes the `cyoda` binary;
+- grants no write access to the `exec_path` directories. The server runs a checker's interpreter from them, so a program an agent could put there would decide verdicts.
 
-`arf setup` prints both paths.
+`arf setup` prints all of these paths.
 
 Cyoda listens on `127.0.0.1` and refuses any request without a token. Only the ledger server holds the client secret that obtains one, in the data directory, so agents in a sandboxed session cannot reach the ledger's data in Cyoda. Setup does not configure your sandbox for you.
 

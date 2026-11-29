@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from . import sandbox
+
 
 @dataclass(frozen=True)
 class CaseResult:
@@ -44,25 +46,26 @@ def case_dirs(fixtures_dir: Path, only: set[str] | None = None) -> list[Path]:
 
 def run_program(case_dir: Path, command: list[str], timeout: float,
                 isolated: bool = False, hidden: Sequence[Path] = (),
-                readable: Sequence[Path] = ()) -> tuple[int | None, dict | None, list[str]]:
+                readable: Sequence[Path] = (),
+                exec_path: Sequence[str] = sandbox.DEFAULT_EXEC_PATH
+                ) -> tuple[int | None, dict | None, list[str]]:
     """Run `command` with the case's arguments. Return the exit code, the parsed
     output object, and any problems that kept either from being obtained.
     `isolated` runs the program in an empty temporary directory with a minimal
     environment inside the execution sandbox, as the verifier runs a frozen
-    checker; the command must then name its program by absolute path. The
+    checker, finding its programs on the directories of `exec_path`. The
     program cannot read under `hidden` except the case folder and `readable`."""
     case_dir = case_dir.resolve()
     spec = tomllib.loads((case_dir / "case.toml").read_text(encoding="utf-8"))
     args = [a.replace("{dir}", str(case_dir)) for a in spec["args"]]
     try:
         if isolated:
-            from . import sandbox
-            from .verifier import minimal_environment
             with tempfile.TemporaryDirectory(prefix="arf-selftest-") as tmp:
                 workdir = Path(tmp).resolve()
                 argv = sandbox.wrap(command + args, workdir, [case_dir, *readable], hidden)
                 proc = subprocess.run(argv, capture_output=True, timeout=timeout,
-                                      cwd=workdir, env=minimal_environment(),
+                                      cwd=workdir,
+                                      env=sandbox.environment(exec_path, workdir),
                                       stdin=subprocess.DEVNULL)
         else:
             proc = subprocess.run(command + args, capture_output=True, timeout=timeout)
@@ -80,11 +83,12 @@ def run_program(case_dir: Path, command: list[str], timeout: float,
 
 
 def run_case(case_dir: Path, command: list[str], timeout: float, isolated: bool = False,
-             hidden: Sequence[Path] = (), readable: Sequence[Path] = ()) -> CaseResult:
+             hidden: Sequence[Path] = (), readable: Sequence[Path] = (),
+             exec_path: Sequence[str] = sandbox.DEFAULT_EXEC_PATH) -> CaseResult:
     spec = tomllib.loads((case_dir / "case.toml").read_text(encoding="utf-8"))
     expected = json.loads((case_dir / "expected.json").read_text(encoding="utf-8"))
     exit_code, output, problems = run_program(case_dir, command, timeout, isolated,
-                                              hidden, readable)
+                                              hidden, readable, exec_path)
     if exit_code is not None and exit_code != spec["expected_exit"]:
         problems.insert(0, f"exit code {exit_code}, expected {spec['expected_exit']}")
     if output is not None:
@@ -99,9 +103,9 @@ def run_case(case_dir: Path, command: list[str], timeout: float, isolated: bool 
 
 def run_fixtures(fixtures_dir: Path, command: list[str], timeout: float = 60.0,
                  only: set[str] | None = None, isolated: bool = False,
-                 hidden: Sequence[Path] = (),
-                 readable: Sequence[Path] = ()) -> list[CaseResult]:
-    return [run_case(case, command, timeout, isolated, hidden, readable)
+                 hidden: Sequence[Path] = (), readable: Sequence[Path] = (),
+                 exec_path: Sequence[str] = sandbox.DEFAULT_EXEC_PATH) -> list[CaseResult]:
+    return [run_case(case, command, timeout, isolated, hidden, readable, exec_path)
             for case in case_dirs(fixtures_dir, only)]
 
 

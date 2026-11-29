@@ -5,7 +5,8 @@ in the data directory, and expires attempts past their timebox every 30
 seconds. The data directory (`ARF_DATA_DIR`, or `~/.local/share/arf`) is the
 owner's alone and holds:
 
-    config.toml     port, session command, ledger store and the cyoda binary
+    config.toml     port, session command, ledger store, the cyoda binary and the
+                    directories programs are found on
     cyoda/          the local Cyoda instance: its database, keys, client secret and log
     ledger/         artifact bytes (artifacts/), and the file ledger's events.jsonl
     packs/          registered pack copies
@@ -313,7 +314,8 @@ def _serve(data_dir: Path, settings: config.Config) -> int:
 
 def _run(data_dir: Path, settings: config.Config, store: LedgerStore, ledger) -> int:
     packs = PackRegistry(data_dir)
-    service = LedgerService(ledger, packs, hidden=[data_dir], heldout_root=data_dir / "heldout")
+    service = LedgerService(ledger, packs, hidden=[data_dir], heldout_root=data_dir / "heldout",
+                            exec_path=settings.exec_path)
     sessions = SessionRegistry(data_dir / "sessions.json")
     app = build_app(service, sessions, ReportStore(), settings.port, data_dir)
     server = uvicorn.Server(uvicorn_config(app, settings.port, log_config=None,
@@ -321,6 +323,7 @@ def _run(data_dir: Path, settings: config.Config, store: LedgerStore, ledger) ->
 
     kind = sandbox.kind()
     log.info("sandbox: %s", kind)
+    log.info("programs are found on: %s", os.pathsep.join(settings.exec_path))
     if kind == "none":
         log.warning("programs run without an execution sandbox: a checker or reproduction "
                     "can read and write %s", data_dir)

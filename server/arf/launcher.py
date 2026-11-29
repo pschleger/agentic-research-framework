@@ -2,7 +2,7 @@
 session and to manage the ledger server.
 
     arf [-- ARGS...]                  start a session in the current directory
-    arf setup [--store cyoda|file] [--session-command CMD...]
+    arf setup [--store cyoda|file] [--exec-path DIR]... [--session-command CMD...]
     arf status | arf stop | arf reopen
     arf pack add PATH [--accept-changes]
     arf heldout import PACK PATH
@@ -35,7 +35,7 @@ import urllib.request
 from pathlib import Path
 from typing import Iterator
 
-from . import config, control
+from . import config, control, sandbox
 from .cyoda.instance import CyodaInstance
 from .serverd import SOCKET, running_server
 
@@ -354,11 +354,27 @@ def _provision(settings: config.Config) -> str:
     return f"{instance.cyoda_dir} (provisioned)"
 
 
-def setup(command: list[str] | None, store: str | None = None) -> int:
-    """Create the data directory, record the session command and the ledger
-    store, and provision Cyoda when the store is `cyoda`."""
+def _exec_path(given: list[str] | None, configured: list[str]) -> list[str]:
+    """The directories to record as `exec_path`: the configured ones when
+    none is given, and otherwise the given ones ahead of the system's."""
+    if not given:
+        return configured
+    found = []
+    for directory in given:
+        if not os.path.isdir(directory):
+            raise LaunchError(f"--exec-path {directory} is not a directory", 2)
+        found.append(os.path.realpath(directory))
+    return list(dict.fromkeys([*found, *sandbox.DEFAULT_EXEC_PATH]))
+
+
+def setup(command: list[str] | None, store: str | None = None,
+          exec_path: list[str] | None = None) -> int:
+    """Create the data directory, record the session command, the ledger
+    store and the directories programs are found on, and provision Cyoda when
+    the store is `cyoda`."""
     settings = _settings()
     store = store or settings.store
+    exec_path = _exec_path(exec_path, settings.exec_path)
     cyoda = _find_cyoda() if store == "cyoda" else settings.cyoda_path
     if command is None:
         default = settings.session_command or DEFAULT_SESSION_COMMAND
@@ -372,7 +388,7 @@ def setup(command: list[str] | None, store: str | None = None) -> int:
     if not command:
         raise LaunchError("--session-command needs a command", 2)
     settings = dataclasses.replace(settings, session_command=command, store=store,
-                                   cyoda_path=cyoda)
+                                   cyoda_path=cyoda, exec_path=exec_path)
     provisioned = None
     if store == "cyoda" and running_server(settings.data_dir) is not None:
         provisioned = _provisioned_for_server(settings)  # before anything is written
@@ -390,8 +406,10 @@ def setup(command: list[str] | None, store: str | None = None) -> int:
     code = installed_code(cyoda if store == "cyoda" else None)
     print("Installed code:  " + "\n                 ".join(str(p) for p in code))
     print(f"Plugin:          {plugin_dir()}")
+    print("Programs from:   " + "\n                 ".join(exec_path))
     print("A session's sandbox must not grant access to the data directory, and must grant "
-          "read but not write access to the installed code.")
+          "read but not write access to the installed code and to the directories programs "
+          "are run from: the server finds a checker's interpreter there.")
     return 0
 
 
@@ -479,9 +497,12 @@ def _parser() -> argparse.ArgumentParser:
                                           "command and set up the ledger store")
     p.add_argument("--store", choices=config.STORES,
                    help="where the ledger is kept (default: as configured, else cyoda)")
+    p.add_argument("--exec-path", action="append", metavar="DIR",
+                   help="a directory holding programs a pack's checker needs, found ahead of "
+                        "the system's (repeatable)")
     p.add_argument("--session-command", nargs=argparse.REMAINDER, metavar="CMD",
                    help="the command that starts Claude, with its arguments (last option)")
-    p.set_defaults(handler=lambda a: setup(a.session_command, a.store))
+    p.set_defaults(handler=lambda a: setup(a.session_command, a.store, a.exec_path))
     commands.add_parser("status", help="show the ledger server's state").set_defaults(
         handler=_status)
     commands.add_parser("stop", help="stop the ledger server").set_defaults(handler=_stop)

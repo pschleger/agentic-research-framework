@@ -33,7 +33,7 @@ from arf.cyoda.ledger import CyodaLedger
 from arf.ledger import FileLedger
 from arf.reports import TOOL_PREFIX
 
-from helpers import TOY, TOY_COMMAND, free_ports, stop_recorded_cyoda
+from helpers import TOY, TOY_COMMAND, free_ports, server_config, stop_recorded_cyoda
 from ledger_client import ToolError, free_port
 from test_sandbox import needs_sandbox
 
@@ -306,7 +306,7 @@ def new_ledger(store="file"):
     data_dir = base / "data"
     (base / "session.py").write_text(SESSION)
     port = free_port()
-    config.save(config.Config(data_dir, port, [sys.executable, str(base / "session.py")], store,
+    config.save(server_config(data_dir, port, [sys.executable, str(base / "session.py")], store,
                               None, *free_ports(3)))
     found = Ledger(base, data_dir, project_with_packs(base / "project"), port)
     try:

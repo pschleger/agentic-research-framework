@@ -7,7 +7,7 @@ from arf.cyoda.instance import CyodaInstance
 from arf.ledger import FileLedger
 from arf.registry import PackRegistry
 from arf.service import LedgerService
-from helpers import TenantPool, free_ports
+from helpers import EXEC_PATH, TenantPool, free_ports
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 
@@ -38,7 +38,7 @@ def registry(tmp_path, packs_root):
 
 @pytest.fixture
 def svc(tmp_path, registry):
-    return LedgerService(FileLedger(tmp_path / "ledger"), registry)
+    return LedgerService(FileLedger(tmp_path / "ledger"), registry, exec_path=EXEC_PATH)
 
 
 @pytest.fixture(scope="session")

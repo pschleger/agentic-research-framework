@@ -19,6 +19,7 @@ from arf.ledger import FileLedger
 from arf.reports import ReportStore
 from arf.service import LedgerService
 
+from helpers import EXEC_PATH
 from ledger_client import Client, free_port
 
 
@@ -41,7 +42,8 @@ class Running:
 def server(tmp_path, registry):
     data_dir = (tmp_path / "data").resolve()
     project = (tmp_path / "project").resolve()
-    service = LedgerService(FileLedger(data_dir / "ledger"), registry, hidden=[data_dir])
+    service = LedgerService(FileLedger(data_dir / "ledger"), registry, hidden=[data_dir],
+                            exec_path=EXEC_PATH)
     sessions = SessionRegistry(data_dir / "sessions.json")
     session = sessions.register(os.getpid(), project)
     port = free_port()

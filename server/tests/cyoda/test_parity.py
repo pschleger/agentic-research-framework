@@ -10,7 +10,7 @@ from arf.ledger import FileLedger
 from arf.ledger.eventstore import ChainError
 from arf.ledger.interface import KINDS
 from arf.service import LedgerService
-from helpers import needs_cyoda, review_run, toy_run
+from helpers import EXEC_PATH, needs_cyoda, review_run, toy_run
 
 pytestmark = needs_cyoda
 
@@ -18,7 +18,8 @@ pytestmark = needs_cyoda
 @pytest.fixture
 def svc(new_tenant, registry, tmp_path):
     """The service over a ledger kept in cyoda-go."""
-    return LedgerService(CyodaLedger(new_tenant(), tmp_path / "artifacts"), registry)
+    return LedgerService(CyodaLedger(new_tenant(), tmp_path / "artifacts"), registry,
+                         exec_path=EXEC_PATH)
 
 
 def assert_replays_through_the_file_ledger(svc, tmp_path):
