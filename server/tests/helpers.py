@@ -115,7 +115,11 @@ class TenantPool:
         tenant.client_path = self.directory / f"{tenant.tenant}.json"
         tenant._provision_client()
         tenant._import_definitions()
-        return tenant.client()
+        client = tenant.client()
+        # The tenant is a copy of the instance made now; the instance itself
+        # knows its process, also after a test restarts it.
+        client._serving = self.instance.serving
+        return client
 
 
 class FileStores:

@@ -127,12 +127,13 @@ def test_seatbelt_profile_rules_in_order(tmp_path):
     for d in (work, given):
         d.mkdir(parents=True)
     lines = sandbox.seatbelt_profile(work, [given], [hidden]).splitlines()
-    assert lines[:4] == ["(version 1)", "(allow default)", "(deny network*)",
-                         "(deny file-write*)"]
+    # A sandboxed program can signal only itself: not Cyoda, and not the server.
+    assert lines[:5] == ["(version 1)", "(allow default)", "(deny network*)",
+                         "(deny signal (target others))", "(deny file-write*)"]
     write = lines.index(f'(allow file-write* (subpath "{work}"))')
     deny = lines.index(f'(deny file-read* (subpath "{hidden}"))')
     allow = lines.index(f'(allow file-read* (subpath "{given}"))')
-    assert 3 < write < deny < allow
+    assert 4 < write < deny < allow
     # The directories on the way to a given path may be looked up, not listed.
     meta = lines.index(f'(allow file-read-metadata (literal "{hidden / "packs"}"))')
     assert deny < meta

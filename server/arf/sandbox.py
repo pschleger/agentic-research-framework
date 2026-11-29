@@ -2,7 +2,8 @@
 
 A program written by an agent must not be able to change or read what the
 acceptance rules depend on. Wrapped in the sandbox, a program cannot use the
-network, can write only inside its working directory, and cannot read under
+network, cannot signal a process outside the sandbox (the server and Cyoda
+among them), can write only inside its working directory, and cannot read under
 the hidden paths (the server's data directory) except the paths it was given:
 the candidate, the checker, the pack copy and held-out data. It may read
 everything else, so system, runtime and toolchain paths keep working. This is
@@ -112,6 +113,7 @@ def seatbelt_profile(workdir: Path, readable: Sequence[Path], hidden: Sequence[P
     rules = ["(version 1)",
              "(allow default)",
              "(deny network*)",
+             "(deny signal (target others))",
              "(deny file-write*)",
              f"(allow file-write* (subpath {_quote(work)}))",
              '(allow file-write* (literal "/dev/null") (subpath "/dev/fd"))']

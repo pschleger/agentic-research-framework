@@ -456,6 +456,27 @@ def test_state_survives_a_server_restart_on_cyoda(launch, packs_root):
 
 
 @needs_cyoda
+def test_cyoda_killed_under_the_server_halts_the_ledger_until_reopened(launch, packs_root):
+    server = launch(store="cyoda")
+    server.control("register_pack", source=str(packs_root / TOY), accept_changes=False)
+    server.control("register_session", root_pid=os.getpid(), project=str(packs_root.parent))
+    client = server.client()
+    start = {"pack": TOY, "tier": "smoke", "mode": "autonomous"}
+    first = client.call("start_run", start)["run_id"]
+    pid = server.control("status")["cyoda_pid"]
+    os.kill(pid, signal.SIGKILL)
+    with pytest.raises(client.ToolError, match="Cyoda is not running") as halted:
+        client.call("start_run", start)
+    assert "arf reopen" in str(halted.value)
+    status = server.control("status")
+    assert (status["halted"], status["cyoda_pid"]) == (str(halted.value), None)
+    reopened = server.control("reopen")
+    assert reopened["halted"] is None and reopened["cyoda_pid"] not in (None, pid)
+    assert client.call("run_state", {"run_id": first})["run"] == first
+    assert client.call("start_run", start)["run_id"] != first
+
+
+@needs_cyoda
 def test_cyoda_api_is_closed_to_the_session(launch, data_dir):
     launch(store="cyoda")
     http_port = config.load(data_dir).cyoda_http_port

@@ -23,7 +23,7 @@ import time
 from typing import IO, Any, Callable
 
 from .. import identity
-from .client import MODEL_VERSION, CyodaClient, CyodaError, http
+from .client import MODEL_VERSION, CyodaClient, CyodaError, CyodaUnavailable, http
 
 DEFINITIONS = pathlib.Path(__file__).resolve().parent / "definitions"
 MODELS = tuple(sorted(p.stem for p in (DEFINITIONS / "models").glob("*.json")))
@@ -387,10 +387,23 @@ class CyodaInstance:
             {"client_id": answer["client_id"], "client_secret": answer["client_secret"]},
             indent=2).encode() + b"\n")
 
+    def serving(self, ports: bool = False) -> None:
+        """Raise CyodaUnavailable unless this object's Cyoda process is alive
+        and, with `ports`, holds the listening socket on each of its ports.
+        Once the process is gone, whatever listens there is another program."""
+        pid = self.pid
+        if pid is None:
+            raise CyodaUnavailable(f"the Cyoda process of {self.cyoda_dir} is not running, so "
+                                   f"whatever answers on port {self.http_port} is not it")
+        if ports and not self._owns_ports(pid):
+            raise CyodaUnavailable(f"the Cyoda process {pid} of {self.cyoda_dir} does not hold "
+                                   f"the listening sockets on ports {self._ports()}")
+
     def client(self) -> CyodaClient:
-        """A client acting as the ledger server's M2M client."""
+        """A client acting as the ledger server's M2M client. It sends
+        requests and credentials only while `serving` passes."""
         stored = self._stored_client()
         if stored is None:
             raise FileNotFoundError(f"no client secret in {self.client_path}; provision first")
         return CyodaClient(self.base_url, self.tenant, stored["client_id"],
-                           stored["client_secret"])
+                           stored["client_secret"], serving=self.serving)
