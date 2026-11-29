@@ -32,7 +32,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, ContextManager
 
 import uvicorn
 
@@ -118,17 +118,21 @@ def _text(message: dict, name: str) -> str:
     return value
 
 
-def _copy_in(source: Path, dest: Path) -> None:
-    """Replace `dest` with a copy of the directory `source`."""
+def _copy_in(source: Path, dest: Path, quiet: Callable[[], ContextManager]) -> None:
+    """Replace `dest` with a copy of the directory `source`. The copy is made
+    first; the swap, and the removal of the directory it replaces, happen
+    inside `quiet()`, while no check can be reading either."""
     if not source.is_dir():
         raise ValueError(f"{source} is not a directory")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".import-", dir=dest.parent))
     try:
         shutil.copytree(source, staging / "new")
-        if dest.exists():
-            dest.rename(staging / "old")
-        (staging / "new").rename(dest)
+        with quiet():
+            if dest.exists():
+                dest.rename(staging / "old")
+            (staging / "new").rename(dest)
+            shutil.rmtree(staging / "old", ignore_errors=True)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -173,14 +177,14 @@ def control_handler(data_dir: Path, port: int, service: LedgerService,
         if pack not in packs.names():
             raise ValueError(f"pack {pack!r} is not registered")
         dest = data_dir / "heldout" / pack
-        _copy_in(source, dest)
+        _copy_in(source, dest, service.quiesced)
         return {"path": str(dest)}
 
     def export(m: dict) -> dict:
         run = _text(m, "run")
         # The whole event log: a replay verifies the hash chain from the first
         # event, and a run's events depend on the targets and checkers before it.
-        with service._lock:
+        with service.quiesced():
             service.ledger.get("Run", run)
             events = service.ledger.export()
         path = data_dir / "exports" / f"{run}.jsonl"

@@ -1,5 +1,6 @@
 """Runs, attempts and the worker's tools."""
 import hashlib
+import threading
 
 import pytest
 
@@ -262,3 +263,33 @@ def test_brief_is_logged_as_a_message(svc):
     (message,) = svc.ledger.query("Message", recipient=attempt)
     assert svc.ledger.get_artifact(message["content_sha256"]) == b"Try small numbers."
     assert message["sender"] == "main-session"
+
+
+def test_quiesced_waits_for_a_tool_call_in_progress(svc):
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous")["run_id"]
+    inside, release, order = threading.Event(), threading.Event(), []
+    get = svc.ledger.get
+
+    def blocking_get(*args, **kwargs):  # holds run_state busy until released
+        inside.set()
+        release.wait(10)
+        if "tool call" not in order:
+            order.append("tool call")
+        return get(*args, **kwargs)
+
+    svc.ledger.get = blocking_get
+    tool = threading.Thread(target=svc.run_state, args=(COORD, run))
+    tool.start()
+    assert inside.wait(10)
+
+    def quiet():
+        with svc.quiesced():
+            order.append("quiesced")
+    waiting = threading.Thread(target=quiet)
+    waiting.start()
+    waiting.join(0.2)
+    assert waiting.is_alive() and order == []
+    release.set()
+    tool.join(10)
+    waiting.join(10)
+    assert order == ["tool call", "quiesced"]

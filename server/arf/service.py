@@ -84,6 +84,13 @@ class LedgerService:
         self.check_timeout = 600.0
         self._lock = threading.RLock()
 
+    @contextlib.contextmanager
+    def quiesced(self):
+        """Hold off every tool call, and the checks they run, for the duration
+        of the block: it starts once no call is in progress."""
+        with self._lock:
+            yield
+
     # ---- lookups ------------------------------------------------------
     def pack(self, name: str) -> Pack:
         """The current registered copy of a pack."""

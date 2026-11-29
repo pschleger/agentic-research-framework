@@ -249,6 +249,9 @@ def test_import_heldout_copies_outside_the_project(server, packs_root, data_dir)
     assert packs_root.parent not in path.parents
     (heldout / "cases" / "h1.txt").write_text("changed\n")
     assert (path / "cases" / "h1.txt").read_text() == "42\n"
+    assert server.control("import_heldout", pack=TOY, source=str(heldout))["path"] == str(path)
+    assert (path / "cases" / "h1.txt").read_text() == "changed\n"
+    assert [p.name for p in path.parent.iterdir()] == [TOY]
 
 
 def test_export_writes_a_replayable_file(server, packs_root, data_dir, tmp_path):
