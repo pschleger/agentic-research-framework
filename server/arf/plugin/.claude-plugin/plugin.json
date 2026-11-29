@@ -1,5 +1,0 @@
-{
-  "name": "arf",
-  "version": "0.1.0",
-  "description": "Agentic research framework: runs research against a ledger server that records and verifies every result."
-}

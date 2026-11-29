@@ -11,10 +11,11 @@ from arf.tools import OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOL_PREFIX
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent.parent
-PLUGIN = REPO / "server" / "arf" / "plugin"
-HOOK_URL = "http://127.0.0.1:47615/hook"
+PLUGIN = REPO
 AGENTS = ("worker", "referee", "checker-author")
-SKILLS = ("run", "status", "pack")
+SKILLS = ("run", "status", "pack",
+          pytest.param("report", marks=pytest.mark.xfail(reason="the report skill arrives later",
+                                                         strict=True)))
 
 
 def front_matter(path: Path) -> dict[str, str]:
@@ -34,19 +35,39 @@ def front_matter(path: Path) -> dict[str, str]:
 def test_json_files_parse_and_name_the_plugin():
     manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["name"] == "arf"
-    servers = json.loads((PLUGIN / ".mcp.json").read_text())["mcpServers"]
-    assert servers == {"ledger": {"type": "http", "url": "http://127.0.0.1:47615/mcp"}}
+    assert manifest["version"] and manifest["description"]
+    assert manifest["mcpServers"] == {"ledger": {
+        "command": "uv",
+        "args": ["run", "--quiet", "--project", "${CLAUDE_PLUGIN_ROOT}/server", "arf-mcp"],
+        "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv"}}}
+    market = json.loads((PLUGIN / ".claude-plugin" / "marketplace.json").read_text())
+    assert market["name"] == "arf"
+    assert market["plugins"] == [{"name": "arf", "source": "./"}]
     json.loads((PLUGIN / "hooks" / "hooks.json").read_text())
 
 
-def test_hooks_are_http_reports_only():
+def test_the_ledger_server_is_declared_in_the_manifest_only():
+    """A root .mcp.json would also be read when the repository itself is
+    opened as a project, where ${CLAUDE_PLUGIN_ROOT} means nothing."""
+    assert not (PLUGIN / ".mcp.json").exists()
+
+
+def test_hooks_are_command_hooks_naming_files_that_exist():
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
     assert set(hooks) == {"PreToolUse", "UserPromptSubmit", "SubagentStop", "Stop"}
+    scripts = {}
     for event, groups in hooks.items():
         assert groups, f"{event} has no hooks"
         for group in groups:
             for hook in group["hooks"]:
-                assert hook == {"type": "http", "url": HOOK_URL}, (event, hook)
+                assert hook["type"] == "command", (event, hook)
+                match = re.fullmatch(r'python3 "\$\{CLAUDE_PLUGIN_ROOT\}/(hooks/\w+\.py)"',
+                                     hook["command"])
+                assert match, (event, hook)
+                assert (PLUGIN / match.group(1)).is_file()
+                scripts[event] = match.group(1)
+    assert scripts == {"PreToolUse": "hooks/stamp.py", "UserPromptSubmit": "hooks/inbox.py",
+                       "SubagentStop": "hooks/inbox.py", "Stop": "hooks/inbox.py"}
     [pre] = hooks["PreToolUse"]
     matcher = re.compile(pre["matcher"])
     assert matcher.fullmatch(TOOL_PREFIX + "submit_candidate")
@@ -79,12 +100,6 @@ def test_skills_have_front_matter(skill):
     fields = front_matter(PLUGIN / "skills" / skill / "SKILL.md")
     assert fields["name"] == skill
     assert fields["description"]
-
-
-def test_repository_root_is_not_a_plugin():
-    assert not (REPO / ".claude-plugin").exists()
-    assert not (REPO / ".mcp.json").exists()
-    assert not (REPO / "hooks" / "hooks.json").exists()
 
 
 def skill_text(skill):

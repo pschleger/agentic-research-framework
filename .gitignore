@@ -13,3 +13,5 @@ runs/
 /spikes/
 .venv/
 .superpowers/
+# The run record of a project using the framework
+.arf/
