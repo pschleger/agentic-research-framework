@@ -5,9 +5,12 @@ session, identified by operating-system process identity. A launcher registers
 the root process it started; the first process in that tree to contact the
 server is bound as the session. A process is the one recorded only while its
 start time matches the recorded one, so a reused PID is a different process.
+Start times are fixed for the life of a process and need not be comparable
+across boots, so the registry records the boot it was written in and forgets
+sessions from any other.
 
 `process_info` and `peer_pid` read the operating system's process and socket
-tables on macOS (libproc and `lsof`) and on Linux (`/proc`).
+tables on macOS (libproc, sysctl and `lsof`) and on Linux (`/proc`).
 """
 from __future__ import annotations
 
@@ -94,12 +97,28 @@ def _port(address: str) -> int | None:
     return int(port) if port.isdigit() else None
 
 
+# The absolute path, not a lookup on PATH: the server inherits the owner's
+# PATH, whose directories an agent may be able to write to.
+LSOF = "/usr/sbin/lsof"
+
+
+def _darwin_boot_id() -> str:
+    import ctypes
+
+    libc = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+    buffer = ctypes.create_string_buffer(64)
+    size = ctypes.c_size_t(ctypes.sizeof(buffer))
+    if libc.sysctlbyname(b"kern.bootsessionuuid", buffer, ctypes.byref(size), None, 0) != 0:
+        raise OSError(ctypes.get_errno(), "sysctl kern.bootsessionuuid failed")
+    return buffer.value.decode()
+
+
 def _darwin_peer_pids(client_port: int, server_port: int) -> set[int]:
     """PIDs holding a TCP socket whose local port is `client_port` and whose
     remote port is `server_port`. `lsof -F` prints a `p<pid>` line for each
     process and an `n<local>-><remote>` line for each of its sockets."""
     try:
-        listing = subprocess.run(["lsof", "-w", "-nP", f"-iTCP:{client_port}", "-Fpn"],
+        listing = subprocess.run([LSOF, "-w", "-nP", f"-iTCP:{client_port}", "-Fpn"],
                                  capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         return set()
@@ -116,22 +135,27 @@ def _darwin_peer_pids(client_port: int, server_port: int) -> set[int]:
 
 # Linux: /proc.
 
-def _linux_process_info(pid: int) -> ProcessInfo | None:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        boot = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
-                    if line.startswith("btime "))
-    except (OSError, StopIteration, ValueError):
-        return None
+def linux_process_info(pid: int, stat: str, clk_tck: int, path: str) -> ProcessInfo:
+    """The process described by `stat`, the text of /proc/<pid>/stat. Its start
+    time is in seconds since boot, from the start time in clock ticks, which
+    stays fixed for the life of the process whatever the wall clock does."""
     # The command name sits in parentheses and may itself contain spaces or
     # parentheses; the fields after the last ")" start with the state.
     fields = stat.rpartition(")")[2].split()
     ppid, ticks = int(fields[1]), int(fields[19])
+    return ProcessInfo(pid, ppid, ticks / clk_tck, path)
+
+
+def _linux_process_info(pid: int) -> ProcessInfo | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
     try:
         path = os.readlink(f"/proc/{pid}/exe")
     except OSError:
         path = ""
-    return ProcessInfo(pid, ppid, boot + ticks / os.sysconf("SC_CLK_TCK"), path)
+    return linux_process_info(pid, stat, os.sysconf("SC_CLK_TCK"), path)
 
 
 TCP_ESTABLISHED = "01"
@@ -174,6 +198,15 @@ def _linux_peer_pids(client_port: int, server_port: int) -> set[int]:
     return pids
 
 
+def boot_id() -> str:
+    """An identifier of the current boot of the machine."""
+    if sys.platform == "darwin":
+        return _darwin_boot_id()
+    if sys.platform.startswith("linux"):
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    raise NotImplementedError(f"process identity is not implemented on {sys.platform}")
+
+
 def process_info(pid: int) -> ProcessInfo | None:
     """The process with `pid`, or None if there is none or it cannot be read."""
     if pid <= 0:
@@ -200,22 +233,24 @@ def peer_pid(client_port: int, server_port: int) -> int | None:
 
 
 class SessionRegistry:
-    """Registered sessions, kept in `state_path` as JSON. Safe to use from
-    several threads."""
+    """Registered sessions, kept in `state_path` as JSON with the boot they
+    were recorded in. Safe to use from several threads."""
 
     def __init__(self, state_path: str | Path,
                  info: Callable[[int], ProcessInfo | None] = process_info) -> None:
         self.state_path = Path(state_path)
         self._info = info
+        self._boot = boot_id()
         self._lock = threading.Lock()
         self._sessions: dict[str, Session] = {}
         try:
-            records = json.loads(self.state_path.read_text(encoding="utf-8"))["sessions"]
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            records = []
+            state = {"boot_id": self._boot, "sessions": []}
+        records = state["sessions"] if state.get("boot_id") == self._boot else []
         loaded = [Session(**{**r, "project": Path(r["project"])}) for r in records]
         self._sessions = {s.id: s for s in loaded if self._is(s.root_pid, s.root_started)}
-        if len(self._sessions) != len(loaded):
+        if len(self._sessions) != len(state["sessions"]):
             self._save()
 
     def _is(self, pid: int, started: float) -> bool:
@@ -227,7 +262,8 @@ class SessionRegistry:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         records = [{**asdict(s), "project": str(s.project)} for s in self._sessions.values()]
         partial = self.state_path.with_name(self.state_path.name + ".partial")
-        partial.write_text(json.dumps({"sessions": records}), encoding="utf-8")
+        partial.write_text(json.dumps({"boot_id": self._boot, "sessions": records}),
+                           encoding="utf-8")
         os.replace(partial, self.state_path)
 
     def register(self, root_pid: int, project: str | Path) -> Session:

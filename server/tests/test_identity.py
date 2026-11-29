@@ -7,7 +7,8 @@ import time
 
 import pytest
 
-from arf.identity import ProcessInfo, SessionRegistry, peer_pid, process_info
+import arf.identity
+from arf.identity import ProcessInfo, SessionRegistry, linux_process_info, peer_pid, process_info
 
 ROOT, WRAPPER, CLAUDE, SHELL, SECOND_CLAUDE, STRANGER = 100, 101, 102, 103, 104, 200
 
@@ -93,6 +94,15 @@ def test_dead_root_is_dropped_on_reload(registry, state_path, tree, tmp_path):
     assert SessionRegistry(state_path, info=tree.get).session_for(CLAUDE) is None
 
 
+def test_sessions_from_another_boot_are_dropped_on_reload(state_path, tree, tmp_path, monkeypatch):
+    monkeypatch.setattr(arf.identity, "boot_id", lambda: "boot-a")
+    registry = SessionRegistry(state_path, info=tree.get)
+    registry.register(ROOT, tmp_path / "project")
+    registry.session_for(CLAUDE)
+    monkeypatch.setattr(arf.identity, "boot_id", lambda: "boot-b")
+    assert SessionRegistry(state_path, info=tree.get).session_for(CLAUDE) is None
+
+
 def test_attach_and_unregister(registry, tmp_path):
     session = registry.register(ROOT, tmp_path / "project")
     registry.attach(session.id, "run-7")
@@ -126,6 +136,26 @@ def test_a_real_child_of_the_root_binds(state_path, tmp_path):
     finally:
         child.stdin.close()
         child.wait(timeout=10)
+
+
+# /proc/<pid>/stat for a process whose command name holds spaces and a ")".
+STAT = ("4242 (tmux: a) b) S 4200 4242 4242 0 -1 4194560 3000 0 0 0 12 5 0 0 20 0 1 0 "
+        "987654 9000000 400 18446744073709551615 1 1 0 0 0 0 0 4096 0 0 0 0 17 3 0 0 0 0 0\n")
+
+
+def test_linux_process_info_reads_parent_and_start_from_stat():
+    info = linux_process_info(4242, STAT, 100, "/usr/bin/tmux")
+    assert info == ProcessInfo(4242, 4200, 9876.54, "/usr/bin/tmux")
+
+
+def test_peer_pid_ignores_an_lsof_on_path(tmp_path, monkeypatch):
+    with listening() as server:
+        server_port = server.getsockname()[1]
+        fake = tmp_path / "lsof"
+        fake.write_text(f"#!/bin/sh\necho p1\necho 'n127.0.0.1:1->127.0.0.1:{server_port}'\n")
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+        assert peer_pid(1, server_port) is None
 
 
 def listening():
