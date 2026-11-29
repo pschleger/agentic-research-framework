@@ -1,6 +1,7 @@
 """Actors and steps shared by the service and conformance tests, and the
 ledger stores the ledger tests run on."""
 import copy
+import os
 import pathlib
 import shutil
 import socket
@@ -8,12 +9,42 @@ import socket
 import pytest
 
 from arf.cyoda.client import MODEL_VERSION
-from arf.cyoda.instance import MODELS
-from arf.cyoda.ledger import CyodaLedger
+from arf.cyoda.instance import MODELS, CyodaInstance
+from arf.cyoda.ledger import CyodaLedger, LedgerHalted
 from arf.ledger import Actor, FileLedger
 
 # (C): tests that run a local cyoda-go instance.
 needs_cyoda = pytest.mark.skipif(shutil.which("cyoda") is None, reason="cyoda is not on PATH")
+
+
+def path_without_cyoda() -> str:
+    """PATH without the directories that hold a `cyoda`."""
+    return os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
+                           if d and not os.path.exists(os.path.join(d, "cyoda")))
+
+
+def stop_recorded_cyoda(data_dir) -> int | None:
+    """Stop the Cyoda instance recorded in `data_dir`, if its process still
+    runs; return its PID, or None when none ran."""
+    instance = CyodaInstance(data_dir)
+    record = instance._recorded()
+    if record is None:
+        return None
+    instance._stop_recorded(record)
+    return record["pid"]
+
+
+class HaltingLedger(FileLedger):
+    """A file ledger that halts at its next write, as a Cyoda ledger does when
+    it cannot settle an event's fate."""
+
+    REASON = "event 9 may or may not be in the event log. The ledger takes no writes " \
+             "until it is reopened"
+    halted = None
+
+    def _append_event(self, event):
+        self.halted = self.REASON
+        raise LedgerHalted(self.REASON)
 
 
 def free_ports(count: int) -> list[int]:

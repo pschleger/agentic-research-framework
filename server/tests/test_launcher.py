@@ -18,12 +18,16 @@ from pathlib import Path
 
 import pytest
 
-from arf import config, control, launcher
+from arf import config, control, identity, launcher
+from arf.cyoda.instance import CyodaInstance
+from arf.cyoda.ledger import CyodaLedger
 from arf.serverd import running_server
 
-from helpers import TOY
-from ledger_client import free_port
+from helpers import (OWNER, TOY, free_ports, needs_cyoda, path_without_cyoda,
+                     stop_recorded_cyoda)
+from ledger_client import Client, ToolError, free_port
 from test_serverd import base, data_dir  # noqa: F401  (fixtures)
+from test_serverd import cyoda_ports, setup
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent.parent
@@ -31,15 +35,19 @@ REPO = TESTS.parent.parent
 
 @pytest.fixture
 def stop_server(data_dir):
-    """Stop, at teardown, any server a test caused to start on `data_dir`."""
+    """Stop, at teardown, any server a test caused to start on `data_dir`, and
+    any Cyoda instance left there."""
     yield
-    if running_server(data_dir) is None:
-        return
-    control.request(data_dir / "control.sock", {"op": "stop"})
-    deadline = time.monotonic() + 30
-    while running_server(data_dir) is not None:
-        assert time.monotonic() < deadline, "the server did not stop"
-        time.sleep(0.05)
+    try:
+        if running_server(data_dir) is None:
+            return
+        control.request(data_dir / "control.sock", {"op": "stop"})
+        deadline = time.monotonic() + 30
+        while running_server(data_dir) is not None:
+            assert time.monotonic() < deadline, "the server did not stop"
+            time.sleep(0.05)
+    finally:
+        stop_recorded_cyoda(data_dir)
 
 
 @pytest.fixture
@@ -55,12 +63,18 @@ def arf(data_dir, project, stop_server):
 
     def run(*args, script="pass", env=None, stdin=subprocess.DEVNULL, configure=True):
         if configure and not (data_dir / "config.toml").exists():
-            config.save(config.Config(data_dir, free_port(), [sys.executable, "-c", script]))
+            file_config(data_dir, [sys.executable, "-c", script])
         return subprocess.run(
             [sys.executable, "-m", "arf.launcher", *args], cwd=project, stdin=stdin,
             capture_output=True, text=True, timeout=120,
             env={**os.environ, "ARF_DATA_DIR": str(data_dir), **(env or {})})
     return run
+
+
+def file_config(data_dir, command, port=None):
+    """Write the configuration: the file store, and `command` as the session
+    command, on `port` or a free one."""
+    config.save(config.Config(data_dir, port or free_port(), command, "file"))
 
 
 def control_status(data_dir):
@@ -97,14 +111,18 @@ SESSION = textwrap.dedent(f"""
 """)
 
 
+def cyoda_config(data_dir, store="cyoda"):
+    """Write a configuration on `store` with free ports for the server and
+    Cyoda, naming no cyoda binary."""
+    config.save(config.Config(data_dir, free_port(), ["unused"], store, None, *free_ports(3)))
+
+
 def test_setup_writes_config_and_prints_paths(data_dir):
-    done = subprocess.run(
-        [sys.executable, "-m", "arf.launcher", "setup", "--session-command", "wrap", "claude",
-         "--flag"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
-        env={**os.environ, "ARF_DATA_DIR": str(data_dir)})
+    done = setup(data_dir, "--store", "file", "--session-command", "wrap", "claude", "--flag")
     assert done.returncode == 0, done.stderr
     assert data_dir.stat().st_mode & 0o777 == 0o700
-    assert config.load(data_dir) == config.Config(data_dir, 47615, ["wrap", "claude", "--flag"])
+    assert config.load(data_dir) == config.Config(data_dir, 47615, ["wrap", "claude", "--flag"],
+                                                  "file")
     package = launcher.plugin_dir().parent
     assert (package / "plugin" / ".claude-plugin" / "plugin.json").is_file()
     out = " ".join(done.stdout.split())
@@ -119,11 +137,102 @@ def test_setup_writes_config_and_prints_paths(data_dir):
 
 
 def test_setup_without_a_terminal_records_claude(data_dir):
-    done = subprocess.run([sys.executable, "-m", "arf.launcher", "setup"],
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
-                          env={**os.environ, "ARF_DATA_DIR": str(data_dir)})
+    done = setup(data_dir, "--store", "file")
     assert done.returncode == 0, done.stderr
     assert config.load(data_dir).session_command == ["claude"]
+
+
+def test_setup_without_cyoda_names_the_install_command(data_dir):
+    done = setup(data_dir, env={"PATH": path_without_cyoda()})
+    assert done.returncode == 2
+    assert ("curl -fsSL https://github.com/cyoda/cyoda-go/releases/download/v0.9.1/install.sh "
+            "| CYODA_VERSION=v0.9.1 CYODA_COSIGN_VERIFY=required sh") in done.stderr
+    assert "--store file" in done.stderr
+    assert not (data_dir / "config.toml").exists()
+
+
+@needs_cyoda
+def test_setup_provisions_cyoda_and_names_its_binary(data_dir, stop_server):
+    cyoda_config(data_dir)
+    done = setup(data_dir)
+    assert done.returncode == 0, done.stderr
+    binary = os.path.abspath(shutil.which("cyoda"))
+    assert config.load(data_dir).cyoda_path == binary
+    out = " ".join(done.stdout.split())
+    assert f"Ledger store: cyoda Cyoda binary: {binary}" in out
+    assert f"Cyoda data: {data_dir / 'cyoda'} (provisioned)" in out
+    installed = out[out.index("Installed code:"):out.index("Plugin:")]
+    assert binary in installed and str(Path(binary).resolve()) in installed
+    assert (data_dir / "cyoda" / "client.json").is_file()
+    # Setup leaves no Cyoda running, and a second run provisions the same instance.
+    assert stop_recorded_cyoda(data_dir) is None
+    assert all(not identity.listening_pids(port) for port in cyoda_ports(data_dir))
+    assert setup(data_dir).returncode == 0
+    assert stop_recorded_cyoda(data_dir) is None
+
+
+@needs_cyoda
+@pytest.mark.parametrize("running", ["file", "cyoda"])
+def test_setup_starts_no_second_cyoda_beside_a_running_server(arf, data_dir, project,
+                                                              running):
+    cyoda_config(data_dir, running)
+    if running == "cyoda":
+        assert setup(data_dir).returncode == 0
+    assert arf("pack", "add", str(project / "packs" / TOY)).returncode == 0  # starts the server
+    before = (data_dir / "config.toml").read_text()
+    pid = control_status(data_dir).get("cyoda_pid")
+    done = setup(data_dir, "--store", "cyoda")
+    if running == "file":
+        assert done.returncode == 1
+        assert "running on the file store" in done.stderr and "arf stop" in done.stderr
+        assert (data_dir / "config.toml").read_text() == before
+        assert not (data_dir / "cyoda").exists()
+    else:
+        assert done.returncode == 0, done.stderr
+        assert "provisioned; the running ledger server uses it" in done.stdout
+        assert control_status(data_dir)["cyoda_pid"] == pid
+        assert CyodaInstance(data_dir)._recorded()["pid"] == pid
+
+
+@needs_cyoda
+def test_a_halted_ledger_is_reopened_with_arf_reopen(arf, data_dir, project):
+    cyoda_config(data_dir)
+    assert setup(data_dir).returncode == 0
+    assert arf("pack", "add", str(project / "packs" / TOY)).returncode == 0
+    settings = config.load(data_dir)
+    control.request(data_dir / "control.sock", {"op": "register_session",
+                                                "root_pid": os.getpid(), "project": str(project)})
+    client = Client(f"http://127.0.0.1:{settings.port}")
+    try:
+        run = client.call("start_run", {"pack": TOY, "tier": "smoke",
+                                        "mode": "autonomous"})["run_id"]
+        # Another writer appends to the event log behind the server's back, so
+        # the server's next event takes a seq that is already used.
+        instance = CyodaInstance(data_dir, *cyoda_ports(data_dir))
+        other = CyodaLedger(instance.client(), data_dir / "ledger" / "artifacts")
+        other.create("Target", {"pack": "elsewhere", "version": 1, "role": "scoring",
+                                "statement": "written by another writer",
+                                "baseline_rev": "b1"}, OWNER)
+        change = {"run_id": run, "mode": "hands_on"}
+        with pytest.raises(ToolError, match="already holds another event") as halted:
+            client.call("set_mode", change)
+        status = arf("status")
+        assert status.returncode == 0
+        pid = control_status(data_dir)["cyoda_pid"]
+        assert f"ledger store: cyoda (pid {pid}; 0 records behind the event log)" in status.stdout
+        assert f"the ledger takes no writes: {halted.value}" in status.stdout
+        assert "`arf reopen`" in status.stdout
+        reopened = arf("reopen")
+        assert reopened.returncode == 0, reopened.stderr
+        assert "reopened the ledger from the cyoda store" in reopened.stdout
+        assert "takes no writes" not in arf("status").stdout
+        client.call("set_mode", change)
+        assert client.call("run_state", {"run_id": run})["mode"] == "hands_on"
+        statements = [t["statement"] for t in client.call(
+            "query", {"kind": "Target", "fields": ["statement"]})]
+        assert "written by another writer" in statements
+    finally:
+        client.close()
 
 
 def test_launcher_starts_the_server_and_runs_the_command(arf, data_dir, project):
@@ -137,8 +246,7 @@ def test_launcher_starts_the_server_and_runs_the_command(arf, data_dir, project)
 
 def test_a_relative_data_directory_is_the_same_for_the_server(data_dir, stop_server):
     marker = data_dir.parent / "marker"
-    config.save(config.Config(data_dir, free_port(),
-                              [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]))
+    file_config(data_dir, [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"])
     done = subprocess.run([sys.executable, "-m", "arf.launcher"], cwd=data_dir.parent,
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
                           env={**os.environ, "ARF_DATA_DIR": data_dir.name})
@@ -148,7 +256,7 @@ def test_a_relative_data_directory_is_the_same_for_the_server(data_dir, stop_ser
 
 def test_launched_command_is_the_registered_session(arf, data_dir, project):
     port = free_port()
-    config.save(config.Config(data_dir, port, [sys.executable, "-c", SESSION]))
+    file_config(data_dir, [sys.executable, "-c", SESSION], port)
     url = f"http://127.0.0.1:{port}"
     done = arf(env={"ARF_TEST_URL": url})
     assert done.returncode == 0, done.stdout + done.stderr
@@ -222,7 +330,7 @@ def test_launched_plugin_copy_names_the_configured_port(arf, data_dir, project, 
     port = free_port()
     copied = project / "copied"
     script = (f"import shutil, sys; shutil.copytree(sys.argv[2], {str(copied)!r})")
-    config.save(config.Config(data_dir, port, [sys.executable, "-c", script]))
+    file_config(data_dir, [sys.executable, "-c", script], port)
     done = arf(env={"ARF_PLUGIN_DIR": str(plugin)})
     assert done.returncode == 0, done.stderr
     assert (copied / ".mcp.json").read_text() == f'{{"url": "http://127.0.0.1:{port}/mcp"}}'
@@ -294,7 +402,7 @@ def test_session_is_unregistered_when_the_launcher_is_terminated(arf, data_dir, 
         open({str(started)!r}, "w").close()
         time.sleep(60)
     """)
-    config.save(config.Config(data_dir, free_port(), [sys.executable, "-c", script]))
+    file_config(data_dir, [sys.executable, "-c", script])
     process = subprocess.Popen([sys.executable, "-m", "arf.launcher"], cwd=project,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True,
@@ -314,7 +422,7 @@ def test_session_is_unregistered_when_the_launcher_is_terminated(arf, data_dir, 
 
 
 def test_missing_session_command_is_reported(arf, data_dir):
-    config.save(config.Config(data_dir, free_port(), []))
+    file_config(data_dir, [])
     done = arf()
     assert done.returncode == 2
     assert "arf setup" in done.stderr
@@ -322,7 +430,7 @@ def test_missing_session_command_is_reported(arf, data_dir):
 
 
 def test_a_session_command_that_cannot_run_exits_127(arf, data_dir):
-    config.save(config.Config(data_dir, free_port(), ["/nonexistent/session-command"]))
+    file_config(data_dir, ["/nonexistent/session-command"])
     done = arf()
     assert done.returncode == 127
     assert "/nonexistent/session-command" in done.stderr
@@ -331,8 +439,7 @@ def test_a_session_command_that_cannot_run_exits_127(arf, data_dir):
 
 def test_no_session_starts_when_registration_fails(monkeypatch, data_dir, tmp_path):
     marker = tmp_path / "marker"
-    config.save(config.Config(data_dir, free_port(),
-                              [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]))
+    file_config(data_dir, [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"])
     monkeypatch.setenv("ARF_DATA_DIR", str(data_dir))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(launcher, "ensure_server", lambda settings: None)
@@ -348,8 +455,7 @@ def test_no_session_starts_when_registration_fails(monkeypatch, data_dir, tmp_pa
 
 def test_the_command_runs_only_once_registered(monkeypatch, data_dir, tmp_path):
     marker = tmp_path / "marker"
-    config.save(config.Config(data_dir, free_port(),
-                              [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]))
+    file_config(data_dir, [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"])
     monkeypatch.setenv("ARF_DATA_DIR", str(data_dir))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(launcher, "ensure_server", lambda settings: None)
@@ -368,7 +474,7 @@ def test_the_command_runs_only_once_registered(monkeypatch, data_dir, tmp_path):
 
 def test_a_gate_ended_before_registration_completes_is_unregistered(monkeypatch, data_dir,
                                                                     tmp_path):
-    config.save(config.Config(data_dir, free_port(), [sys.executable, "-c", "pass"]))
+    file_config(data_dir, [sys.executable, "-c", "pass"])
     monkeypatch.setenv("ARF_DATA_DIR", str(data_dir))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(launcher, "ensure_server", lambda settings: None)
@@ -389,7 +495,7 @@ def test_a_gate_ended_before_registration_completes_is_unregistered(monkeypatch,
 def test_the_command_starts_with_default_signal_handling(arf, data_dir):
     # An ignored SIGPIPE would survive exec: `yes` would then report the broken
     # pipe instead of dying of it quietly.
-    config.save(config.Config(data_dir, free_port(), ["sh", "-c", "yes | head -1"]))
+    file_config(data_dir, ["sh", "-c", "yes | head -1"])
     done = arf()
     assert done.returncode == 0, done.stderr
     assert done.stdout.endswith("y\n") and "Broken pipe" not in done.stderr
@@ -397,7 +503,7 @@ def test_the_command_starts_with_default_signal_handling(arf, data_dir):
 
 def test_an_interrupt_during_registration_ends_the_gate_quietly(monkeypatch, capfd, data_dir,
                                                                 tmp_path):
-    config.save(config.Config(data_dir, free_port(), [sys.executable, "-c", "pass"]))
+    file_config(data_dir, [sys.executable, "-c", "pass"])
     monkeypatch.setenv("ARF_DATA_DIR", str(data_dir))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(launcher, "ensure_server", lambda settings: None)
@@ -434,7 +540,7 @@ def test_a_slow_control_reply_is_waited_for(monkeypatch, capsys):
 
 
 def test_owner_commands_reach_the_server(arf, data_dir, project):
-    config.save(config.Config(data_dir, free_port(), ["unused"]))
+    file_config(data_dir, ["unused"])
     assert "not running" in arf("status").stdout
     added = arf("pack", "add", str(project / "packs" / TOY))
     assert added.returncode == 0, added.stderr
@@ -453,6 +559,7 @@ def test_owner_commands_reach_the_server(arf, data_dir, project):
     assert refused.returncode == 1 and "run-999999" in refused.stderr
     status = arf("status")
     assert status.returncode == 0 and TOY in status.stdout
+    assert "ledger store: file" in status.stdout and "takes no writes" not in status.stdout
     stopped = arf("stop")
     assert stopped.returncode == 0, stopped.stderr
     assert running_server(data_dir) is None

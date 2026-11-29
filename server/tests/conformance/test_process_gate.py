@@ -28,10 +28,12 @@ from pathlib import Path
 import pytest
 
 from arf import config, control
+from arf.cyoda.instance import CyodaInstance
+from arf.cyoda.ledger import CyodaLedger
 from arf.ledger import FileLedger
 from arf.reports import TOOL_PREFIX
 
-from helpers import TOY, TOY_COMMAND
+from helpers import TOY, TOY_COMMAND, free_ports, stop_recorded_cyoda
 from ledger_client import ToolError, free_port
 from test_sandbox import needs_sandbox
 
@@ -252,9 +254,18 @@ class Ledger:
         """The run's export, as the control socket's `export` writes it."""
         return Path(self.control("export", run=run)["path"]).read_bytes()
 
+    def stored(self):
+        """A ledger object over what the server's store holds."""
+        settings = config.load(self.data_dir)
+        if settings.store == "file":
+            return FileLedger(self.data_dir / "ledger")
+        instance = CyodaInstance(self.data_dir, settings.cyoda_http_port,
+                                 settings.cyoda_grpc_port, settings.cyoda_admin_port)
+        return CyodaLedger(instance.client(), self.data_dir / "ledger" / "artifacts")
+
     def events(self) -> list[dict]:
-        """The server's event log as it lies on disk."""
-        return FileLedger(self.data_dir / "ledger").export()
+        """The server's event log as its store holds it."""
+        return self.stored().export()
 
     @contextlib.contextmanager
     def session(self, project: Path | None = None):
@@ -287,19 +298,24 @@ def project_with_packs(root: Path) -> Path:
 
 
 @contextlib.contextmanager
-def new_ledger():
-    """A new data directory, configured with the stand-in as the session
-    command; its server starts with the first session and stops at the end."""
+def new_ledger(store="file"):
+    """A new data directory on `store`, configured with the stand-in as the
+    session command and set up with `arf setup`; its server starts with the
+    first session and stops at the end, with its Cyoda instance."""
     base = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
     data_dir = base / "data"
     (base / "session.py").write_text(SESSION)
     port = free_port()
-    config.save(config.Config(data_dir, port, [sys.executable, str(base / "session.py")]))
+    config.save(config.Config(data_dir, port, [sys.executable, str(base / "session.py")], store,
+                              None, *free_ports(3)))
     found = Ledger(base, data_dir, project_with_packs(base / "project"), port)
     try:
+        done = found.arf("setup")
+        assert done.returncode == 0, done.stdout + done.stderr
         yield found
     finally:
         stopped = found.arf("stop")
+        stop_recorded_cyoda(data_dir)
         shutil.rmtree(base, ignore_errors=True)
         assert stopped.returncode == 0, stopped.stderr
 

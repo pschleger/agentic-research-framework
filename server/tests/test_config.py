@@ -9,13 +9,14 @@ from arf import config
 
 def test_missing_file_gives_the_defaults(tmp_path):
     loaded = config.load(tmp_path)
-    assert loaded == config.Config(tmp_path, 47615, [], "file")
+    assert loaded == config.Config(tmp_path, 47615, [], "cyoda", None, 47616, 47617, 47618)
 
 
 def test_round_trip_keeps_every_argument(tmp_path):
     command = ["sandbox wrapper", "--profile", 'my "strict" profile', "back\\slash",
                "tab\there", "line\nbreak", "\x7f\x01", "ünïcode", "", "claude"]
-    saved = config.Config(tmp_path, 51234, command, "cyoda")
+    saved = config.Config(tmp_path, 51234, command, "file", "/opt/cyoda \"bin\"/cyoda",
+                          51235, 51236, 51237)
     config.save(saved)
     assert config.load(tmp_path) == saved
 
@@ -31,6 +32,8 @@ def test_save_creates_a_private_data_directory(tmp_path):
     ('port = "47615"\n', "port"),
     ('session_command = "claude"\n', "session_command"),
     ('store = "sqlite"\n', "store"),
+    ('cyoda_path = "bin/cyoda"\n', "cyoda_path"),
+    ("cyoda_admin_port = 0\n", "cyoda_admin_port"),
     ("port = \n", "config.toml"),
 ])
 def test_a_bad_file_is_refused(tmp_path, text, problem):

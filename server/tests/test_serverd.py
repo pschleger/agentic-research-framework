@@ -4,21 +4,25 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 import pytest
 
-from arf import config, control, sandbox
+from arf import config, control, identity, sandbox
 from arf.ledger import FileLedger
 
-from helpers import TOY
+from helpers import (TOY, free_ports, needs_cyoda, path_without_cyoda,
+                     stop_recorded_cyoda)
 from ledger_client import Client, free_port
 
 
@@ -78,22 +82,63 @@ def data_dir(base):
     return base / "data"
 
 
+def configure(data_dir: Path, port: int, store: str | None = "file") -> None:
+    """Write the configuration for a server on `port`, with free ports for
+    Cyoda's listeners. With `store` None the file names no store, so the
+    default applies. A store other than `file` is then set up with `arf setup`."""
+    http_port, grpc_port, admin_port = free_ports(3)
+    config.save(config.Config(data_dir, port, ["claude"], store or config.DEFAULT_STORE,
+                              None, http_port, grpc_port, admin_port))
+    if store is None:
+        path = data_dir / "config.toml"
+        path.write_text("".join(line for line in path.read_text().splitlines(keepends=True)
+                                if not line.startswith("store = ")))
+    if store != "file":
+        done = setup(data_dir)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
+def setup(data_dir: Path, *args: str, env=None) -> subprocess.CompletedProcess:
+    """Run `arf setup ARGS` on `data_dir`, with no terminal."""
+    return subprocess.run([sys.executable, "-m", "arf.launcher", "setup", *args],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "ARF_DATA_DIR": str(data_dir), **(env or {})})
+
+
+def cyoda_ports(data_dir: Path) -> list[int]:
+    settings = config.load(data_dir)
+    return [settings.cyoda_http_port, settings.cyoda_grpc_port, settings.cyoda_admin_port]
+
+
+def unauthenticated(url: str) -> int:
+    """The status of a GET of `url` that carries no token."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=10) as reply:
+            return reply.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
 @pytest.fixture
 def launch(base, data_dir):
-    """Start `arf-server` on the temporary data directory. Every process
-    started is stopped at teardown."""
+    """Start `arf-server` on the temporary data directory, writing its
+    configuration first if there is none (see `configure`). The server runs
+    with no `cyoda` on PATH: it runs the binary its configuration names.
+    Every process started, and any Cyoda instance left, is stopped at teardown."""
     started: list[Server] = []
     port = free_port()
 
     def start(port=port, env=None, wait=True, store="file") -> Server:
         if not (data_dir / "config.toml").exists():
-            config.save(config.Config(data_dir, port, ["claude"], store))
+            configure(data_dir, port, store)
         stderr = base / f"server-{len(started)}.err"
         with stderr.open("w") as out:
             process = subprocess.Popen(
                 [sys.executable, "-m", "arf.serverd"], cwd=base, stdin=subprocess.DEVNULL,
                 stdout=out, stderr=out,
-                env={**os.environ, "ARF_DATA_DIR": str(data_dir), **(env or {})})
+                env={**os.environ, "ARF_DATA_DIR": str(data_dir), "PATH": path_without_cyoda(),
+                     **(env or {})})
         server = Server(data_dir, port, process, stderr)
         started.append(server)
         if wait:
@@ -109,10 +154,13 @@ def launch(base, data_dir):
                 time.sleep(0.05)
         return server
 
-    yield start
-    for server in started:
-        if server.process.poll() is None:
-            server.stop()
+    try:
+        yield start
+    finally:
+        for server in started:
+            if server.process.poll() is None:
+                server.stop()
+        stop_recorded_cyoda(data_dir)
 
 
 @pytest.fixture
@@ -138,7 +186,8 @@ def test_server_starts_and_answers_health(server):
 def test_status_over_the_control_socket(server, packs_root):
     status = server.control("status")
     assert status == {"pid": server.process.pid, "port": server.port,
-                      "sandbox": status["sandbox"], "sessions": [], "packs": []}
+                      "sandbox": status["sandbox"], "store": "file", "halted": None,
+                      "sessions": [], "packs": []}
     assert status["sandbox"] in sandbox.KINDS
     server.control("register_pack", source=str(packs_root / TOY), accept_changes=False)
     session = server.control("register_session", root_pid=os.getpid(),
@@ -163,7 +212,7 @@ def test_control_errors_are_replies(server):
 
 
 def test_data_directory_is_private(launch, data_dir):
-    config.save(config.Config(data_dir, free_port(), []))
+    config.save(config.Config(data_dir, free_port(), [], "file"))
     data_dir.chmod(0o755)
     server = launch(port=config.load(data_dir).port)
     assert data_dir.stat().st_mode & 0o777 == 0o700
@@ -208,6 +257,14 @@ def test_registration_survives_a_restart(launch, packs_root):
 def test_stop_exits_cleanly(server, data_dir):
     assert (data_dir / "server.pid").is_file()
     assert server.stop() == 0
+    assert not (data_dir / "server.pid").exists()
+    assert not server.sock.exists()
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_stops_the_server_cleanly(server, data_dir, signum):
+    server.process.send_signal(signum)
+    assert server.process.wait(timeout=30) == 0, server.errors()
     assert not (data_dir / "server.pid").exists()
     assert not server.sock.exists()
 
@@ -276,10 +333,93 @@ def test_startup_warns_without_a_sandbox(launch, data_dir):
                for line in log.splitlines())
 
 
-def test_cyoda_store_is_refused_at_start_up(launch):
-    server = launch(store="cyoda", wait=False)
+def test_file_store_is_still_available(server, data_dir, packs_root):
+    status = server.control("status")
+    assert (status["store"], "cyoda_pid" in status) == ("file", False)
+    server.control("register_session", root_pid=os.getpid(), project=str(packs_root.parent))
+    assert server.client().call("status", {})["store"] == "file"
+    assert not (data_dir / "cyoda").exists()
+
+
+def test_a_cyoda_store_that_is_not_set_up_is_refused_at_start_up(launch, data_dir):
+    config.save(config.Config(data_dir, free_port(), ["claude"], "cyoda", None,
+                              *free_ports(3)))
+    server = launch(port=config.load(data_dir).port, wait=False)
     assert server.process.wait(timeout=30) != 0
-    assert "cyoda" in server.errors()
+    assert "names no cyoda binary; run `arf setup`" in server.errors()
+    assert "names no cyoda binary" in (data_dir / "server.log").read_text()
+    assert not (data_dir / "server.pid").exists()
+
+
+@needs_cyoda
+def test_server_runs_on_cyoda_by_default(launch, data_dir, packs_root):
+    server = launch(store=None)  # config.toml names no store; `arf setup` provisions Cyoda
+    settings = config.load(data_dir)
+    assert settings.store == "cyoda"
+    assert settings.cyoda_path == os.path.abspath(shutil.which("cyoda"))
+    status = server.control("status")
+    assert (status["store"], status["behind"], status["halted"]) == ("cyoda", 0, None)
+    cyoda = identity.process_info(status["cyoda_pid"])
+    assert cyoda.ppid == server.process.pid
+    assert Path(cyoda.path).resolve() == Path(settings.cyoda_path).resolve()
+    assert all(identity.listening_pids(port) == {cyoda.pid} for port in cyoda_ports(data_dir))
+    server.control("register_session", root_pid=os.getpid(), project=str(packs_root.parent))
+    assert server.client().call("status", {})["store"] == "cyoda"
+    # Artifact bytes lie where the file store keeps them.
+    server.control("register_pack", source=str(shipped(packs_root)[0]), accept_changes=False)
+    sha = hashlib.sha256((packs_root / TOY / "checker.py").read_bytes()).hexdigest()
+    assert (data_dir / "ledger" / "artifacts" / sha[:2] / sha).is_file()
+
+
+@needs_cyoda
+@pytest.mark.parametrize("how", ["control", signal.SIGTERM, signal.SIGINT])
+def test_stopping_the_server_stops_cyoda(launch, data_dir, how):
+    server = launch(store="cyoda")
+    pid = server.control("status")["cyoda_pid"]
+    started = identity.process_info(pid).started
+    if how == "control":
+        assert server.stop() == 0
+    else:
+        server.process.send_signal(how)
+        assert server.process.wait(timeout=30) == 0, server.errors()
+    after = identity.process_info(pid)
+    assert after is None or after.started != started
+    assert all(not identity.listening_pids(port) for port in cyoda_ports(data_dir))
+    assert not (data_dir / "cyoda" / "cyoda.pid").exists()
+    assert not (data_dir / "server.pid").exists() and not server.sock.exists()
+
+
+@needs_cyoda
+def test_state_survives_a_server_restart_on_cyoda(launch, packs_root):
+    server = launch(store="cyoda")
+    server.control("register_pack", source=str(packs_root / TOY), accept_changes=False)
+    server.control("register_session", root_pid=os.getpid(), project=str(packs_root.parent))
+    run = server.client().call("start_run", {"pack": TOY, "tier": "smoke",
+                                             "mode": "autonomous"})["run_id"]
+    assert server.stop() == 0
+    restarted = launch()
+    view = restarted.client().call("run_state", {"run_id": run})
+    assert (view["run"], view["mode"]) == (run, "autonomous")
+
+
+@needs_cyoda
+def test_cyoda_api_is_closed_to_the_session(launch, data_dir):
+    launch(store="cyoda")
+    http_port = config.load(data_dir).cyoda_http_port
+    for path in ("/api/entity/Event/1", "/api/model/"):
+        assert unauthenticated(f"http://127.0.0.1:{http_port}{path}") == 401
+
+
+@needs_cyoda
+def test_a_ledger_that_cannot_be_opened_leaves_no_cyoda_running(launch, data_dir):
+    configure(data_dir, free_port(), "cyoda")
+    secret = data_dir / "cyoda" / "client.json"
+    secret.write_text(json.dumps({**json.loads(secret.read_text()), "client_secret": "0" * 64}))
+    server = launch(port=config.load(data_dir).port, wait=False)
+    assert server.process.wait(timeout=60) == 2
+    assert "cannot open the ledger in the cyoda store" in server.errors()
+    assert stop_recorded_cyoda(data_dir) is None
+    assert all(not identity.listening_pids(port) for port in cyoda_ports(data_dir))
 
 
 def test_session_and_pack_registration_do_not_wait_for_a_check(tmp_path, packs_root):
@@ -291,14 +431,15 @@ def test_session_and_pack_registration_do_not_wait_for_a_check(tmp_path, packs_r
 
     from arf.identity import SessionRegistry
     from arf.registry import PackRegistry
-    from arf.serverd import control_handler
+    from arf.serverd import LedgerStore, control_handler
     from arf.service import LedgerService
 
     data = tmp_path / "data"
     packs = PackRegistry(data)
     service = LedgerService(FileLedger(data / "ledger"), packs)
     handle = control_handler(data, 47615, service, SessionRegistry(data / "sessions.json"),
-                             packs, lambda: None)
+                             packs, LedgerStore(data, config.Config(data, store="file")),
+                             lambda: None)
     held, waiting, release = threading.Event(), threading.Event(), threading.Event()
     real_quiesced = service.quiesced
 
@@ -341,3 +482,52 @@ def test_session_and_pack_registration_do_not_wait_for_a_check(tmp_path, packs_r
         release.set()
         for thread in threads:
             thread.join(10)
+
+
+def test_reopen_replaces_a_halted_ledger_once_no_call_is_running(tmp_path):
+    import threading
+
+    from arf.cyoda.ledger import LedgerHalted
+    from arf.identity import SessionRegistry
+    from arf.registry import PackRegistry
+    from arf.serverd import LedgerStore, control_handler
+    from arf.service import OWNER, LedgerService
+    from helpers import HaltingLedger
+
+    data = tmp_path / "data"
+    packs = PackRegistry(data)
+    FileLedger(data / "ledger").create("Target", TARGET, OWNER)
+    service = LedgerService(HaltingLedger(data / "ledger"), packs)
+    handle = control_handler(data, 47615, service, SessionRegistry(data / "sessions.json"),
+                             packs, LedgerStore(data, config.Config(data, store="file")),
+                             lambda: None)
+    with pytest.raises(LedgerHalted):
+        service.ledger.create("Target", TARGET, OWNER)
+    assert handle({"op": "status"})["halted"] == HaltingLedger.REASON
+
+    held, release, replies = threading.Event(), threading.Event(), []
+
+    def call_in_progress():
+        with service.quiesced():
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=call_in_progress, daemon=True)
+    holder.start()
+    assert held.wait(5)
+    reopening = threading.Thread(target=lambda: replies.append(handle({"op": "reopen"})),
+                                 daemon=True)
+    reopening.start()
+    reopening.join(0.5)
+    assert replies == [] and isinstance(service.ledger, HaltingLedger)
+    release.set()
+    reopening.join(10)
+    holder.join(10)
+    assert replies == [{"store": "file", "halted": None}]
+    assert type(service.ledger) is FileLedger
+    service.ledger.create("Target", TARGET, OWNER)
+    assert len(service.ledger.query("Target")) == 2
+
+
+TARGET = {"pack": "toy", "version": 1, "role": "scoring", "statement": "find X",
+          "baseline_rev": "b1"}

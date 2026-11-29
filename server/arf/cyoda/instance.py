@@ -70,7 +70,10 @@ def _in_use(port: int) -> bool:
 
 class CyodaInstance:
     def __init__(self, data_dir: pathlib.Path | str, http_port: int = 47616,
-                 grpc_port: int = 47617, admin_port: int = 47618, tenant: str = "arf") -> None:
+                 grpc_port: int = 47617, admin_port: int = 47618, tenant: str = "arf",
+                 binary: str | None = None) -> None:
+        """`binary` is the `cyoda` executable to run; without it, the one on
+        PATH when the object is made."""
         self.cyoda_dir = pathlib.Path(data_dir) / "cyoda"
         self.signing_key_path = self.cyoda_dir / "signing.pem"
         self.client_path = self.cyoda_dir / "client.json"
@@ -82,7 +85,7 @@ class CyodaInstance:
         self.admin_port = admin_port
         self.tenant = tenant
         self.base_url = f"http://127.0.0.1:{http_port}/api"
-        found = shutil.which("cyoda")
+        found = binary or shutil.which("cyoda")
         self.binary = os.path.abspath(found) if found else None
         self._process: subprocess.Popen[bytes] | None = None
         self._log: IO[bytes] | None = None
@@ -126,6 +129,15 @@ class CyodaInstance:
         if self._process is not None:
             return self._process.poll() is None
         return self._adopted is not None and self._is_alive(self._adopted)
+
+    @property
+    def pid(self) -> int | None:
+        """The process ID of the instance this object runs, or None."""
+        if self._process is not None:
+            return self._process.pid if self._process.poll() is None else None
+        if self._adopted is not None and self._is_alive(self._adopted):
+            return self._adopted["pid"]
+        return None
 
     # The record of the running process.
     def _ports(self) -> list[int]:

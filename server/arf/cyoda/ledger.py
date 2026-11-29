@@ -199,6 +199,11 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         return [json.loads(read_content(self.client, e["data"]))
                 for e in self.client.list("Event") if e["data"].get("seq") == seq]
 
+    @property
+    def halted(self) -> str | None:
+        """Why the ledger takes no more writes, or None while it takes them."""
+        return self._halted
+
     # ---- entities -----------------------------------------------------
     def behind(self) -> int:
         """How many records' entities are known to be behind the event log."""

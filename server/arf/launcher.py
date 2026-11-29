@@ -2,8 +2,8 @@
 session and to manage the ledger server.
 
     arf [-- ARGS...]                  start a session in the current directory
-    arf setup [--session-command CMD...]
-    arf status | arf stop
+    arf setup [--store cyoda|file] [--session-command CMD...]
+    arf status | arf stop | arf reopen
     arf pack add PATH [--accept-changes]
     arf heldout import PACK PATH
     arf export RUN
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import json
 import os
 import shlex
@@ -35,6 +36,7 @@ from pathlib import Path
 from typing import Iterator
 
 from . import config, control
+from .cyoda.instance import CyodaInstance
 from .serverd import SOCKET, running_server
 
 # The server's address as the plugin's files carry it.
@@ -45,6 +47,9 @@ STOP_TIMEOUT = 30.0
 # The server answers some requests only once a running check is done.
 WAIT_NOTICE = 2.0
 DEFAULT_SESSION_COMMAND = ["claude"]
+# The pinned install of the `cyoda` binary, as `cyoda help install` gives it.
+CYODA_INSTALL = ("curl -fsSL https://github.com/cyoda/cyoda-go/releases/download/v0.9.1/"
+                 "install.sh | CYODA_VERSION=v0.9.1 CYODA_COSIGN_VERIFY=required sh")
 
 # Started in place of the session command, the gate waits for one byte on the
 # pipe named by its first argument, then execs the command, which keeps the
@@ -286,11 +291,12 @@ def _gated(argv: list[str], cwd: Path) -> tuple[int, subprocess.Popen]:
     return go, gate
 
 
-def installed_code() -> list[Path]:
+def installed_code(cyoda: str | None = None) -> list[Path]:
     """What the server and the launcher run: the Python environment they are
     installed in (its dependencies and, when installed, the `arf` package with
     its plugin), the Python installation it is made from (the interpreter and
-    its standard library), and the `arf` package where it lies outside both."""
+    its standard library), the `arf` package where it lies outside both, and
+    the `cyoda` binary at `cyoda`, with the file it links to."""
     places = [Path(sys.prefix).resolve()]
     base = Path(sys.base_prefix).resolve()
     if base not in places:
@@ -298,12 +304,62 @@ def installed_code() -> list[Path]:
     package = Path(__file__).resolve().parent
     if not any(package.is_relative_to(place) for place in places):
         places.append(package)
+    if cyoda is not None:
+        for path in (Path(cyoda), Path(cyoda).resolve()):
+            if path not in places:
+                places.append(path)
     return places
 
 
-def setup(command: list[str] | None) -> int:
-    """Create the data directory and record the session command."""
+def _find_cyoda() -> str:
+    """The absolute path of the `cyoda` on PATH."""
+    found = shutil.which("cyoda")
+    if found is None:
+        raise LaunchError(
+            "the cyoda store needs the cyoda binary, and none is on PATH. Install it with\n\n"
+            f"    {CYODA_INSTALL}\n\n"
+            "(it installs to ~/.local/bin and needs cosign on PATH), then run `arf setup` "
+            "again; or keep the ledger in a file with `arf setup --store file`", 2)
+    return os.path.abspath(found)
+
+
+def _instance(settings: config.Config) -> CyodaInstance:
+    return CyodaInstance(settings.data_dir, settings.cyoda_http_port, settings.cyoda_grpc_port,
+                         settings.cyoda_admin_port, binary=settings.cyoda_path)
+
+
+def _provisioned_for_server(settings: config.Config) -> str:
+    """What a running server says of Cyoda. Its data directory gets no second
+    instance: Cyoda is provisioned when the server runs on it, and can be
+    provisioned only with the server stopped when it does not."""
+    status = _answer(settings, {"op": "status"})
+    if status.get("store") != "cyoda":
+        raise LaunchError(f"the ledger server is running on the {status.get('store')} store, "
+                          "and Cyoda can be provisioned only with the server stopped: run "
+                          "`arf stop`, then `arf setup` again")
+    return (f"{_instance(settings).cyoda_dir} (provisioned; the running ledger server "
+            f"uses it, pid {status.get('cyoda_pid')})")
+
+
+def _provision(settings: config.Config) -> str:
+    """Provision the Cyoda instance in the data directory and leave it stopped."""
+    instance = _instance(settings)
+    try:
+        instance.provision()
+    except Exception as exc:
+        raise LaunchError(f"cannot provision Cyoda in {instance.cyoda_dir}: {exc}; "
+                          f"see {instance.log_path}") from None
+    finally:
+        instance.stop()
+    return f"{instance.cyoda_dir} (provisioned)"
+
+
+def setup(command: list[str] | None, store: str | None = None) -> int:
+    """Create the data directory, record the session command and the ledger
+    store, and provision Cyoda when the store is `cyoda`."""
     settings = _settings()
+    store = store or settings.store
+    cyoda = _find_cyoda() if store == "cyoda" else settings.cyoda_path
     if command is None:
         default = settings.session_command or DEFAULT_SESSION_COMMAND
         command = default
@@ -315,12 +371,24 @@ def setup(command: list[str] | None) -> int:
                 raise LaunchError(f"cannot read that command: {exc}", 2) from None
     if not command:
         raise LaunchError("--session-command needs a command", 2)
-    config.save(config.Config(settings.data_dir, settings.port, command, settings.store))
+    settings = dataclasses.replace(settings, session_command=command, store=store,
+                                   cyoda_path=cyoda)
+    provisioned = None
+    if store == "cyoda" and running_server(settings.data_dir) is not None:
+        provisioned = _provisioned_for_server(settings)  # before anything is written
+    config.save(settings)
+    if store == "cyoda" and provisioned is None:
+        provisioned = _provision(settings)
     data_dir = settings.data_dir
     print(f"Data directory:  {data_dir}")
     print(f"Configuration:   {data_dir / config.FILE_NAME}")
     print(f"Session command: {shlex.join(command)}")
-    print("Installed code:  " + "\n                 ".join(str(p) for p in installed_code()))
+    print(f"Ledger store:    {store}")
+    if provisioned is not None:
+        print(f"Cyoda binary:    {cyoda}")
+        print(f"Cyoda data:      {provisioned}")
+    code = installed_code(cyoda if store == "cyoda" else None)
+    print("Installed code:  " + "\n                 ".join(str(p) for p in code))
     print(f"Plugin:          {plugin_dir()}")
     print("A session's sandbox must not grant access to the data directory, and must grant "
           "read but not write access to the installed code.")
@@ -335,6 +403,15 @@ def _status(args: argparse.Namespace) -> int:
     status = _answer(settings, {"op": "status"})
     print(f"ledger server: pid {status['pid']}, 127.0.0.1:{status['port']}, "
           f"execution sandbox: {status['sandbox']}")
+    if status["store"] == "cyoda":
+        cyoda = (f"pid {status['cyoda_pid']}" if status["cyoda_pid"] is not None
+                 else "not running")
+        print(f"ledger store: cyoda ({cyoda}; {status['behind']} records behind the event log)")
+    else:
+        print(f"ledger store: {status['store']}")
+    if status["halted"] is not None:
+        print(f"the ledger takes no writes: {status['halted']}")
+        print("  `arf reopen` opens it again from the store")
     print(f"data directory: {settings.data_dir}")
     print(f"packs: {', '.join(status['packs']) or 'none'}")
     print(f"sessions: {len(status['sessions']) or 'none'}")
@@ -356,6 +433,17 @@ def _stop(args: argparse.Namespace) -> int:
                               f"seconds; see {settings.data_dir / 'server.log'}")
         time.sleep(0.05)
     print("stopped the ledger server")
+    return 0
+
+
+def _reopen(args: argparse.Namespace) -> int:
+    settings = _settings()
+    if running_server(settings.data_dir) is None:
+        print(f"the ledger server is not running on {settings.data_dir}")
+        return 1
+    reply = _answer(settings, {"op": "reopen"})
+    behind = f"; {reply['behind']} records behind the event log" if "behind" in reply else ""
+    print(f"reopened the ledger from the {reply['store']} store{behind}")
     return 0
 
 
@@ -387,14 +475,18 @@ def _parser() -> argparse.ArgumentParser:
         "Start a research session in the current directory with `arf [-- ARGS...]`, "
         "where ARGS are passed on to the session command; or manage the ledger server."))
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    p = commands.add_parser("setup", help="create the data directory and record the "
-                                          "session command")
+    p = commands.add_parser("setup", help="create the data directory, record the session "
+                                          "command and set up the ledger store")
+    p.add_argument("--store", choices=config.STORES,
+                   help="where the ledger is kept (default: as configured, else cyoda)")
     p.add_argument("--session-command", nargs=argparse.REMAINDER, metavar="CMD",
                    help="the command that starts Claude, with its arguments (last option)")
-    p.set_defaults(handler=lambda a: setup(a.session_command))
+    p.set_defaults(handler=lambda a: setup(a.session_command, a.store))
     commands.add_parser("status", help="show the ledger server's state").set_defaults(
         handler=_status)
     commands.add_parser("stop", help="stop the ledger server").set_defaults(handler=_stop)
+    commands.add_parser("reopen", help="open the ledger again from its store, as after a "
+                                       "halt").set_defaults(handler=_reopen)
     pack = commands.add_parser("pack", help="manage packs").add_subparsers(
         dest="action", required=True, metavar="ACTION")
     p = pack.add_parser("add", help="register a pack with the server")

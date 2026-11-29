@@ -8,9 +8,20 @@ In short: you start Claude Code through a launcher called `arf`. Your session be
 
 - macOS or Linux.
 - Python 3.11 or later, and [uv](https://docs.astral.sh/uv/).
+- [cyoda-go](https://github.com/cyoda/cyoda-go) 0.9.1, the local database the ledger is kept in, as `cyoda` on your `PATH`. See [Installing cyoda](#installing-cyoda).
 - Claude Code, signed in with a Claude subscription.
 - A checkout of this repository.
 - Recommended: a sandbox for Claude Code that you can configure, such as [Agent Safehouse](https://agent-safehouse.dev/) on macOS. See [What a session sandbox adds](#what-a-session-sandbox-adds).
+
+## Installing cyoda
+
+The release's install script, pinned to 0.9.1 and with its signature check required:
+
+```
+curl -fsSL https://github.com/cyoda/cyoda-go/releases/download/v0.9.1/install.sh | CYODA_VERSION=v0.9.1 CYODA_COSIGN_VERIFY=required sh
+```
+
+It needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on your `PATH` to check the signatures, and installs `cyoda` to `~/.local/bin`, which must be on your `PATH` when you run setup. On macOS, `brew install cyoda/cyoda-go/cyoda` installs it too. `cyoda help install` lists every route.
 
 ## Install
 
@@ -22,10 +33,14 @@ bin/arf-setup
 
 This installs the framework with `uv tool install` and then runs `arf setup`, which:
 
-1. asks for your session command, the command you normally use to start Claude: plain `claude`, or a sandbox wrapper around it with your usual flags;
-2. creates the data directory, `~/.local/share/arf`, readable only by you;
-3. writes the configuration file, `config.toml`, in the data directory;
-4. prints the data directory, the location of the installed code, and the plugin's location.
+1. finds `cyoda` on your `PATH`, or stops and prints the command that installs it;
+2. asks for your session command, the command you normally use to start Claude: plain `claude`, or a sandbox wrapper around it with your usual flags;
+3. creates the data directory, `~/.local/share/arf`, readable only by you;
+4. writes the configuration file, `config.toml`, in the data directory, with the path of the `cyoda` binary it found;
+5. provisions a local Cyoda instance in the data directory: a signing key, a client for the ledger server with its secret, and the ledger's models and workflows. It starts the instance to do so and stops it again;
+6. prints the data directory, the `cyoda` binary, the location of the installed code, and the plugin's location.
+
+Running setup again is safe: it keeps what is provisioned. While the ledger server runs, setup leaves its Cyoda instance alone. If the server runs on the file store, setup stops and asks you to run `arf stop` first.
 
 To give the session command without being asked, put it last:
 
@@ -37,10 +52,27 @@ If the installer says that its directory is not on your `PATH`, run `uv tool upd
 
 The installed copy is the code that runs, not your checkout. A checkout is writable from inside a session that works on it, so running it would let an agent change the server. Run `bin/arf-setup` again to install a new version.
 
-Two settings are worth knowing:
+Settings worth knowing:
 
 - `ARF_DATA_DIR` in the environment moves the data directory.
 - `port` in `config.toml` changes the server's port, `47615` by default. The server listens on `127.0.0.1` only.
+- `store` in `config.toml` says where the ledger is kept: `cyoda`, the default, or `file`, a plain event log that needs no Cyoda. `arf setup --store file` (or `--store cyoda`) sets it. A new store starts empty: runs recorded in the other store stay there.
+- `cyoda_http_port`, `cyoda_grpc_port` and `cyoda_admin_port` in `config.toml` are the Cyoda instance's ports, `47616`, `47617` and `47618` by default, all on `127.0.0.1`.
+- `cyoda_path` in `config.toml` is the `cyoda` binary the server runs. Setup records it, and the server never looks `cyoda` up on `PATH`. After moving or upgrading `cyoda`, run `arf setup` again.
+
+## Where the data lives
+
+Everything is in the data directory:
+
+| Path | What it holds |
+| --- | --- |
+| `config.toml` | The settings above |
+| `cyoda/` | The Cyoda instance: its SQLite database, the key that signs its tokens, the ledger server's client secret, its log (`cyoda.log`) and the record of its running process |
+| `ledger/artifacts/` | The bytes of every artifact, such as candidates, checkers and check output, whichever the store |
+| `ledger/events.jsonl` | The event log, with the file store |
+| `packs/`, `heldout/` | The server's copies of packs, and held-out data |
+| `exports/` | Event logs written by `arf export` |
+| `server.log` | The server's log |
 
 ## The plugin loads only through `arf`
 
@@ -56,7 +88,7 @@ arf
 
 The launcher:
 
-1. starts the ledger server if it is not already running;
+1. starts the ledger server if it is not already running. On the Cyoda store the server starts Cyoda as its own child process, and stops it when it stops;
 2. registers each pack in the project's `packs/` directory with the server;
 3. runs your session command with the plugin loaded;
 4. tells the server which process it started, so that the server accepts calls from that session and from nothing else.
@@ -65,17 +97,24 @@ If a pack's files differ from the copy the server registered earlier, the launch
 
 Anything after `--` goes to your session command, for example `arf -- --model opus`.
 
-Inside the session, `/arf:status` shows the session, the server's execution sandbox and the registered packs. When you exit the session, the launcher unregisters it. The server keeps running for the next session.
+Inside the session, `/arf:status` shows the session, the server's execution sandbox, the ledger store and the registered packs. When you exit the session, the launcher unregisters it. The server keeps running for the next session.
 
 Other launcher commands, all run outside the session:
 
 | Command | What it does |
 | --- | --- |
-| `arf status` | Shows the server, its packs and its registered sessions |
-| `arf stop` | Stops the server |
+| `arf status` | Shows the server, its execution sandbox, the ledger store (with Cyoda's process ID and how many of its records are behind the event log), whether the ledger has halted, its packs and its registered sessions |
+| `arf stop` | Stops the server, and Cyoda with it |
+| `arf reopen` | Opens the ledger again from its store, once no ledger call is running; see [When the ledger halts](#when-the-ledger-halts) |
 | `arf pack add PATH` | Registers a pack without starting a session |
 | `arf heldout import PACK PATH` | Copies a pack's held-out data into the data directory |
-| `arf export RUN` | Writes a run's full event log to the data directory |
+| `arf export RUN` | Writes a run's full event log to the data directory, whichever the store |
+
+### When the ledger halts
+
+On the Cyoda store, each ledger operation is stored as an event in Cyoda. If the server cannot tell whether an event was stored, for example because Cyoda stopped answering, or finds that Cyoda holds an event it did not write, it stops taking writes rather than guess. Every ledger call that would write then fails with a message that names the cause, and reads go on working. `arf status` shows that the ledger has halted and why.
+
+Once the cause is dealt with, run `arf reopen`. The server reads the ledger again from Cyoda, starting Cyoda again if it has stopped, and takes writes again. Nothing needs restarting.
 
 ## Writing a pack
 
@@ -148,16 +187,18 @@ The session, and everything an agent in it runs, shares one set of file permissi
 If your session command starts Claude in a sandbox that denies access to the data directory, the operating system keeps agents away from all of it. Configure your sandbox so that it:
 
 - grants no access to the data directory;
-- grants read access, but not write access, to the installed code.
+- grants read access, but not write access, to the installed code, which includes the `cyoda` binary.
 
-`arf setup` prints both paths. Setup does not configure your sandbox for you.
+`arf setup` prints both paths.
+
+Cyoda listens on `127.0.0.1` and refuses any request without a token. Only the ledger server holds the client secret that obtains one, in the data directory, so agents in a sandboxed session cannot reach the ledger's data in Cyoda. Setup does not configure your sandbox for you.
 
 ### Without a session sandbox
 
 Without one, agents can read and write the data directory and the installed code, and none of the acceptance rules holds against an agent that tries to break them. An agent can:
 
 - **Read held-out data.** Nothing else keeps it from agents.
-- **Stop the server and rewrite the ledger.** The control socket in the data directory accepts a request to stop the server. The ledger's hash chain uses no key, so an agent can rewrite the ledger's events together with every hash, including the frozen checkers' hashes and the records of checks, and the server loads the rewritten ledger when it next starts.
+- **Stop the server and rewrite the ledger.** The control socket in the data directory accepts a request to stop the server. The ledger's hash chain uses no key, so an agent can rewrite the ledger's events together with every hash, including the frozen checkers' hashes and the records of checks, and the server loads the rewritten ledger when it next starts. On the Cyoda store, the client secret in the data directory lets an agent write to Cyoda directly.
 - **Make ledger calls as you.** The control socket also registers sessions. An agent can register a process of its own as a session, and that process can make any ledger call, the owner's included, such as freezing a checker or accepting a result, without your approval.
 - **Change the installed code,** so the server or launcher you run next could be altered.
 - **Reach the session process itself.** Everything here assumes an agent cannot inject code into the session's process, and only a sandbox stops that.

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import sandbox
+from .cyoda.ledger import CyodaLedger
 from .identity import Session
 from .ledger import Actor, GuardError
 from .reports import OWNER_TOOLS
@@ -149,6 +150,7 @@ def _status(svc: LedgerService, actor: Actor, args: dict, session: Session) -> d
     if actor.role != "coordinator":
         raise GuardError(f"status is not a tool for role {actor.role!r}")
     return {"session": session.id, "run": session.run_id, "sandbox": sandbox.kind(),
+            "store": "cyoda" if isinstance(svc.ledger, CyodaLedger) else "file",
             "packs": svc.packs.names()}
 
 
@@ -247,7 +249,8 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
     ("open_output", "Return the full content of a stored output you may read.",
      _schema({"sha256": STRING}),
      _open_output),
-    ("status", "Show this session, its run, the execution sandbox and the registered packs.",
+    ("status", "Show this session, its run, the execution sandbox, the ledger store and the "
+               "registered packs.",
      _schema({}),
      _status),
 ]

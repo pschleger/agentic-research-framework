@@ -5,8 +5,9 @@ in the data directory, and expires attempts past their timebox every 30
 seconds. The data directory (`ARF_DATA_DIR`, or `~/.local/share/arf`) is the
 owner's alone and holds:
 
-    config.toml     port, session command and ledger store
-    ledger/         the file ledger
+    config.toml     port, session command, ledger store and the cyoda binary
+    cyoda/          the local Cyoda instance: its database, keys, client secret and log
+    ledger/         artifact bytes (artifacts/), and the file ledger's events.jsonl
     packs/          registered pack copies
     heldout/        held-out data, one directory per pack
     exports/        exported event logs
@@ -15,8 +16,13 @@ owner's alone and holds:
     server.log      the server's log
     server.pid      the running server's PID and start time
 
+The ledger is kept in a Cyoda instance that the server starts as its child
+and stops when it stops (store `cyoda`), or in a file (store `file`).
+
 One server runs per data directory: `server.pid` is locked for the life of
-the server. Programs the server runs go in an execution sandbox where one can
+the server. It stops on the control socket's `stop`, on SIGTERM and on
+SIGINT, and each time removes `server.pid` and the control socket and stops
+Cyoda. Programs the server runs go in an execution sandbox where one can
 start; setting `ARF_SANDBOX=none` runs them without one deliberately, and the
 log says so with a warning at start-up.
 """
@@ -28,6 +34,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -38,6 +45,8 @@ import uvicorn
 
 from . import config, control, sandbox
 from .app import build_app, uvicorn_config
+from .cyoda.instance import CyodaInstance
+from .cyoda.ledger import CyodaLedger
 from .identity import SessionRegistry, process_info
 from .ledger import FileLedger
 from .registry import PackChanged, PackRegistry
@@ -94,6 +103,50 @@ def _release(data_dir: Path, fd: int) -> None:
     os.close(fd)
 
 
+class LedgerStore:
+    """Where the server's ledger is kept, as `settings.store` names it. For
+    `cyoda` it holds the Cyoda instance, which `open` starts (or adopts, when
+    a verified recorded one runs) and `close` stops. Artifact bytes stay in
+    `<data_dir>/ledger/artifacts` whatever the store."""
+
+    def __init__(self, data_dir: Path, settings: config.Config) -> None:
+        self.data_dir = data_dir
+        self.name = settings.store
+        self.cyoda_path = settings.cyoda_path
+        self.cyoda: CyodaInstance | None = None
+        if self.name == "cyoda":
+            self.cyoda = CyodaInstance(data_dir, settings.cyoda_http_port,
+                                       settings.cyoda_grpc_port, settings.cyoda_admin_port,
+                                       binary=settings.cyoda_path)
+
+    def open(self):
+        """A new ledger object over what the store holds. Raises RuntimeError,
+        with what to do, when the Cyoda instance is not set up."""
+        if self.cyoda is None:
+            return FileLedger(self.data_dir / "ledger")
+        settings = self.data_dir / config.FILE_NAME
+        if self.cyoda_path is None:
+            raise RuntimeError(f"{settings} names no cyoda binary; run `arf setup`")
+        if not os.access(self.cyoda_path, os.X_OK):
+            raise RuntimeError(f"the cyoda binary {self.cyoda_path} named in {settings} "
+                               "cannot be run; run `arf setup` again")
+        if not self.cyoda.client_path.exists():
+            raise RuntimeError(f"the Cyoda instance in {self.cyoda.cyoda_dir} is not "
+                               "provisioned; run `arf setup`")
+        self.cyoda.start()
+        return CyodaLedger(self.cyoda.client(), self.data_dir / "ledger" / "artifacts")
+
+    def close(self) -> None:
+        if self.cyoda is not None:
+            self.cyoda.stop()
+
+    def status(self, ledger) -> dict:
+        found: dict[str, Any] = {"store": self.name, "halted": getattr(ledger, "halted", None)}
+        if self.cyoda is not None:
+            found.update(cyoda_pid=self.cyoda.pid, behind=ledger.behind())
+        return found
+
+
 def _setup_logging(data_dir: Path) -> None:
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     root = logging.getLogger()
@@ -147,7 +200,7 @@ def _write_events(path: Path, events: list[dict[str, Any]]) -> None:
 
 
 def control_handler(data_dir: Path, port: int, service: LedgerService,
-                    sessions: SessionRegistry, packs: PackRegistry,
+                    sessions: SessionRegistry, packs: PackRegistry, store: LedgerStore,
                     stop: Callable[[], None]) -> Callable[[dict], dict]:
     """The server's answer to each control request."""
 
@@ -191,8 +244,17 @@ def control_handler(data_dir: Path, port: int, service: LedgerService,
         _write_events(path, events)
         return {"path": str(path)}
 
+    def reopen(m: dict) -> dict:
+        # A new ledger object takes up whatever the store holds, including an
+        # event whose fate the halted one could not settle.
+        with service.quiesced():
+            service.ledger = store.open()
+            log.info("reopened the ledger from the %s store", store.name)
+            return store.status(service.ledger)
+
     def status(m: dict) -> dict:
         return {"pid": os.getpid(), "port": port, "sandbox": sandbox.kind(),
+                **store.status(service.ledger),
                 "sessions": [{"session": s.id, "project": str(s.project), "run": s.run_id}
                              for s in sessions.all()],
                 "packs": packs.names()}
@@ -201,11 +263,11 @@ def control_handler(data_dir: Path, port: int, service: LedgerService,
         stop()
         return {}
 
-    # Operations on packs, held-out data and exports take turns, and may wait
-    # for a running check. Session operations, status and stop never wait for
-    # them: the session registry has its own lock.
+    # Operations on packs, held-out data, exports and the ledger take turns,
+    # and may wait for a running check. Session operations, status and stop
+    # never wait for them: the session registry has its own lock.
     serial = {"register_pack": register_pack, "import_heldout": import_heldout,
-              "export": export}
+              "export": export, "reopen": reopen}
     immediate = {"register_session": register_session, "unregister_session": unregister_session,
                  "status": status, "stop": stop_server}
     lock = threading.Lock()
@@ -232,10 +294,26 @@ def _expire_periodically(service: LedgerService, stopped: threading.Event) -> No
             log.info("expired %s", ", ".join(expired))
 
 
+def _terminate(signum: int, frame: Any) -> None:
+    raise SystemExit(0)
+
+
 def _serve(data_dir: Path, settings: config.Config) -> int:
+    store = LedgerStore(data_dir, settings)
+    try:
+        try:
+            ledger = store.open()
+        except Exception as exc:
+            log.error("cannot open the ledger in the %s store: %s", store.name, exc)
+            return 2
+        return _run(data_dir, settings, store, ledger)
+    finally:
+        store.close()
+
+
+def _run(data_dir: Path, settings: config.Config, store: LedgerStore, ledger) -> int:
     packs = PackRegistry(data_dir)
-    service = LedgerService(FileLedger(data_dir / "ledger"), packs, hidden=[data_dir],
-                            heldout_root=data_dir / "heldout")
+    service = LedgerService(ledger, packs, hidden=[data_dir], heldout_root=data_dir / "heldout")
     sessions = SessionRegistry(data_dir / "sessions.json")
     app = build_app(service, sessions, ReportStore(), settings.port, data_dir)
     server = uvicorn.Server(uvicorn_config(app, settings.port, log_config=None,
@@ -246,12 +324,18 @@ def _serve(data_dir: Path, settings: config.Config) -> int:
     if kind == "none":
         log.warning("programs run without an execution sandbox: a checker or reproduction "
                     "can read and write %s", data_dir)
+    status = store.status(ledger)
+    if store.cyoda is not None:
+        log.info("ledger store: cyoda (pid %s, %s records behind)", status["cyoda_pid"],
+                 status["behind"])
+    else:
+        log.info("ledger store: file")
 
     def stop() -> None:
         server.should_exit = True
 
     control.serve(data_dir / SOCKET, control_handler(data_dir, settings.port, service,
-                                                     sessions, packs, stop))
+                                                     sessions, packs, store, stop))
     stopped = threading.Event()
     threading.Thread(target=_expire_periodically, args=(service, stopped), name="arf-expiry",
                      daemon=True).start()
@@ -277,10 +361,11 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         log.error("%s", exc)
         return 2
-    if settings.store != "file":
-        log.error('the %s store is not available in this server; set store = "file" in %s',
-                  settings.store, data_dir / config.FILE_NAME)
-        return 2
+    # SIGTERM and SIGINT end the server through its clean-up, whenever they
+    # come. While it serves, uvicorn takes both, shuts down, and raises the
+    # signal again once it is done.
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, _terminate)
     fd = _claim(data_dir)
     if fd is None:
         log.error("a server is already running on %s (pid %s)", data_dir,

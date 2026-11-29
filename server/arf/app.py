@@ -27,6 +27,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from .cyoda.ledger import LedgerHalted
 from .identity import Session, SessionRegistry, peer_pid
 from .ledger import GuardError
 from .reports import ROLE_OF_AGENT_TYPE, Refused, ReportStore
@@ -105,7 +106,7 @@ def build_app(service: LedgerService, sessions: SessionRegistry, reports: Report
 
         try:
             result = await anyio.to_thread.run_sync(run)
-        except (GuardError, Refused) as exc:
+        except (GuardError, Refused, LedgerHalted) as exc:
             return _tool_result(str(exc), error=True)
         return _tool_result(json.dumps(result))
 

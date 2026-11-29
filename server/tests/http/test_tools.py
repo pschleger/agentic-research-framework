@@ -7,7 +7,7 @@ import pytest
 from arf.reports import OWNER_TOOLS
 from arf.service import ENTITLED
 
-from helpers import OWNER, TOY, freeze_toy, toy_checker
+from helpers import OWNER, TOY, HaltingLedger, freeze_toy, toy_checker
 
 WORKER = ("agent-w1", "arf:worker")
 AUTHOR_1 = ("agent-ca1", "arf:checker-author")
@@ -135,6 +135,7 @@ def test_start_run_attaches_the_session(client, server):
     assert status["session"] == server.session_id
     assert status["packs"] == [TOY]
     assert status["sandbox"] in ("seatbelt", "bubblewrap", "none")
+    assert status["store"] == "file"
 
 
 def test_run_state_attaches_an_existing_run(client, server):
@@ -149,6 +150,14 @@ def test_guard_error_is_a_tool_error_with_the_message(client, server):
         client.call("start_run", {"pack": "no-such-pack", "tier": "smoke", "mode": "autonomous"})
     assert str(refused.value) == "no pack named 'no-such-pack' is registered"
     assert server.ledger.query("Run") == []
+
+
+def test_a_halted_ledger_is_a_tool_error_with_the_halt(client, server):
+    server.service.ledger = HaltingLedger(server.data_dir / "ledger")
+    with pytest.raises(client.ToolError) as refused:
+        start(client)
+    assert str(refused.value) == HaltingLedger.REASON
+    assert client.call("status", {})["run"] is None  # reads go on working
 
 
 def test_long_text_round_trips(client, server):

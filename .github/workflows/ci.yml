@@ -10,6 +10,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - uses: sigstore/cosign-installer@v3
+      - name: Install cyoda
+        run: |
+          curl -fsSL https://github.com/cyoda/cyoda-go/releases/download/v0.9.1/install.sh \
+            | CYODA_VERSION=v0.9.1 CYODA_COSIGN_VERIFY=required sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: cyoda is on PATH, so the tests that need it run
+        run: |
+          command -v cyoda
+          cyoda --version
       - name: Install bubblewrap
         if: runner.os == 'Linux'
         run: |

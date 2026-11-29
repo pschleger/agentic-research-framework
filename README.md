@@ -4,7 +4,7 @@ A Claude Code plugin for agentic research with independent verification. Your se
 
 The framework is modelled on Anthropic's August 2026 zeta experiment. The brief gives the case, the rules and the evaluation. The design describes the plugin.
 
-**Status:** the ledger server, the launcher, setup and the plugin are built and tested on the file-based ledger. The server runs outside the session, identifies the session by its operating-system process, takes each caller's role from Claude Code's own hook reports, and runs checks from its own copies of packs and checkers in an execution sandbox. The plugin holds the MCP entry, the hook declarations, the worker, referee and checker-author agents, and the skills `/arf:run`, `/arf:status`, `/arf:pack` and `/arf:conformance`. The server layer of the conformance suite runs in CI. The Cyoda store, the remaining conformance layers and a frozen checker for the covering-designs smoke tier are not built yet. See [Next steps](#next-steps).
+**Status:** the ledger server, the launcher, setup and the plugin are built and tested. The server runs outside the session, identifies the session by its operating-system process, takes each caller's role from Claude Code's own hook reports, and runs checks from its own copies of packs and checkers in an execution sandbox. It keeps the ledger in a local [cyoda-go](https://github.com/cyoda/cyoda-go) instance under JWT auth, which it starts as its child and alone holds the credentials for; a file-based ledger is the other store. The plugin holds the MCP entry, the hook declarations, the worker, referee and checker-author agents, and the skills `/arf:run`, `/arf:status`, `/arf:pack` and `/arf:conformance`. The server layer of the conformance suite runs in CI, its whole runs on both stores. The remaining conformance layers and a frozen checker for the covering-designs smoke tier are not built yet. See [Next steps](#next-steps).
 
 ## Layout
 
@@ -29,6 +29,8 @@ packs/
 server/                 The Python package, run with uv and installed by bin/arf-setup
   arf/ledger/           Entity model, attempt workflow and binding rule, and the file-based
                         ledger with a hash-chained, replayable export
+  arf/cyoda/            The ledger kept in a local cyoda-go instance: the instance, its client,
+                        and the entity models and workflows
   arf/launcher.py       `arf`: starts the server and a session with the plugin loaded, and `arf setup`
   arf/serverd.py        `arf-server`: the ledger server process, with its data directory and
                         control socket
@@ -55,9 +57,13 @@ server/                 The Python package, run with uv and installed by bin/arf
 
 ## Getting started
 
-Requires Python 3.11 or later, [uv](https://docs.astral.sh/uv/) and Claude Code. [`docs/USING.md`](docs/USING.md) covers each step in full, including what a session sandbox adds.
+Requires Python 3.11 or later, [uv](https://docs.astral.sh/uv/), Claude Code and `cyoda` 0.9.1 on your `PATH`. [`docs/USING.md`](docs/USING.md) covers each step in full, including what a session sandbox adds. To install `cyoda` (the script needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and installs to `~/.local/bin`):
 
-Install the server, the launcher and the plugin, and record the command you start Claude with:
+```
+curl -fsSL https://github.com/cyoda/cyoda-go/releases/download/v0.9.1/install.sh | CYODA_VERSION=v0.9.1 CYODA_COSIGN_VERIFY=required sh
+```
+
+Install the server, the launcher and the plugin, record the command you start Claude with, and provision the ledger's Cyoda instance in the data directory (`~/.local/share/arf/cyoda`). `store = "file"` in `config.toml`, or `bin/arf-setup --store file`, keeps the ledger in a file instead and needs no Cyoda.
 
 ```
 bin/arf-setup
@@ -71,7 +77,9 @@ arf
 
 In the session, write a new pack with `/arf:pack <name>`, start a run with `/arf:run <pack> [--tier T]`, and see where it stands with `/arf:status`.
 
-To work on the framework itself, run the tests from the repository root. They are deterministic and involve no model.
+Outside the session, `arf status` shows the server, the ledger store with its Cyoda process, and whether the ledger has halted; `arf reopen` opens a halted ledger again from its store, and `arf stop` stops the server and Cyoda with it.
+
+To work on the framework itself, run the tests from the repository root. They are deterministic and involve no model. Tests that need `cyoda` are skipped when it is not on `PATH`.
 
 ```
 uv run --project server pytest -q
@@ -104,7 +112,7 @@ These come from the acceptance rules in the brief, section 2.
 
 ## Next steps
 
-1. **Hold the ledger in Cyoda:** the Cyoda store behind the same ledger interface, with replay parity against the file ledger. Freeze a checker for the smoke tier of the covering-designs pack.
+1. **Freeze a checker** for the smoke tier of the covering-designs pack.
 2. **Pass the remaining layers of the conformance suite.**
 3. **Pilot B calibration:** pin the baseline (the Zenodo version DOI and the Covering Repository snapshot date), choose the no-model solver and the three calibration cells, and write the preregistration before tier 2.
 4. **Choose and run a second pack** of a different shape on the unchanged core.

@@ -3,8 +3,9 @@
 The data directory is the owner's alone (mode 0700): it holds the ledger,
 the registered pack copies, held-out data, the session registry and the
 control socket. The configuration file in it names the port the server
-listens on, the owner's session command that the launcher runs, and the
-ledger store (`file` or `cyoda`).
+listens on, the owner's session command that the launcher runs, the ledger
+store (`cyoda`, the default, or `file`), the `cyoda` binary that `arf setup`
+found, and the three ports of the local Cyoda instance.
 """
 from __future__ import annotations
 
@@ -15,7 +16,9 @@ from pathlib import Path
 
 DEFAULT_PORT = 47615
 DEFAULT_DATA_DIR = "~/.local/share/arf"
-STORES = ("file", "cyoda")
+STORES = ("cyoda", "file")
+DEFAULT_STORE = "cyoda"
+CYODA_PORTS = {"cyoda_http_port": 47616, "cyoda_grpc_port": 47617, "cyoda_admin_port": 47618}
 FILE_NAME = "config.toml"
 
 
@@ -24,7 +27,11 @@ class Config:
     data_dir: Path
     port: int = DEFAULT_PORT
     session_command: list[str] = field(default_factory=list)
-    store: str = "file"
+    store: str = DEFAULT_STORE
+    cyoda_path: str | None = None  # the absolute path of the `cyoda` binary
+    cyoda_http_port: int = CYODA_PORTS["cyoda_http_port"]
+    cyoda_grpc_port: int = CYODA_PORTS["cyoda_grpc_port"]
+    cyoda_admin_port: int = CYODA_PORTS["cyoda_admin_port"]
 
 
 def data_dir() -> Path:
@@ -48,16 +55,23 @@ def load(data_dir: Path) -> Config:
         return Config(Path(data_dir))
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"{path} is not valid TOML: {exc}") from exc
-    port = values.get("port", DEFAULT_PORT)
-    if not (isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536):
-        raise ValueError(f"{path}: port must be a port number, not {port!r}")
+    ports = {}
+    for name, default in {"port": DEFAULT_PORT, **CYODA_PORTS}.items():
+        port = values.get(name, default)
+        if not (isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536):
+            raise ValueError(f"{path}: {name} must be a port number, not {port!r}")
+        ports[name] = port
     command = values.get("session_command", [])
     if not (isinstance(command, list) and all(isinstance(arg, str) for arg in command)):
         raise ValueError(f"{path}: session_command must be a list of strings")
-    store = values.get("store", "file")
+    store = values.get("store", DEFAULT_STORE)
     if store not in STORES:
         raise ValueError(f"{path}: store must be one of {', '.join(STORES)}, not {store!r}")
-    return Config(Path(data_dir), port, command, store)
+    cyoda_path = values.get("cyoda_path")
+    if cyoda_path is not None and not (isinstance(cyoda_path, str)
+                                       and os.path.isabs(cyoda_path)):
+        raise ValueError(f"{path}: cyoda_path must be an absolute path, not {cyoda_path!r}")
+    return Config(Path(data_dir), ports.pop("port"), command, store, cyoda_path, **ports)
 
 
 _ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n",
@@ -83,6 +97,10 @@ def save(config: Config) -> None:
     text = (f"port = {int(config.port)}\n"
             f"session_command = [{', '.join(_string(arg) for arg in config.session_command)}]\n"
             f"store = {_string(config.store)}\n")
+    if config.cyoda_path is not None:
+        text += f"cyoda_path = {_string(config.cyoda_path)}\n"
+    for name in CYODA_PORTS:
+        text += f"{name} = {int(getattr(config, name))}\n"
     path = config.data_dir / FILE_NAME
     partial = path.with_name(FILE_NAME + ".partial")
     partial.write_text(text, encoding="utf-8")
