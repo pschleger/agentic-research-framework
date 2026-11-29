@@ -1,0 +1,3 @@
+description = "Relabelled copy is not an improvement"
+args = ["--cell", "7,3,2", "--record", "7", "--lower", "7", "--design", "{dir}/design.txt"]
+expected_exit = 1

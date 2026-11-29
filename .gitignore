@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+# Held-out data and reserve designs must never be committed where agents can read them.
+heldout/
+reserve/
+# Local ledger state from runs
+runs/
+# Personal sandbox profile
+.sandbox/
+.DS_Store
+# Throwaway spike code
+/spikes/
+.venv/
+.superpowers/

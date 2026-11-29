@@ -1,0 +1,112 @@
+"""The ledger interface the core uses. Any backing store (the file-based
+reference in filestore.py, or cyoda-go) implements this Protocol.
+
+Entities are plain dicts. Field names follow docs/BRIEF.md, section 4. Every
+stored record carries `created_by`, the id and role of the actor that made it.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterable, Protocol
+
+ROLES = ("human_owner", "coordinator", "worker", "referee", "checker_author", "service")
+
+VERDICTS = ("accepted", "unmet", "rejected_with_counterexample", "malformed", "alarm", "error")
+
+MODES = ("hands_on", "checkpoint", "autonomous")
+
+KINDS = ("Run", "Target", "Attempt", "Artifact", "CheckRun", "Review", "Defect",
+         "Checker", "CheckerDraft", "Message", "Usage")
+
+REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    "Run": ("scoring_target_id", "scoring_target_version", "baseline_rev", "fixture_rev",
+            "required_reviews", "pack", "pack_hash", "tier", "mode"),
+    "Target": ("pack", "version", "role", "statement", "baseline_rev"),
+    "Attempt": ("run_id", "target_id", "target_version", "instance", "route", "claim"),
+    "Artifact": ("attempt_id", "attempt_revision", "kind", "sha256"),
+    "CheckRun": ("attempt_id", "attempt_revision", "candidate_sha256", "target_version",
+                 "checker_hash", "baseline_rev", "fixture_rev", "command", "exit_code",
+                 "verdict", "scope", "environment_digest"),
+    "Review": ("attempt_id", "attempt_revision", "candidate_sha256", "referee_id",
+               "assigned_check", "result"),
+    "Defect": ("attempt_id", "attempt_revision", "root_cause", "stage_caught", "minimal_trace"),
+    "CheckerDraft": ("target_id", "sha256", "command"),
+    "Checker": ("pack", "target_id", "target_version", "sha256", "command", "authors"),
+    "Message": ("run_id", "sender", "recipient", "content_sha256"),
+    "Usage": ("run_id", "agent_id", "role", "tokens"),
+}
+
+ATTEMPT_STATES = ("open", "candidate", "in_review", "verified", "accepted",
+                  "refuted", "known", "closed", "expired")
+
+TARGET_STATES = ("proposed", "specified", "checker_frozen", "active", "retired")
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who performs an operation. role is one of ROLES; `service` is the ledger
+    service acting for itself."""
+    id: str
+    role: str
+
+
+class GuardError(Exception):
+    """A transition or write was refused by a guard."""
+
+
+class Ledger(Protocol):
+    def create(self, kind: str, fields: dict[str, Any], actor: Actor) -> str:
+        """Create an entity and return its ID. Each kind names the roles that
+        may create it; CheckRun is created only by the service, and Review only
+        by the referee it names."""
+
+    def revise(self, attempt_id: str, changes: dict[str, Any], actor: Actor) -> int:
+        """Create a new revision of an open Attempt, authored by the worker
+        that holds it, and return its number."""
+
+    def claim_attempt(self, attempt_id: str, actor: Actor) -> None:
+        """Make a worker the holder of an open, unheld Attempt."""
+
+    def release_attempt(self, attempt_id: str, actor: Actor) -> None:
+        """Clear the holder of an open Attempt (coordinator or service)."""
+
+    def update(self, kind: str, entity_id: str, changes: dict[str, Any], actor: Actor) -> None:
+        """Change fields that are not part of the acceptance evidence: a Run's
+        mode, an Attempt's review slots, and the claim text of a revision that
+        has no candidate yet."""
+
+    def get(self, kind: str, entity_id: str, revision: int | None = None) -> dict[str, Any]:
+        """Return an entity. For Attempts, revision None means the current one."""
+
+    def query(self, kind: str, /, **filters: Any) -> list[dict[str, Any]]:
+        """Return entities whose fields equal every filter value."""
+
+    def transition(self, attempt_id: str, name: str, evidence: dict[str, Any],
+                   actor: Actor) -> str:
+        """Move an Attempt to state `name` if its guard passes; return the new state.
+        Raise GuardError otherwise."""
+
+    def freeze_checker(self, target_id: str, draft_id: str, actor: Actor) -> str:
+        """Freeze a CheckerDraft as the target's checker (human owner, once per
+        target version) and return the Checker ID."""
+
+    def set_target_state(self, target_id: str, state: str, actor: Actor) -> None:
+        """Move a Target forward through its states."""
+
+    def approve_target(self, target_id: str, actor: Actor) -> None:
+        """Record the human owner's approval of a branch target."""
+
+    def mark_reproduced(self, defect_id: str, actor: Actor) -> None:
+        """Mark a Defect reproduced (service only)."""
+
+    def history(self, kind: str, entity_id: str) -> list[dict[str, Any]]:
+        """Return every event that touched an entity, oldest first."""
+
+    def export(self) -> Iterable[dict[str, Any]]:
+        """Yield every event in order. Replaying them must rebuild the same state."""
+
+    def put_artifact(self, data: bytes) -> str:
+        """Store bytes in the content-addressed store and return their SHA-256."""
+
+    def get_artifact(self, sha256: str) -> bytes:
+        """Return the stored bytes for a SHA-256."""
