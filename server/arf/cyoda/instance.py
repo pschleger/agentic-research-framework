@@ -47,6 +47,18 @@ def _write_private(path: pathlib.Path, data: bytes) -> None:
         raise
 
 
+def _well_formed(record: Any) -> bool:
+    """Whether a read record has the shape `_record` writes."""
+    if not isinstance(record, dict):
+        return False
+    pid, started, ports = record.get("pid"), record.get("started"), record.get("ports")
+    return (type(pid) is int and pid > 0
+            and type(started) in (int, float)
+            and isinstance(record.get("path"), str) and isinstance(record.get("boot"), str)
+            and isinstance(ports, list) and len(ports) == 3
+            and all(type(p) is int for p in ports))
+
+
 def _in_use(port: int) -> bool:
     with socket.socket() as s:
         s.settimeout(0.5)
@@ -113,60 +125,79 @@ class CyodaInstance:
         return self._adopted is not None and self._is_alive(self._adopted)
 
     # The record of the running process.
+    def _ports(self) -> list[int]:
+        return [self.http_port, self.grpc_port, self.admin_port]
+
     def _record(self, pid: int) -> None:
         info = identity.process_info(pid)
         if info is not None:
             _write_private(self.pid_path, json.dumps(
                 {"pid": pid, "started": info.started, "path": info.path,
-                 "boot": identity.boot_id()}).encode() + b"\n")
+                 "boot": identity.boot_id(), "ports": self._ports()}).encode() + b"\n")
 
     def _recorded(self) -> dict[str, Any] | None:
-        """The recorded process, while it is still the process recorded."""
+        """The record, if it is well formed and still names the process it
+        recorded. Only such a process is ever signalled or used."""
         try:
             record = json.loads(self.pid_path.read_text())
         except (OSError, ValueError):
+            return None
+        if not _well_formed(record):
             return None
         return record if self._is_alive(record) else None
 
     @staticmethod
     def _is_alive(record: dict[str, Any]) -> bool:
+        """Whether the recorded process still runs: same pid, start time,
+        executable and boot."""
         try:
-            info = identity.process_info(int(record["pid"]))
+            info = identity.process_info(record["pid"])
             same_boot = record["boot"] == identity.boot_id()
-        except (KeyError, TypeError, ValueError, OSError):
+        except OSError:
             return False
         return (same_boot and info is not None and info.started == record["started"]
                 and info.path == record["path"])
 
-    def _wait_ready(self, alive: Callable[[], bool]) -> None:
+    def _owns_ports(self, pid: int) -> bool:
+        return all(pid in identity.listening_pids(port) for port in self._ports())
+
+    def _wait_ready(self, pid: int, alive: Callable[[], bool]) -> bool:
+        """Wait until process `pid` answers /readyz and holds the listening
+        socket on each of this instance's ports. False if it exits, if another
+        process answers, or if it is not ready in time."""
         deadline = time.monotonic() + READY_TIMEOUT_S
         while time.monotonic() < deadline:
             if not alive():
-                raise RuntimeError(f"cyoda exited before it was ready; see {self.log_path}")
+                return False
             try:
-                if http("GET", f"http://127.0.0.1:{self.admin_port}/readyz", timeout=1)[0] == 200:
-                    return
+                ready = http("GET", f"http://127.0.0.1:{self.admin_port}/readyz",
+                             timeout=1)[0] == 200
             except CyodaError:
-                pass
+                ready = False
+            if ready:
+                return self._owns_ports(pid)
             time.sleep(0.05)
-        raise RuntimeError(f"cyoda was not ready within {READY_TIMEOUT_S:.0f} s; "
-                           f"see {self.log_path}")
+        return False
 
     def start(self) -> None:
         """Start the instance and wait until it is ready. Does nothing if this
-        object already runs it. If the recorded process is still alive, it is
-        this instance's and is used as it is. Ports held by anything else are
-        refused."""
+        object already runs it. A recorded process that is still this
+        instance's, on this instance's ports, is used as it is; one on other
+        ports, or that does not become ready, is stopped and a new one started.
+        Ports held by anything else are refused."""
         if self.running():
             return
         binary = self._require_binary()
         self._prepare_dir()
         recorded = self._recorded()
         if recorded is not None:
-            self._wait_ready(lambda: self._is_alive(recorded))
-            self._adopted = recorded
-            return
-        busy = [p for p in (self.http_port, self.grpc_port, self.admin_port) if _in_use(p)]
+            if recorded["ports"] == self._ports() and self._wait_ready(
+                    recorded["pid"], lambda: self._is_alive(recorded)):
+                self._adopted = recorded
+                return
+            self._stop_recorded(recorded)
+            self.pid_path.unlink(missing_ok=True)
+        busy = [p for p in self._ports() if _in_use(p)]
         if busy:
             raise RuntimeError(f"port {busy[0]} on 127.0.0.1 is already in use")
         self._close_log()
@@ -176,7 +207,12 @@ class CyodaInstance:
                                          stderr=subprocess.STDOUT)
         try:
             self._record(self._process.pid)
-            self._wait_ready(self.running)
+            if not self._wait_ready(self._process.pid, self.running):
+                if self._process.poll() is not None:
+                    raise RuntimeError(f"cyoda exited with status {self._process.returncode}; "
+                                       f"see {self.log_path}")
+                raise RuntimeError(f"cyoda did not become ready on ports {self._ports()} "
+                                   f"within {READY_TIMEOUT_S:.0f} s; see {self.log_path}")
         except BaseException:
             self.stop()
             raise
@@ -185,30 +221,37 @@ class CyodaInstance:
         """Stop the instance and wait for it to exit."""
         process, self._process = self._process, None
         adopted, self._adopted = self._adopted, None
-        if process is not None:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=STOP_TIMEOUT_S)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-        elif adopted is not None:
-            self._stop_adopted(adopted)
-        if process is not None or adopted is not None:
-            self.pid_path.unlink(missing_ok=True)
-        self._close_log()
+        try:
+            if process is not None:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=STOP_TIMEOUT_S)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+            elif adopted is not None:
+                self._stop_recorded(adopted)
+        finally:
+            if process is not None or adopted is not None:
+                self.pid_path.unlink(missing_ok=True)
+            self._close_log()
 
-    def _stop_adopted(self, record: dict[str, Any]) -> None:
-        """Stop a recorded process that is not this object's child."""
-        for sig, wait_s in ((signal.SIGTERM, STOP_TIMEOUT_S), (signal.SIGKILL, STOP_TIMEOUT_S)):
+    def _stop_recorded(self, record: dict[str, Any]) -> None:
+        """Stop a recorded process whose identity is verified, which need not
+        be this object's child."""
+        pid = record["pid"]
+        for sig in (signal.SIGTERM, signal.SIGKILL):
             if not self._is_alive(record):
                 return
-            os.kill(record["pid"], sig)
-            deadline = time.monotonic() + wait_s
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                return  # it exited, and the pid is no longer its
+            deadline = time.monotonic() + STOP_TIMEOUT_S
             while time.monotonic() < deadline and self._is_alive(record):
                 try:
-                    os.waitpid(record["pid"], os.WNOHANG)  # reaps it if it is a child after all
+                    os.waitpid(pid, os.WNOHANG)  # reaps it if it is a child after all
                 except ChildProcessError:
                     pass
                 time.sleep(0.05)

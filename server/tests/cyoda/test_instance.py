@@ -13,8 +13,10 @@ import pytest
 
 from arf.cyoda.client import CyodaClient, CyodaError
 from arf.cyoda.instance import DEFINITIONS, MODELS, CyodaInstance
+from arf import identity
 from arf.ledger import guards
 from arf.ledger.interface import ATTEMPT_STATES, KINDS, TARGET_STATES
+import arf.cyoda.instance as instance_module
 from arf.cyoda.instance import _in_use
 from helpers import free_ports, needs_cyoda
 
@@ -233,11 +235,31 @@ def ports_free(instance):
 
 
 def kill_recorded(instance):
-    """Teardown: stop a process the instance recorded, if one is left."""
-    try:
-        os.kill(json.loads(instance.pid_path.read_text())["pid"], signal.SIGKILL)
-    except (OSError, ValueError, KeyError):
-        pass
+    """Teardown: kill the recorded process if one is left, and only while it
+    is still the process recorded."""
+    record = instance._recorded()
+    if record is not None:
+        os.kill(record["pid"], signal.SIGKILL)
+
+
+def start_orphan(data_dir, http_port, grpc_port, admin_port):
+    """Provision an instance from another process that then exits without
+    stopping it, and return its record."""
+    starter = ("import sys; from arf.cyoda.instance import CyodaInstance; "
+               "CyodaInstance(sys.argv[1], *map(int, sys.argv[2:])).provision()")
+    subprocess.run([sys.executable, "-c", starter, str(data_dir), str(http_port),
+                    str(grpc_port), str(admin_port)], check=True)
+    return json.loads((data_dir / "cyoda" / "cyoda.pid").read_text())
+
+
+def record_process(instance, process_id, **override):
+    """Record `process_id` as the instance's process, on the instance's ports."""
+    info = identity.process_info(process_id)
+    record = {"pid": process_id, "started": info.started, "path": info.path,
+              "boot": identity.boot_id(),
+              "ports": [instance.http_port, instance.grpc_port, instance.admin_port]}
+    instance.cyoda_dir.mkdir(parents=True, exist_ok=True)
+    instance.pid_path.write_text(json.dumps({**record, **override}))
 
 
 def test_failed_provision_stops_the_instance_it_started(tmp_path, monkeypatch):
@@ -271,11 +293,8 @@ def test_start_takes_over_its_own_orphan(tmp_path):
     """An instance whose starter exited is recognised by its recorded process
     and used as it is, then stopped like any other."""
     instance = fresh_instance(tmp_path)
-    starter = ("import sys; from arf.cyoda.instance import CyodaInstance; "
-               "CyodaInstance(sys.argv[1], *map(int, sys.argv[2:])).provision()")
     try:
-        subprocess.run([sys.executable, "-c", starter, str(tmp_path), str(instance.http_port),
-                        str(instance.grpc_port), str(instance.admin_port)], check=True)
+        start_orphan(tmp_path, instance.http_port, instance.grpc_port, instance.admin_port)
         assert not ports_free(instance)  # the orphan holds the ports
         instance.start()
         assert instance.running()
@@ -304,3 +323,82 @@ def test_stale_record_does_not_admit_a_foreign_listener(tmp_path, cyoda):
     with pytest.raises(RuntimeError, match="in use"):
         other.start()
     assert cyoda.running()
+
+
+def test_recorded_instance_on_other_ports_is_not_adopted(tmp_path, cyoda):
+    """The data directory's own instance runs on other ports, and another
+    instance answers on the configured ones. Neither is used: the recorded
+    process is stopped, and the ports in use are refused."""
+    try:
+        orphan = start_orphan(tmp_path, *free_ports(3))
+        other = CyodaInstance(tmp_path, http_port=cyoda.http_port, grpc_port=cyoda.grpc_port,
+                              admin_port=cyoda.admin_port)
+        with pytest.raises(RuntimeError, match="in use"):
+            other.start()
+        assert not other.running()
+        assert identity.process_info(orphan["pid"]) is None
+        assert cyoda.running()
+    finally:
+        kill_recorded(other)
+
+
+def test_recorded_instance_on_other_ports_is_replaced(tmp_path):
+    instance = fresh_instance(tmp_path)
+    try:
+        orphan = start_orphan(tmp_path, *free_ports(3))
+        instance.start()
+        assert identity.process_info(orphan["pid"]) is None
+        assert instance.running() and instance._process is not None
+        assert json.loads(instance.pid_path.read_text())["pid"] == instance._process.pid
+    finally:
+        instance.stop()
+        kill_recorded(instance)
+
+
+def test_recorded_process_that_never_becomes_ready_is_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(instance_module, "READY_TIMEOUT_S", 3.0)
+    instance = fresh_instance(tmp_path)
+    hung = subprocess.Popen(["sleep", "60"])
+    try:
+        record_process(instance, hung.pid)
+        instance.provision()
+        assert hung.wait(timeout=10) is not None  # stopped
+        assert instance.running() and instance._process is not None
+    finally:
+        hung.kill()
+        hung.wait()
+        instance.stop()
+
+
+def test_malformed_record_is_never_signalled(tmp_path):
+    instance = fresh_instance(tmp_path)
+    bystander = subprocess.Popen(["sleep", "60"])
+    try:
+        record_process(instance, bystander.pid, pid=str(bystander.pid))
+        instance.provision()
+        assert instance.running() and instance._process is not None
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait()
+        instance.stop()
+
+
+def test_stop_survives_a_process_that_exits_first(tmp_path, monkeypatch):
+    instance = fresh_instance(tmp_path)
+    try:
+        record = start_orphan(tmp_path, instance.http_port, instance.grpc_port,
+                              instance.admin_port)
+        instance.start()
+        assert instance._adopted is not None
+
+        def gone(pid, sig):
+            raise ProcessLookupError(pid)
+
+        monkeypatch.setattr(os, "kill", gone)
+        instance.stop()
+        assert not instance.pid_path.exists() and instance._log is None
+    finally:
+        monkeypatch.undo()
+        if instance._is_alive(record):
+            os.kill(record["pid"], signal.SIGKILL)

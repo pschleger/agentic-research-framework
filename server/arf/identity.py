@@ -9,8 +9,8 @@ Start times are fixed for the life of a process and need not be comparable
 across boots, so the registry records the boot it was written in and forgets
 sessions from any other.
 
-`process_info` and `peer_pid` read the operating system's process and socket
-tables on macOS (libproc, sysctl and `lsof`) and on Linux (`/proc`).
+`process_info`, `peer_pid` and `listening_pids` read the operating system's
+process and socket tables on macOS (libproc, sysctl and `lsof`) and on Linux (`/proc`).
 """
 from __future__ import annotations
 
@@ -113,24 +113,39 @@ def _darwin_boot_id() -> str:
     return buffer.value.decode()
 
 
-def _darwin_peer_pids(client_port: int, server_port: int) -> set[int]:
-    """PIDs holding a TCP socket whose local port is `client_port` and whose
-    remote port is `server_port`. `lsof -F` prints a `p<pid>` line for each
-    process and an `n<local>-><remote>` line for each of its sockets."""
+def _darwin_sockets(port: int, *selection: str) -> list[tuple[int, str]]:
+    """(pid, name) for each TCP socket on `port` that lsof lists, narrowed by
+    `selection`. `lsof -F` prints a `p<pid>` line for each process and an
+    `n<name>` line for each of its sockets: `<local>-><remote>` when connected,
+    `<local>` when listening."""
     try:
-        listing = subprocess.run([LSOF, "-w", "-nP", f"-iTCP:{client_port}", "-Fpn"],
+        listing = subprocess.run([LSOF, "-w", "-nP", f"-iTCP:{port}", *selection, "-Fpn"],
                                  capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return set()
-    pids, pid = set(), None
+        return []
+    sockets, pid = [], None
     for line in listing.splitlines():
         if line.startswith("p"):
             pid = int(line[1:])
-        elif line.startswith("n") and "->" in line and pid is not None:
-            local, _, remote = line[1:].partition("->")
-            if _port(local) == client_port and _port(remote) == server_port:
-                pids.add(pid)
+        elif line.startswith("n") and pid is not None:
+            sockets.append((pid, line[1:]))
+    return sockets
+
+
+def _darwin_peer_pids(client_port: int, server_port: int) -> set[int]:
+    """PIDs holding a TCP socket whose local port is `client_port` and whose
+    remote port is `server_port`."""
+    pids = set()
+    for pid, name in _darwin_sockets(client_port):
+        local, arrow, remote = name.partition("->")
+        if arrow and _port(local) == client_port and _port(remote) == server_port:
+            pids.add(pid)
     return pids
+
+
+def _darwin_listening_pids(port: int) -> set[int]:
+    return {pid for pid, name in _darwin_sockets(port, "-sTCP:LISTEN")
+            if "->" not in name and _port(name) == port}
 
 
 # Linux: /proc.
@@ -159,12 +174,13 @@ def _linux_process_info(pid: int) -> ProcessInfo | None:
 
 
 TCP_ESTABLISHED = "01"
+TCP_LISTEN = "0A"
 
 
-def _linux_peer_pids(client_port: int, server_port: int) -> set[int]:
-    """PIDs holding an established TCP socket from local port `client_port`
-    to remote port `server_port`: the socket's inode from /proc/net/tcp{,6},
-    then the processes with a descriptor open on that inode."""
+def _linux_socket_inodes(state: str, local_port: int, remote_port: int | None) -> set[str]:
+    """The inodes, as fd link targets, of TCP sockets in `state` from
+    /proc/net/tcp{,6} with local port `local_port` and, unless None, remote
+    port `remote_port`."""
     inodes = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -173,11 +189,27 @@ def _linux_peer_pids(client_port: int, server_port: int) -> set[int]:
             continue
         for row in rows:
             fields = row.split()
-            local, remote, state, inode = fields[1], fields[2], fields[3], fields[9]
-            if (state == TCP_ESTABLISHED and int(local.rpartition(":")[2], 16) == client_port
-                    and int(remote.rpartition(":")[2], 16) == server_port):
+            local, remote, row_state, inode = fields[1], fields[2], fields[3], fields[9]
+            if (row_state == state and int(local.rpartition(":")[2], 16) == local_port
+                    and (remote_port is None
+                         or int(remote.rpartition(":")[2], 16) == remote_port)):
                 inodes.add(f"socket:[{inode}]")
-    pids = set()
+    return inodes
+
+
+def _linux_peer_pids(client_port: int, server_port: int) -> set[int]:
+    """PIDs holding an established TCP socket from local port `client_port`
+    to remote port `server_port`."""
+    return _linux_pids_holding(_linux_socket_inodes(TCP_ESTABLISHED, client_port, server_port))
+
+
+def _linux_listening_pids(port: int) -> set[int]:
+    return _linux_pids_holding(_linux_socket_inodes(TCP_LISTEN, port, None))
+
+
+def _linux_pids_holding(inodes: set[str]) -> set[int]:
+    """The processes with a descriptor open on one of the socket `inodes`."""
+    pids: set[int] = set()
     if not inodes:
         return pids
     for entry in Path("/proc").iterdir():
@@ -230,6 +262,15 @@ def peer_pid(client_port: int, server_port: int) -> int | None:
     else:
         raise NotImplementedError(f"process identity is not implemented on {sys.platform}")
     return pids.pop() if len(pids) == 1 else None
+
+
+def listening_pids(port: int) -> set[int]:
+    """The processes holding a listening TCP socket on local port `port`."""
+    if sys.platform == "darwin":
+        return _darwin_listening_pids(port)
+    if sys.platform.startswith("linux"):
+        return _linux_listening_pids(port)
+    raise NotImplementedError(f"process identity is not implemented on {sys.platform}")
 
 
 class SessionRegistry:

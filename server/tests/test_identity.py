@@ -8,7 +8,8 @@ import time
 import pytest
 
 import arf.identity
-from arf.identity import ProcessInfo, SessionRegistry, linux_process_info, peer_pid, process_info
+from arf.identity import (ProcessInfo, SessionRegistry, linux_process_info, listening_pids,
+                          peer_pid, process_info)
 
 ROOT, WRAPPER, CLAUDE, SHELL, SECOND_CLAUDE, STRANGER = 100, 101, 102, 103, 104, 200
 
@@ -201,3 +202,23 @@ def test_peer_pid_finds_a_child_process():
 def test_peer_pid_of_no_connection_is_none():
     with listening() as server:
         assert peer_pid(1, server.getsockname()[1]) is None
+
+
+def test_listening_pids_finds_this_process():
+    with listening() as server:
+        assert listening_pids(server.getsockname()[1]) == {os.getpid()}
+
+
+def test_listening_pids_ignores_connected_sockets():
+    with listening() as server:
+        with socket.create_connection(server.getsockname()) as client:
+            accepted, _ = server.accept()
+            with accepted:
+                assert listening_pids(client.getsockname()[1]) == set()
+                assert listening_pids(server.getsockname()[1]) == {os.getpid()}
+
+
+def test_listening_pids_of_a_free_port_is_empty():
+    with listening() as server:
+        port = server.getsockname()[1]
+    assert listening_pids(port) == set()
