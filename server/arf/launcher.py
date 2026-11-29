@@ -433,7 +433,9 @@ def _session_executable(given: list[str] | None, configured: list[str]) -> list[
     """The path prefixes to record as `session_executable`: the given ones;
     else the configured ones; else the directory of the file that `claude` on
     PATH really is. For a native install that directory holds every version,
-    so the record stays right when Claude updates itself."""
+    so the record stays right when Claude updates itself. A `claude` that is
+    a script says nothing of the executable its process runs, so the owner
+    is asked to name it."""
     if given:
         missing = [path for path in given if not os.path.exists(path)]
         if missing:
@@ -447,7 +449,18 @@ def _session_executable(given: list[str] | None, configured: list[str]) -> list[
             "cannot tell where the session's Claude executable lies: no `claude` is on PATH. "
             "Name the executable the session's Claude process runs, or a directory that "
             "holds it, with `arf setup --session-executable PATH`", 2)
-    return [os.path.dirname(os.path.realpath(claude))]
+    real = os.path.realpath(claude)
+    try:
+        with open(real, "rb") as f:
+            script = f.read(2) == b"#!"
+    except OSError as exc:
+        raise LaunchError(f"cannot read {real}, the `claude` on PATH: {exc.strerror}", 2) from None
+    if script:
+        raise LaunchError(
+            f"cannot tell where the session's Claude executable lies: {real}, the `claude` on "
+            "PATH, is a script, so its process runs an interpreter. Name that interpreter, or "
+            "a directory that holds it, with `arf setup --session-executable PATH`", 2)
+    return [os.path.dirname(real)]
 
 
 def setup(command: list[str] | None, store: str | None = None,

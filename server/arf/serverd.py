@@ -16,7 +16,7 @@ owner's alone and holds:
     sessions.json   registered sessions
     control.sock    the control socket
     server.log      the server's log
-    server.err      what the server wrote to standard error, when the launcher started it
+    server.err      the server's standard error, when the launcher started it
     server.pid      the running server's PID and start time
 
 The ledger is kept in a Cyoda instance that the server starts as its child
@@ -26,9 +26,10 @@ One server runs per data directory: `server.pid` is locked for the life of
 the server. It stops on the control socket's `stop`, on SIGTERM and on
 SIGINT, and each time removes `server.pid` and the control socket and stops
 Cyoda, once no ledger call is in progress. A signal that comes while it is
-stopping is ignored, so the clean-up always runs to its end. Programs the server runs go in an execution sandbox where one can
-start; setting `ARF_SANDBOX=none` runs them without one deliberately, and the
-log says so with a warning at start-up.
+stopping is ignored, so the clean-up always runs to its end. Programs the
+server runs go in an execution sandbox where one can start; setting
+`ARF_SANDBOX=none` runs them without one deliberately, and the log says so
+with a warning at start-up.
 """
 from __future__ import annotations
 

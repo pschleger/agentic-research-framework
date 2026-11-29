@@ -6,8 +6,8 @@ import pytest
 from arf.crosscheck import cross_check
 from arf.ledger import GuardError
 
-from helpers import (CA1, CA2, COORD, EXEC_PATH, OWNER, R1, TOY_COMMAND, W1, claimed, frozen_run, state,
-                     submitted, toy_checker)
+from helpers import (CA1, CA2, COORD, EXEC_PATH, OWNER, R1, TOY_COMMAND, W1, claimed, frozen_run,
+                     state, submitted, toy_checker)
 
 
 @pytest.fixture
@@ -93,7 +93,8 @@ def test_cross_check_uses_extra_cases(svc, tmp_path):
     good, subtle = tmp_path / "good.py", tmp_path / "subtle.py"
     good.write_bytes(toy_checker(svc))
     subtle.write_bytes(toy_checker(svc, "subtle"))
-    assert cross_check(pack, good, subtle, exec_path=EXEC_PATH) == []  # the fixtures do not tell them apart
+    # The fixtures do not tell them apart.
+    assert cross_check(pack, good, subtle, exec_path=EXEC_PATH) == []
     extra = tmp_path / "G01"
     extra.mkdir()
     (extra / "case.toml").write_text(

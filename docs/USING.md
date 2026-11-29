@@ -39,7 +39,7 @@ This installs the framework with `uv tool install` and then runs `arf setup`, wh
 4. writes the configuration file, `config.toml`, in the data directory, with the path of the `cyoda` binary it found;
 5. provisions a local Cyoda instance in the data directory: a signing key, a client for the ledger server with its secret, and the ledger's models and workflows. It starts the instance to do so and stops it again;
 6. records `exec_path`, the directories on which the server finds the programs a checker's command names, such as `python3`: `/usr/bin`, `/bin`, `/usr/sbin` and `/sbin`;
-7. records `session_executable`, where the executable of Claude Code lies: the directory of the file that `claude` on your `PATH` really is. The server accepts as a session only a process that runs an executable from there. If no `claude` is on your `PATH`, setup stops and asks for the location;
+7. records `session_executable`, where the executable of Claude Code lies: the directory of the file that `claude` on your `PATH` really is. The server accepts as a session only a process that runs an executable from there. If no `claude` is on your `PATH`, or the one there is a script that runs under another program, setup stops and asks for the location;
 8. prints the data directory, the `cyoda` binary, the location of the installed code, the plugin's location, the `exec_path` directories and the session executable's location.
 
 Running setup again is safe: it keeps what is provisioned. While the ledger server runs, setup leaves its Cyoda instance alone. If the server runs on the file store, setup stops and asks you to run `arf stop` first.

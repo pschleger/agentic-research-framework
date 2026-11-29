@@ -200,7 +200,7 @@ def test_a_real_child_with_the_session_executable_binds(state_path, tmp_path):
     is the session."""
     registry = SessionRegistry(state_path)
     session = registry.register(os.getpid(), tmp_path / "project",
-                                [os.path.dirname(os.path.realpath("/bin/cat"))])
+                                [os.path.realpath("/bin/cat")])
     other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
                              stdin=subprocess.PIPE)
     child = subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)

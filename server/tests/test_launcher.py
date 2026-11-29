@@ -166,7 +166,7 @@ SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 def test_setup_records_where_the_claude_on_path_really_is(data_dir, tmp_path):
     versions = tmp_path / "share" / "claude" / "versions"
     versions.mkdir(parents=True)
-    (versions / "2.1.0").write_text("#!/bin/sh\n")
+    (versions / "2.1.0").write_bytes(b"\xcf\xfa\xed\xfe compiled program")
     (versions / "2.1.0").chmod(0o755)
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "claude").symlink_to(versions / "2.1.0")
@@ -200,6 +200,22 @@ def test_setup_fails_when_it_cannot_tell_the_session_executable(data_dir):
     done = setup(data_dir, "--store", "file", session_executable=None, env={"PATH": SYSTEM_PATH})
     assert done.returncode == 2
     assert "no `claude` is on PATH" in done.stderr and "--session-executable" in done.stderr
+    assert not (data_dir / "config.toml").exists()
+
+
+def test_setup_does_not_take_a_script_for_the_session_executable(data_dir, tmp_path):
+    """A `claude` that is a script runs under an interpreter, and the
+    interpreter is what the session's process executes: setup cannot tell
+    which, and asks."""
+    (tmp_path / "bin").mkdir()
+    script = tmp_path / "bin" / "claude"
+    script.write_text("#!/usr/bin/env node\n")
+    script.chmod(0o755)
+    done = setup(data_dir, "--store", "file", session_executable=None,
+                 env={"PATH": f"{tmp_path / 'bin'}:{SYSTEM_PATH}"})
+    assert done.returncode == 2
+    assert f"{script.resolve()}, the `claude` on PATH, is a script" in done.stderr
+    assert "--session-executable" in done.stderr
     assert not (data_dir / "config.toml").exists()
 
 

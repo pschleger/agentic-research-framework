@@ -32,10 +32,11 @@ PYTHON_DIRECTORIES = _python_directories()
 EXEC_PATH = PYTHON_DIRECTORIES + [d for d in sandbox.DEFAULT_EXEC_PATH
                                   if d not in PYTHON_DIRECTORIES]
 
-# Where the executable of a stand-in session lies: stand-ins run under the
-# tests' interpreter, whose process image the operating system names.
-SESSION_EXECUTABLE = [os.path.dirname(os.path.realpath(
-    identity.process_info(os.getpid()).path))]
+# The executable of a stand-in session: stand-ins run under the tests'
+# interpreter, whose process image the operating system names. The file
+# itself is named, not its directory, which may be /usr/bin and hold every
+# other program a test starts.
+SESSION_EXECUTABLE = [os.path.realpath(identity.process_info(os.getpid()).path)]
 
 
 def server_config(data_dir, *values, **named) -> config.Config:
