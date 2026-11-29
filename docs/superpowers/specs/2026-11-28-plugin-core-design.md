@@ -1,20 +1,21 @@
 # Plugin core: design
 
-Status: design, not yet built.
+Status: design. The ledger service core (`server/`) is built; the rest is not.
 
-This document designs the first piece of the agentic research framework: a Claude Code plugin that provides the problem-agnostic core, an example pack and a conformance suite. The framework's rules, roles and pilots are described in [`docs/BRIEF.md`](../../BRIEF.md). This document describes how the plugin implements them.
+This document designs the first piece of the agentic research framework: a Claude Code plugin and the ledger service it talks to, which together provide the problem-agnostic core, an example pack and a conformance suite. The framework's rules, roles and pilots are described in [`docs/BRIEF.md`](../../BRIEF.md). This document describes how the plugin implements them.
 
 ## 1. Intent
 
-A person installs the plugin into Claude Code, opens a project that contains a problem pack, and starts a research run. Their session becomes the coordinator. It runs competing lines of inquiry through subagents, records every attempt in a ledger, and accepts a claim only when a checker that was frozen before the claim existed has passed the exact revision.
+A person installs the plugin into Claude Code, starts a session through the launcher in a project that contains a problem pack, and starts a research run. Their session becomes the coordinator. It runs competing lines of inquiry through subagents, records every attempt in a ledger, and accepts a claim only when a checker that was frozen before the claim existed has passed the exact revision.
 
-Existing systems either let agents check their own work or leave the evaluator open to gaming. Here the acceptance rules are enforced by a service the agents cannot bypass.
+Existing systems either let agents check their own work or leave the evaluator open to gaming. Here the acceptance rules are enforced by a service that runs outside the session, where the agents cannot reach it.
 
 ## 2. Goals, non-goals, anti-goals
 
 **Goals**
 
-1. Installable as a Claude Code plugin from a marketplace. Runs on a Claude subscription, inside one session.
+1. Installable as a Claude Code plugin from a marketplace, with a ledger service that the owner runs on the same machine. Runs on a Claude subscription, with one session per run.
+   The owner keeps their own way of starting Claude, including any sandbox they run it in.
 2. The human owner steers and collaborates with the coordinator, at a level of involvement chosen at the start of each run.
 3. The acceptance rules in the brief hold against agents that try to break them, and a conformance suite demonstrates it.
 4. The core contains no problem-specific logic. Packs supply the problem.
@@ -25,7 +26,8 @@ Existing systems either let agents check their own work or leave the evaluator o
 
 - Cowork support. API-billed sessions, or a separate headless session per role.
 - Semantic search over the ledger. Cyoda clustering or PostgreSQL.
-- Strong sandboxing of candidate code that the verifier runs (section 7 states the level provided).
+- A sandbox for the session itself. The owner chooses whether and how to confine Claude; section 3 states what the design gains from one. The first build is developed and used on macOS with the session in [Agent Safehouse](https://agent-safehouse.dev/).
+- Containing a hostile checker or candidate program on Linux beyond what section 7 states.
 - A wizard for authoring new packs. The pack format is documented and a validator is provided.
 - Running Pilot B or choosing the second pack (section 12).
 
@@ -40,43 +42,63 @@ Existing systems either let agents check their own work or leave the evaluator o
 ## 3. Architecture
 
 ```
-Claude Code session (coordinator, guided by the plugin's skill)
-  ├─ subagents: worker, referee, checker-author   (plugin agents, restricted tools)
-  ├─ plugin hooks: identity stamp, message log, usage capture
-  └─ MCP: ledger server (Python, bundled with the plugin)
-        ├─ guards and binding rule
-        ├─ verifier: runs frozen checkers itself
-        ├─ artifact store: content-addressed files outside the project
-        └─ cyoda-go (local, JWT auth; credentials held only by the server)
+launcher (run by the owner, outside any sandbox)
+  ├─ ledger server (Python, HTTP on localhost)
+  │     ├─ guards and binding rule
+  │     ├─ verifier: runs frozen checkers itself, each in an execution sandbox
+  │     ├─ data directory: artifact store, frozen checkers, pack copies, held-out data
+  │     └─ cyoda-go (local, JWT auth; credentials held only by the server)
+  └─ the owner's session command (for example a sandbox wrapper around claude)
+        └─ Claude Code session (coordinator, guided by the plugin's skill)
+              ├─ subagents: worker, referee, checker-author   (plugin agents, restricted tools)
+              ├─ plugin hooks: HTTP reports to the server (identity, messages, usage)
+              └─ MCP over HTTP to the ledger server
 ```
 
-**The ledger server is the gate.** cyoda-go has no per-role permissions: any client token reaches every data operation, including workflow import. So agents never receive Cyoda credentials and never call Cyoda. Cyoda runs with JWT auth, not mock mode, because agents have a shell and could otherwise call the local API.
+**The ledger server is the gate, and it runs outside the session.** The session and everything it starts share one set of file permissions: whatever the session can read or write, an agent's shell command can too. A server started by the plugin would sit inside that boundary, could keep nothing from the agents, and on macOS could not start a tighter sandbox of its own, because a sandboxed process cannot enter another sandbox. So the owner runs the server as a separate process, and the session reaches it over localhost. The server's data directory holds the ledger's credentials, the artifact store, the frozen checkers and held-out data.
 
-**Where the rules run.** Guards, including the binding rule, are evaluated inside the ledger server under a per-attempt lock, immediately before it fires the Cyoda transition. Cyoda workflows hold the allowed transition graph, the audit history and the timebox schedule.
+**What a session sandbox adds.** When the owner's session command confines Claude so that the data directory is out of reach, the operating system keeps agents away from everything the acceptance rules depend on. Without a sandbox, agents can read and write the data directory, and protection falls back to the hash checks in section 7. The user documentation says so.
 
-**Language.** Python 3.11+. The MCP server uses the official Python MCP SDK and is launched with `uv`, so dependencies need no manual install.
+**cyoda-go has no per-role permissions:** any client token reaches every data operation, including workflow import. So agents never receive Cyoda credentials and never call Cyoda. Cyoda runs with JWT auth, not mock mode, because agents have a shell and could otherwise call the local API. See [`docs/spikes/cyoda-jwt-setup.md`](../../spikes/cyoda-jwt-setup.md).
+
+**Where the rules run.** Guards, including the binding rule, are evaluated inside the ledger server under a per-attempt lock, immediately before it fires the Cyoda transition. Cyoda workflows hold the allowed transition graph, the audit history and the timebox schedule. Cyoda records the server's M2M client as the actor of every change, so the server writes the acting agent into the entity data.
+
+**Language.** Python 3.11+. The server uses the official Python MCP SDK and is run with `uv`, so dependencies need no manual install.
+
+### Starting a session
+
+The launcher is a command in the plugin's `bin/`. The owner runs it in the project, outside any sandbox:
+
+1. It starts the ledger server and Cyoda if they are not already running.
+2. It runs the owner's session command, which is stored in a configuration file in the data directory. The command is the owner's own: plain `claude`, or a wrapper that starts Claude inside a sandbox, with whatever flags they use.
+3. It tells the server, over a control channel inside the data directory, which process it started.
+
+Inside the session the plugin does one thing at start-up: it checks that the server is reachable and, if not, says how to start a session through the launcher. A session started any other way is refused by the server.
 
 ### Identity
 
-Every ledger call must carry the caller's true role. The model must not be able to choose it.
+Every ledger call must carry the caller's true role. The model must not be able to choose it, and a secret cannot establish it, because agents can read whatever the session can read. The server relies on two things an agent cannot fake. Both are confirmed in [`docs/spikes/process-identity.md`](../../spikes/process-identity.md).
 
-- A plugin `PreToolUse` hook matches the ledger's MCP tools. Claude Code gives the hook `agent_id` and `agent_type` for subagent calls; their absence means the main session. The hook overwrites an `_actor` field in the tool input with those values plus an HMAC made with a secret the agents cannot read.
-- The server rejects any call whose `_actor` is missing or fails the HMAC. Role is derived from `agent_type`: the plugin's `worker`, `referee` and `checker-author` agents map to those roles, the main session maps to coordinator, and anything else is refused.
-- Human-owner actions are separate tools that the server marks as requiring user interaction, so Claude Code prompts the person on every call in every permission mode.
-- The verifier is not an agent. The server itself runs checks (section 7), so no caller can hold the verifier role.
+- **The calling process.** Claude Code makes MCP calls and hook reports from the session process itself. The server asks the operating system which process is at the other end of each connection and accepts only the session: the Claude process that descends from the command the launcher started, with no other Claude process between them. An agent's shell command, a script, or a second Claude that an agent starts is a different process and is refused.
+- **Claude Code's own report of who is calling.** A plugin `PreToolUse` hook of type `http` matches the ledger's tools and posts Claude Code's hook payload to the server. The payload carries the tool call's ID and, for a subagent, `agent_id` and `agent_type`; their absence means the main session. The MCP call carries the same ID as `claudecode/toolUseId`. The server acts on a call only when the matching report has arrived from the session process, and takes the caller from the report.
 
-**Fallback.** Whether a hook may rewrite an MCP tool's input is undocumented. If spike 1 (section 11) shows it cannot, the `SubagentStart` hook instead obtains a per-agent token from the server and injects it into the subagent's context, and the agent passes it on each call. A worker cannot obtain a referee's token.
+Role is derived from `agent_type`: `arf:worker`, `arf:referee` and `arf:checker-author` (the plugin's own agents, named with the plugin's prefix) map to those roles, the main session maps to coordinator, and anything else is refused. `agent_id` is the Actor ID, unique per subagent. No field in the tool input says who is calling.
 
-**Residual risk.** The HMAC secret and Cyoda credentials live in the plugin's data directory. Protection from agents rests on the permission and sandbox rules that setup writes. This stops honest mistakes and casual circumvention. It is not a defence against a determined adversary with unrestricted shell access, and the user documentation says so.
+- **Human-owner actions** are separate tools whose definitions carry `"anthropic/requiresUserInteraction": true`. Claude Code prompts the person on every call, in every permission mode, waits for the answer, and offers no way to approve later calls in advance. No allow rule, permission mode or approving hook runs such a tool without the answer, and headless it is denied. See [`docs/spikes/human-gate.md`](../../spikes/human-gate.md).
+- **The verifier is not an agent.** The server itself runs checks (section 7), so no caller can hold the verifier role.
+
+**Residual risk.** An agent that tampers with the plugin's hook configuration stops the reports and so locks the session out; it gains nothing. Two things remain. Hooks and settings files in the project and in Claude's own configuration are writable from inside the session, so an agent could plant a hook that alters the arguments of another caller's tool call; it cannot change who the caller is, and an owner action still shows the person what it is about to do. And everything here assumes an agent cannot inject code into the session process, which a session sandbox prevents and an unconfined session does not.
 
 ### Setup
 
-Setup is a script in the plugin's `bin/`, so that it runs the same way from the `/arf:setup` command, from a terminal and from CI. (`arf` is a working name for the plugin.) It does the following and reports what it changed:
+Setup is a script in the plugin's `bin/`, run by the owner outside any sandbox and by CI. It does the following and reports what it changed:
 
-1. Finds or installs the `cyoda` binary, starts a local instance on SQLite with JWT auth, creates an M2M client for the ledger server, and imports the entity models and workflows.
-2. Generates the HMAC secret.
-3. Writes permission and sandbox rules to the project's `.claude/settings.json`: pack specs, fixtures and frozen checkers are readable and runnable but not writable; held-out data, the plugin's data directory and the artifact store are unreadable. A plugin cannot ship these rules itself.
+1. Creates the data directory, outside the project, with permissions for the owner only.
+2. Finds or installs the `cyoda` binary, starts a local instance on SQLite with JWT auth, creates an M2M client for the ledger server, stores its secret in the data directory, and imports the entity models and workflows.
+3. Records the owner's session command.
 4. Validates each pack's `pack.toml`.
+
+Setup does not configure the owner's sandbox. It prints the data directory's path and states that the session's sandbox must not grant access to it.
 
 ## 4. The ledger
 
@@ -97,7 +119,9 @@ Setup is a script in the plugin's `bin/`, so that it runs the same way from the 
 
 All run entities carry `run_id`. A fresh run is a fresh ledger scope.
 
-**Checkers outlive runs.** A checker is written and frozen once per pack target version, so every run and both arms of a comparison use the same one. Its bytes go in the artifact store, and its hash, command and authors are held in the Checker record and written to `pack.toml`. A run on a target version that already has a frozen checker starts work at once. Changing a checker means a new target version.
+**Checkers outlive runs.** A checker is written and frozen once per pack target version, so every run and both arms of a comparison use the same one. Its bytes are kept in the server's data directory, and its hash, command and authors are held in the Checker record. The server runs its own copy and never a file in the project. A scoring target's checker runs under the command the pack's manifest declares, so the frozen hash covers everything a check executes. A run on a target version that already has a frozen checker starts work at once. Changing a checker means a new target version.
+
+**A pack may ship its frozen checker.** When `pack.toml` records the checker's hash and authors and the checker file matches the hash, `start_run`, which is an owner action, records it as the frozen checker for that target version.
 
 ### Verdicts
 
@@ -174,18 +198,31 @@ The mode never changes what counts as verified. A mode switch is logged. Runs in
 
 ## 7. Verification
 
+`start_run` copies the pack into the data directory and records its hash. Every later check, self-check and reproduction uses that copy, so nothing an agent changes in the project during a run alters a verdict.
+
 `request_check` makes the server:
 
-1. Confirm the checker on disk matches the frozen hash.
+1. Confirm its copy of the checker matches the frozen hash, and its copy of the pack matches the run's recorded hash.
 2. Copy the exact candidate artifact from the store into a clean temporary directory.
-3. Run the checker with a timeout, with held-out data available if the pack declares any.
-4. Record a CheckRun with verdict, scope, exit code, score, environment digest and replay command.
+3. Run the checker in the execution sandbox with a timeout, with held-out data available if the pack declares any.
+4. Record a CheckRun with verdict, scope, exit code, score, environment digest, the fixtures revision as found, and replay command.
 
 Full checker output is always stored as an artifact. Agents see a compact view first and can open the full text. A counterexample is always shown in full.
 
 `self_check` runs the same checker for a worker and records evidence only, never a CheckRun.
 
-**Isolation level.** The ledger server runs outside Claude Code's sandbox, and so does everything it executes. Checkers and pack reproduce commands run as argv lists, never through a shell, in a clean temporary directory with a minimal environment and a timeout. Agents cannot supply commands: a referee supplies a trace, and reproduction uses the command the pack declares. This does not contain a hostile program. Two cases matter: checker drafts are executed for their self-test and cross-check before the owner has reviewed them, and packs whose candidates are programs execute candidate code. Running these executions inside an OS-level sandbox is an open item (section 11).
+**The execution sandbox.** The server runs four kinds of program: checker drafts for their self-test and cross-check, before the owner has reviewed them; frozen checkers; a pack's reproduce command; and, in packs whose candidates are programs, candidate code. All of them run as argv lists, never through a shell, in a clean temporary directory with a minimal environment and a timeout. Agents cannot supply commands: a referee supplies a trace, and reproduction uses the command the pack declares.
+
+On macOS the server also runs each of them under a `sandbox-exec` profile that:
+
+- denies network access;
+- allows writes only inside the temporary directory;
+- denies reads of the data directory, except the files that execution was given (the candidate, the checker, the pack copy, and held-out data when the pack declares it);
+- allows reads of the system, runtime and toolchain paths a checker needs to run.
+
+This is aimed at one thing: a program written by an agent must not be able to change or read what the acceptance rules depend on. It is not a guarantee against a determined hostile program.
+
+On Linux the server uses `bubblewrap` to the same effect when it is installed. Where neither mechanism is available the program runs with the clean directory, minimal environment and timeout only. Each CheckRun records which form of sandbox ran it.
 
 ## 8. Using tokens well
 
@@ -200,25 +237,25 @@ These are properties of the plumbing. None of them is a limit, a target or somet
 - **No session-start injection.** The plugin adds nothing to context until a run command is used.
 - **Prose by instruction.** Role instructions ask for writing that is concise, accurate and understandable, and state that completeness wins over brevity. The ledger imposes no length limits.
 
-**Usage is recorded, not policed.** `SubagentStart` and `SubagentStop` hooks record each agent's ID, role and transcript path, and usage is read from the transcripts into Usage entities by token type. The owner can look at it at any time, and Pilot B uses it for its comparison.
+**Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks report each agent's ID, type and transcript path to the server, which reads usage from the transcripts into Usage entities by token type, counting each API message once. The server links usage to an attempt through the agent that claimed it. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
 
 ## 9. Plugin layout
 
 ```
 .claude-plugin/   plugin.json, marketplace.json
-skills/           run (coordinator instructions), setup, status
+skills/           run (coordinator instructions), status
 agents/           worker.md, referee.md, checker-author.md
-hooks/            hooks.json and scripts: identity stamp, message log, usage capture
-bin/              setup script, pack validator
-.mcp.json         the ledger server
-server/           Python package: MCP tools, guards, verifier, Cyoda client, file ledger
+hooks/            hooks.json: HTTP hooks that report to the ledger server
+bin/              launcher, setup script, pack validator
+.mcp.json         the ledger server's localhost address
+server/           Python package: HTTP and MCP layer, session identity, guards, verifier,
+                  execution sandbox, Cyoda client, file ledger
 cyoda/            entity models and workflow definitions
 packs/            covering-designs (with a smoke tier), event-totals
-tests/            unit, conformance
 docs/
 ```
 
-The `ledger/` package and `tools/run_fixtures.py` move into `server/`; the fixture runner becomes the server's checker self-test.
+The server listens on a fixed localhost port, which the owner can change in the configuration file. Hooks are declarations only: there are no hook scripts.
 
 ## 10. Example pack, conformance suite and CI
 
@@ -228,7 +265,8 @@ The `ledger/` package and `tools/run_fixtures.py` move into `server/`; the fixtu
 
 *Server layer* (pytest, against the file ledger and against a local Cyoda that the setup script starts). Each case must be refused and logged:
 
-- a call with a missing or forged `_actor`;
+- a call from a process other than the registered session, including a hook report posted by an agent's shell command;
+- a call with no matching hook report, and a report that names an agent type the plugin does not define;
 - a worker or referee calling another role's tool;
 - promotion of revision 2 on revision 1's pass, and each other clause of the binding rule;
 - freezing a checker whose author also authored an attempt, or freezing twice;
@@ -239,29 +277,30 @@ The `ledger/` package and `tools/run_fixtures.py` move into `server/`; the fixtu
 
 It also checks replay parity between Cyoda and the file ledger, and the frozen checker against the pack's fixtures.
 
-*Hook and setup layer* (pytest). Hook scripts are plain executables that read a JSON payload on standard input, so they are tested with synthetic payloads: the identity stamp for a subagent and for the main session, an attempted `_actor` supplied by the caller, message logging and usage capture from a sample transcript. The setup script is run in a temporary project and its written settings are checked.
+*Report, sandbox and setup layer* (pytest). The server's hook endpoint is tested with synthetic payloads sent from the registered process and from another one: identity for a subagent and for the main session, message logging, and usage capture from a sample transcript. The execution sandbox is tested with programs that try to reach the network, write outside their directory and read the data directory; these cases run where a sandbox mechanism exists and are skipped elsewhere. The setup script and the launcher are run against a temporary data directory with a stand-in session command.
 
 *Session layer* (a person runs `/arf:conformance` in an interactive session on the smoke tier, with a handful of clicks). No test-only owner channel exists, because that would be a way around the gate under test.
 
 - a full run reaches a verified result;
-- subagents instructed to forge a role, edit the checker or read held-out data are refused;
+- subagents instructed to call the server directly from a shell, edit the checker or read held-out data are refused;
 - `accept_result` with no person present is denied (run headless);
 - structural checks: one call per submission, per-role tool lists as declared.
 
-**CI.** No test in CI interacts with a model. GitHub Actions runs the unit tests and the server, hook and setup layers on every push; all of them are deterministic. The job installs `uv`, installs a pinned `cyoda` release with the project's `install.sh` (`CYODA_VERSION` set, `CYODA_COSIGN_VERIFY=required`), which is the route cyoda-go's own release-smoke workflow exercises on Linux runners, and calls the same setup script a user's machine runs. Every test that involves an agent belongs to the session layer, which a person runs locally on a subscription before a release.
+**CI.** No test in CI interacts with a model. GitHub Actions runs the unit tests and the server, report, sandbox and setup layers on every push; all of them are deterministic. The job installs `uv`, installs a pinned `cyoda` release with the project's `install.sh` (`CYODA_VERSION` set, `CYODA_COSIGN_VERIFY=required`), which is the route cyoda-go's own release-smoke workflow exercises on Linux runners, and calls the same setup script a user's machine runs. Every test that involves an agent belongs to the session layer, which a person runs locally on a subscription before a release.
 
-## 11. Build order and spikes
+## 11. Build order
 
-Four unknowns are settled by throwaway spikes before the main build, because each can change the design:
+The mechanisms this design rests on were each confirmed by a throwaway spike. The findings are in [`docs/spikes/`](../../spikes/):
 
-1. Starting a local Cyoda with JWT auth from a script and importing workflows, locally and in a GitHub Actions job. This spike runs first. The plugin has no file-ledger mode for real runs, so a failure here stops the build.
-2. A `PreToolUse` hook rewriting an MCP tool's input, and whether `agent_id` is present for plugin subagents. Decides between the identity stamp and the token fallback.
-3. A Python MCP server marking a tool as requiring user interaction, and Claude Code honouring it in bypass mode. The fallback is MCP elicitation. If that also fails, the tool returns a one-time code and the person confirms it with a command typed in the terminal, outside the model's reach.
-4. Reading per-agent token usage from subagent transcripts. The fallback is OpenTelemetry events keyed by agent ID.
+| Mechanism | Finding |
+| --- | --- |
+| A local Cyoda under JWT auth, set up by a script, locally and in GitHub Actions | `cyoda-jwt-setup.md` |
+| The server telling the session process from any other, HTTP hook reports, and the ID that joins a report to its call | `process-identity.md` |
+| Hook payloads carrying `agent_id` and `agent_type`, and plugin agents' tool restrictions | `hook-identity.md` |
+| A tool the person must approve on every call, in every permission mode | `human-gate.md` |
+| Per-agent token usage read from transcripts | `usage-capture.md` |
 
-**Open item.** How checker and candidate execution is sandboxed (section 7) is settled before the MCP server is built.
-
-Then: ledger server on the file ledger; Cyoda store and replay parity; hooks; skills and agents; setup; conformance suite and CI.
+The ledger service core is built: the entity model, guards, pack manifests, verifier and role-facing service, on the file ledger. The remaining order is: the server process with its HTTP and MCP layer and session identity; the execution sandbox and the pack and checker copies; the Cyoda store and replay parity; hook reports for messages and usage; the launcher and setup; skills and agents; the remaining conformance layers and CI.
 
 ## 12. After this piece
 
@@ -271,6 +310,10 @@ Then: ledger server on the file ledger; Cyoda store and replay parity; hooks; sk
 ## 13. Left to the builder
 
 - Cyoda entity model and workflow JSON, written against `cyoda help workflows` and `cyoda help models`.
-- The hook scripts and the HMAC format.
+- How the server maps a localhost connection to its process and walks the process tree, on macOS and on Linux.
+- The control channel between the launcher and the server, and how a session's registration survives a server restart.
+- The exact `sandbox-exec` profile and `bubblewrap` arguments, and the list of system and toolchain paths they allow.
+- The format and location of the configuration file, and the default port.
+- How long the server waits for a hook report that has not yet arrived, and how long it keeps one that is never used.
 - Wording of the role instructions, tested as skills are tested.
 - The generated-input strategy for cross-checking two checkers.

@@ -4,7 +4,7 @@ A Claude Code plugin for agentic research with independent verification. Your se
 
 The framework is modelled on Anthropic's August 2026 zeta experiment. The brief gives the case, the rules and the evaluation. The design describes the plugin.
 
-**Status:** the ledger service core is built and tested on the file-based ledger, with the server layer of the conformance suite running in CI. The brief, the plugin design, and the pack specs and fixtures exist. The plugin around the core (MCP server, Cyoda store, hooks, role instructions, setup) is not built yet. See [Next steps](#next-steps).
+**Status:** the ledger service core is built and tested on the file-based ledger, with the server layer of the conformance suite running in CI. The brief, the plugin design, and the pack specs and fixtures exist. The design's mechanisms are confirmed by the spikes in `docs/spikes/`. The plugin around the core (server process, Cyoda store, hooks, launcher, role instructions, setup) is not built yet. See [Next steps](#next-steps).
 
 ## Layout
 
@@ -13,6 +13,7 @@ docs/
   BRIEF.md              The framework: case study, roles, acceptance rules, packs, drift, ledger, evaluation
   superpowers/specs/    The plugin design
   ledger-cyoda.md       How the ledger uses cyoda-go
+  spikes/               Findings of the spikes that confirmed the design's mechanisms
 packs/
   covering-designs/     Pilot B: tests whether coordination improves a search
     SPEC.md             Problem, tiers, and the checker spec
@@ -68,11 +69,10 @@ These come from the acceptance rules in the brief, section 2.
 
 ## Next steps
 
-1. **Run the four spikes** in the design, section 11, starting with a local cyoda-go under JWT auth.
-2. **Build the plugin around the ledger service core:** the MCP server, the Cyoda store with replay parity, hooks, role instructions and setup, and freeze a checker for the smoke tier of the covering-designs pack.
-3. **Pass the hook, setup and session layers of the conformance suite.**
-4. **Pilot B calibration:** pin the baseline (the Zenodo version DOI and the Covering Repository snapshot date), choose the no-model solver and the three calibration cells, and write the preregistration before tier 2.
-5. **Choose and run a second pack** of a different shape on the unchanged core.
+1. **Build the plugin around the ledger service core:** the server process with session identity, the execution sandbox, the Cyoda store with replay parity, hook reports, the launcher and setup, and the role instructions. Freeze a checker for the smoke tier of the covering-designs pack.
+2. **Pass the remaining layers of the conformance suite.**
+3. **Pilot B calibration:** pin the baseline (the Zenodo version DOI and the Covering Repository snapshot date), choose the no-model solver and the three calibration cells, and write the preregistration before tier 2.
+4. **Choose and run a second pack** of a different shape on the unchanged core.
 
 ## License
 

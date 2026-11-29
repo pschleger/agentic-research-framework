@@ -1,6 +1,6 @@
 # The ledger on cyoda-go
 
-The ledger is stored in a local cyoda-go instance. Agents never reach it. They call the plugin's ledger service, which holds the credentials and decides what each role may do. This note covers how the ledger maps onto cyoda-go and what the service has to do itself. The plugin design is in [`docs/superpowers/specs/2026-11-28-plugin-core-design.md`](superpowers/specs/2026-11-28-plugin-core-design.md).
+The ledger is stored in a local cyoda-go instance. Agents never reach it. They call the ledger service, which runs outside the session, holds the credentials and decides what each role may do. This note covers how the ledger maps onto cyoda-go and what the service has to do itself. The plugin design is in [`docs/superpowers/specs/2026-11-28-plugin-core-design.md`](superpowers/specs/2026-11-28-plugin-core-design.md).
 
 ## What cyoda-go provides
 
@@ -16,9 +16,9 @@ cyoda-go is an Apache-2.0 Go server: an entity database with a workflow state ma
 
 cyoda-go has no per-role permissions. Any client token reaches every data operation of its tenant, including importing workflows. It cannot protect data from the application in front of it. Three things follow:
 
-- **Agents get no credentials.** Only the ledger service holds the M2M client's secret, in a directory agents cannot read.
+- **Agents get no credentials.** Only the ledger service holds the M2M client's secret, in its data directory, outside the reach of a sandboxed session.
 - **JWT mode is required.** Agents have a shell. In mock mode any of them could call the local API directly.
-- **The service enforces roles and guards.** It establishes each caller's role from the harness, evaluates the guards in `server/arf/ledger/guards.py` under a per-attempt lock, and only then fires the Cyoda transition.
+- **The service enforces roles and guards.** It establishes each caller's role from Claude Code's own hook report, accepted only from the session process, evaluates the guards in `server/arf/ledger/guards.py` under a per-attempt lock, and only then fires the Cyoda transition.
 
 ## Mapping
 
