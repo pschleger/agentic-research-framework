@@ -36,7 +36,7 @@ def record_of(payload):
 
 def main():
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         project = os.environ.get("CLAUDE_PROJECT_DIR") or payload["cwd"]
         arf = os.path.join(project, ".arf")
         if not os.path.isdir(arf):
@@ -48,7 +48,8 @@ def main():
         fd = os.open(os.path.join(arf, "inbox.jsonl"),
                      os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
-            os.write(fd, line)
+            while line:
+                line = line[os.write(fd, line):]
         finally:
             os.close(fd)
     except Exception:

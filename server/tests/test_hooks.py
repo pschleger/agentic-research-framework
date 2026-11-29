@@ -15,14 +15,16 @@ HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 SESSION = "session-1"
 
 
-def run_hook(script, payload, project=None, raw=None):
+def run_hook(script, payload, project=None, raw=None, **extra_env):
     """The completed process of `hooks/<script>` given `payload` (or the raw
     text `raw`) on standard input; `project` becomes CLAUDE_PROJECT_DIR."""
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
     if project is not None:
         env["CLAUDE_PROJECT_DIR"] = str(project)
+    env.update(extra_env)
+    text = raw if raw is not None else json.dumps(payload, ensure_ascii=False)
     return subprocess.run([sys.executable, str(HOOKS / script)], env=env, capture_output=True,
-                          text=True, input=raw if raw is not None else json.dumps(payload))
+                          input=text.encode("utf-8"))
 
 
 def pre_tool_use(tool_input, **who):
@@ -33,7 +35,7 @@ def pre_tool_use(tool_input, **who):
 def stamped(payload):
     """The `hookSpecificOutput` stamp.py answers with."""
     done = run_hook("stamp.py", payload)
-    assert done.returncode == 0 and done.stderr == ""
+    assert done.returncode == 0 and done.stderr == b""
     return json.loads(done.stdout)["hookSpecificOutput"]
 
 
@@ -67,7 +69,25 @@ def test_stamp_keeps_the_other_arguments():
                                  '{"session_id": "s", "tool_input": 3}'])
 def test_stamp_prints_nothing_for_a_payload_it_cannot_use(raw):
     done = run_hook("stamp.py", None, raw=raw)
-    assert (done.returncode, done.stdout) == (0, "")
+    assert (done.returncode, done.stdout) == (0, b"")
+
+
+# Whatever the process's locale decodes standard input as, a payload is UTF-8.
+LATIN_1 = {"LC_ALL": "en_US.ISO8859-1", "LANG": "en_US.ISO8859-1",
+           "PYTHONIOENCODING": "latin-1", "PYTHONUTF8": "0"}
+
+
+def test_stamp_reads_utf8_whatever_the_locale():
+    done = run_hook("stamp.py", pre_tool_use({"claim": "caf\u00e9 \u2013 7"}), **LATIN_1)
+    out = json.loads(done.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert out["claim"] == "caf\u00e9 \u2013 7"
+
+
+@pytest.mark.parametrize("raw", [json.dumps({"session_id": "s", "tool_input": {}})[:-1],
+                                 json.dumps({"tool_input": {"a": 1}})])
+def test_stamp_prints_nothing_without_a_session(raw):
+    done = run_hook("stamp.py", None, raw=raw)
+    assert (done.returncode, done.stdout) == (0, b"")
 
 
 @pytest.fixture
@@ -84,7 +104,7 @@ def inbox_lines(project):
 def test_inbox_writes_nothing_without_a_record(tmp_path):
     done = run_hook("inbox.py", {"session_id": SESSION, "hook_event_name": "UserPromptSubmit",
                                  "prompt": "hello"}, tmp_path)
-    assert (done.returncode, done.stdout) == (0, "")
+    assert (done.returncode, done.stdout) == (0, b"")
     assert list(tmp_path.iterdir()) == []
 
 
@@ -92,9 +112,36 @@ def test_inbox_appends_a_prompt(project):
     prompt = "Try “small” numbers.\n" + "x" * 100_000
     done = run_hook("inbox.py", {"session_id": SESSION, "hook_event_name": "UserPromptSubmit",
                                  "prompt": prompt}, project)
-    assert (done.returncode, done.stdout) == (0, "")
+    assert (done.returncode, done.stdout) == (0, b"")
     assert inbox_lines(project) == [{"kind": "prompt", "session_id": SESSION, "prompt": prompt}]
     assert (project / ".arf" / "inbox.jsonl").read_bytes().endswith(b"\n")
+
+
+def test_inbox_reads_utf8_whatever_the_locale(project):
+    prompt = "caf\u00e9 \u2013 7"
+    run_hook("inbox.py", {"session_id": SESSION, "hook_event_name": "UserPromptSubmit",
+                          "prompt": prompt}, project, **LATIN_1)
+    assert [r["prompt"] for r in inbox_lines(project)] == [prompt]
+
+
+def test_inbox_keeps_a_prompt_of_several_megabytes_whole(project):
+    prompt = ("Zeile \u00fcber \u2013 " * 300_000) + "end"
+    assert len(prompt) > 3_000_000
+    done = run_hook("inbox.py", {"session_id": SESSION, "hook_event_name": "UserPromptSubmit",
+                                 "prompt": prompt}, project)
+    assert done.returncode == 0
+    assert [r["prompt"] for r in inbox_lines(project)] == [prompt]
+
+
+@pytest.mark.parametrize("payload", [
+    {"session_id": SESSION, "hook_event_name": "Notification"},
+    {"session_id": SESSION, "hook_event_name": "Stop"},
+    {"session_id": SESSION, "hook_event_name": "SubagentStop", "agent_id": "a", "agent_type": "t"},
+])
+def test_inbox_writes_nothing_for_an_event_it_has_no_line_for(project, payload):
+    done = run_hook("inbox.py", payload, project)
+    assert (done.returncode, done.stdout) == (0, b"")
+    assert not (project / ".arf" / "inbox.jsonl").exists()
 
 
 def test_inbox_takes_the_project_from_the_payload_when_the_environment_has_none(project):
@@ -131,7 +178,7 @@ def test_inbox_appends_each_event_as_a_line_of_its_own(project):
 def test_inbox_never_fails(project, tmp_path):
     for raw in ("", "not json", "[]", '{"hook_event_name": "Stop"}'):
         done = run_hook("inbox.py", None, project, raw=raw)
-        assert (done.returncode, done.stdout) == (0, "")
+        assert (done.returncode, done.stdout) == (0, b"")
     assert not (project / ".arf" / "inbox.jsonl").exists()
     locked = tmp_path / "locked"
     (locked / ".arf").mkdir(parents=True)
@@ -141,7 +188,7 @@ def test_inbox_never_fails(project, tmp_path):
                                      "prompt": "hi"}, locked)
     finally:
         (locked / ".arf").chmod(0o700)
-    assert (done.returncode, done.stdout) == (0, "")
+    assert (done.returncode, done.stdout) == (0, b"")
 
 
 # The service reads what the scripts write.

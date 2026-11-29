@@ -15,7 +15,7 @@ import sys
 
 def main():
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         arguments = dict(payload["tool_input"])
         arguments["_actor"] = {
             "session_id": payload["session_id"],
