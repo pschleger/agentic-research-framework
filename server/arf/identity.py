@@ -283,6 +283,11 @@ class SessionRegistry:
             if self._sessions.pop(session_id, None) is not None:
                 self._save()
 
+    def all(self) -> list[Session]:
+        """Every registered session."""
+        with self._lock:
+            return list(self._sessions.values())
+
     def attach(self, session_id: str, run_id: str) -> None:
         """Attach the session to a run. Raise KeyError if it is not registered."""
         with self._lock:

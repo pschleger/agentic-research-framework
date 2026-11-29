@@ -1,0 +1,46 @@
+"""The server's configuration file in the data directory."""
+import os
+from pathlib import Path
+
+import pytest
+
+from arf import config
+
+
+def test_missing_file_gives_the_defaults(tmp_path):
+    loaded = config.load(tmp_path)
+    assert loaded == config.Config(tmp_path, 47615, [], "file")
+
+
+def test_round_trip_keeps_every_argument(tmp_path):
+    command = ["sandbox wrapper", "--profile", 'my "strict" profile', "back\\slash",
+               "tab\there", "line\nbreak", "\x7f\x01", "ünïcode", "", "claude"]
+    saved = config.Config(tmp_path, 51234, command, "cyoda")
+    config.save(saved)
+    assert config.load(tmp_path) == saved
+
+
+def test_save_creates_a_private_data_directory(tmp_path):
+    data_dir = tmp_path / "data"
+    config.save(config.Config(data_dir, 47615, ["claude"]))
+    assert data_dir.stat().st_mode & 0o777 == 0o700
+    assert config.load(data_dir).session_command == ["claude"]
+
+
+@pytest.mark.parametrize("text, problem", [
+    ('port = "47615"\n', "port"),
+    ('session_command = "claude"\n', "session_command"),
+    ('store = "sqlite"\n', "store"),
+    ("port = \n", "config.toml"),
+])
+def test_a_bad_file_is_refused(tmp_path, text, problem):
+    (tmp_path / "config.toml").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=problem):
+        config.load(tmp_path)
+
+
+def test_data_dir_comes_from_the_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("ARF_DATA_DIR", str(tmp_path))
+    assert config.data_dir() == tmp_path
+    monkeypatch.delenv("ARF_DATA_DIR")
+    assert config.data_dir() == Path(os.path.expanduser("~/.local/share/arf"))

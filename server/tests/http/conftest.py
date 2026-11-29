@@ -1,34 +1,25 @@
-"""A running ledger server, and a client that calls it as Claude Code does:
-the PreToolUse hook report first, then the MCP tool call with the same
-tool-use ID. The test process is the registered session's process."""
+"""A running ledger server, and a client that calls it as Claude Code does
+(see `ledger_client`). The test process is the registered session's process."""
 import json
 import os
-import socket
 import subprocess
 import sys
 import textwrap
 import threading
 import time
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
 import pytest
 import uvicorn
 
 from arf.app import build_app, uvicorn_config
 from arf.identity import SessionRegistry
 from arf.ledger import FileLedger
-from arf.reports import TOOL_PREFIX, ReportStore
+from arf.reports import ReportStore
 from arf.service import LedgerService
 
-MCP_HEADERS = {"Accept": "application/json, text/event-stream",
-               "MCP-Protocol-Version": "2025-06-18"}
-
-
-class ToolError(Exception):
-    """The server answered a tool call with a tool error; the message is its text."""
+from ledger_client import Client, free_port
 
 
 @dataclass
@@ -46,59 +37,6 @@ class Running:
         return self.service.ledger
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-class Client:
-    """Requests from the test process, which is the session process."""
-
-    ToolError = ToolError
-
-    def __init__(self, server: Running) -> None:
-        self.server = server
-        self.http = httpx.Client(base_url=server.url, timeout=30)
-        self._ids = 0
-
-    def hook(self, payload: dict) -> httpx.Response:
-        return self.http.post("/hook", json={"session_id": "claude-session", **payload})
-
-    def report(self, tool: str, args: dict, tool_use_id: str, agent=None) -> httpx.Response:
-        payload = {"hook_event_name": "PreToolUse", "tool_name": TOOL_PREFIX + tool,
-                   "tool_input": args, "tool_use_id": tool_use_id}
-        if agent is not None:
-            payload["agent_id"], payload["agent_type"] = agent
-        return self.hook(payload)
-
-    def mcp(self, method: str, params: dict) -> dict:
-        self._ids += 1
-        response = self.http.post("/mcp", headers=MCP_HEADERS, json={
-            "jsonrpc": "2.0", "id": self._ids, "method": method, "params": params})
-        assert response.status_code == 200, response.text
-        return response.json()
-
-    def tools(self) -> list[dict]:
-        return self.mcp("tools/list", {})["result"]["tools"]
-
-    def call(self, tool: str, args: dict, agent=None, report=True, tool_use_id=None):
-        """Call `tool` as the main session (`agent` None) or as the subagent
-        `(agent_id, agent_type)`. Return the parsed result; raise ToolError on
-        a tool error."""
-        tool_use_id = tool_use_id or f"toolu_{uuid.uuid4().hex}"
-        if report:
-            assert self.report(tool, args, tool_use_id, agent).status_code == 200
-        reply = self.mcp("tools/call", {"name": tool, "arguments": args,
-                                        "_meta": {"claudecode/toolUseId": tool_use_id}})
-        assert "result" in reply, reply
-        result = reply["result"]
-        text = result["content"][0]["text"]
-        if result.get("isError"):
-            raise ToolError(text)
-        return json.loads(text)
-
-
 @pytest.fixture
 def server(tmp_path, registry):
     data_dir = (tmp_path / "data").resolve()
@@ -106,7 +44,7 @@ def server(tmp_path, registry):
     service = LedgerService(FileLedger(data_dir / "ledger"), registry, hidden=[data_dir])
     sessions = SessionRegistry(data_dir / "sessions.json")
     session = sessions.register(os.getpid(), project)
-    port = _free_port()
+    port = free_port()
     app = build_app(service, sessions, ReportStore(wait_s=0.5), port, data_dir)
     runner = uvicorn.Server(uvicorn_config(app, port, log_level="warning"))
     thread = threading.Thread(target=runner.run, daemon=True)
@@ -126,10 +64,10 @@ def server(tmp_path, registry):
 
 @pytest.fixture
 def client(server):
-    c = Client(server)
+    c = Client(server.url)
     c.call("status", {})  # binds the test process as the session's process
     yield c
-    c.http.close()
+    c.close()
 
 
 @pytest.fixture

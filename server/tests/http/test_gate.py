@@ -13,9 +13,8 @@ from arf.reports import TOOL_PREFIX
 from arf.tools import resolve_input
 
 from helpers import TOY, freeze_toy
+from ledger_client import MCP_HEADERS
 
-MCP_HEADERS = {"Accept": "application/json, text/event-stream",
-               "MCP-Protocol-Version": "2025-06-18"}
 TRANSCRIPTS = Path(__file__).resolve().parent.parent / "fixtures" / "transcripts"
 WORKER = ("agent-w1", "arf:worker")
 
