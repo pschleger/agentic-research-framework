@@ -228,7 +228,8 @@ def control_handler(data_dir: Path, port: int, service: LedgerService,
         if not isinstance(accept, bool):
             raise ValueError("register_pack needs accept_changes as true or false")
         try:
-            pack = packs.register(_absolute(m, "source"), accept_changes=accept)
+            pack = packs.register(_absolute(m, "source"), accept_changes=accept,
+                                  check=service.frozen_pack_changes)
         except PackChanged as exc:
             return {"changes": exc.changes}
         # Registering freezes nothing. The reply says whether the pack ships a

@@ -5,6 +5,7 @@ import hashlib
 import pytest
 
 from arf.ledger import GuardError
+from arf.pack import PackError
 
 from helpers import (CA1, CA2, COORD, OWNER, R1, TOY, TOY_COMMAND, W1, W2, claimed, frozen_run,
                      reregister, submitted)
@@ -168,3 +169,75 @@ def test_reproduction_runs_the_frozen_checker(svc, packs_root):
     # The frozen checker finds 12 unmet and exits non-zero: the defect reproduces.
     assert svc.file_defect(R1, attempt, "not below ten", b"12")["reproduced"] is True
 
+
+def edit_manifest(packs_root, old, new):
+    manifest = packs_root / TOY / "pack.toml"
+    text = manifest.read_text()
+    assert old in text
+    manifest.write_text(text.replace(old, new))
+
+
+def offer(svc, packs_root):
+    """Register the project's edited pack as the server does: with the
+    owner's agreement to the change, and the service's say on it."""
+    return svc.packs.register(packs_root / TOY, accept_changes=True,
+                              check=svc.frozen_pack_changes)
+
+
+MEANING_CHANGES = {
+    "[checker] exit_codes": ('1 = "unmet"', '1 = "accepted"'),
+    "[checker] command": ('"--beat", "{beat}", "--floor", "{floor}"',
+                          '"--floor", "{floor}", "--beat", "{beat}"'),
+    "[checker] score_field": ('score_field = "score"', 'score_field = "floor"'),
+    "[checker] path": ('path = "checker.py"', 'path = "reproduce.py"'),
+    "[target]": ("An integer at or above the floor", "An integer above the floor"),
+    "[score]": ('better = "lower"', 'better = "higher"'),
+    "the parameters of instance i1": ("{ beat = 10, floor = 3 } },\n  { id = \"i2\"",
+                                      "{ beat = 100, floor = 3 } },\n  { id = \"i2\""),
+}
+
+
+@pytest.mark.parametrize("what", MEANING_CHANGES)
+def test_change_to_what_a_frozen_checker_decides_is_refused(svc, packs_root, what):
+    """The Checker record binds the checker's bytes and command, not the
+    manifest's exit-code map, score field or instance parameters, so a
+    change to those under a frozen checker needs a new target version."""
+    frozen_run(svc)
+    registered = svc.pack(TOY).tree_hash()
+    edit_manifest(packs_root, *MEANING_CHANGES[what])
+    with pytest.raises(PackError) as refused:
+        offer(svc, packs_root)
+    (problem,) = refused.value.problems
+    assert what in problem and "raise [target] version" in problem
+    assert svc.pack(TOY).tree_hash() == registered
+
+
+def test_the_same_change_is_registered_under_a_new_target_version(svc, packs_root):
+    frozen_run(svc)
+    edit_manifest(packs_root, '1 = "unmet"', '1 = "accepted"')
+    edit_manifest(packs_root, "[target]\nversion = 1", "[target]\nversion = 2")
+    assert offer(svc, packs_root).verdict_for(1) == "accepted"
+    assert svc.start_run(OWNER, TOY, "smoke", "autonomous")["checker_frozen"] is False
+
+
+def test_the_same_change_is_registered_while_no_checker_is_frozen(svc, packs_root):
+    svc.start_run(OWNER, TOY, "smoke", "autonomous")
+    edit_manifest(packs_root, '1 = "unmet"', '1 = "accepted"')
+    assert offer(svc, packs_root).verdict_for(1) == "accepted"
+
+
+def test_other_changes_are_registered_under_a_frozen_checker(svc, packs_root):
+    frozen_run(svc)
+    source = packs_root / TOY
+    (source / "SPEC.md").write_text("A clearer specification.\n")
+    (source / "fixtures" / "T01" / "candidate.txt").write_text("8\n")
+    edit_manifest(packs_root, '  { id = "i2", params = { beat = "5 ; rm", floor = 1 } },',
+                  '  { id = "i2", params = { beat = "5 ; rm", floor = 1 } },\n'
+                  '  { id = "i3", params = { beat = 20, floor = 2 } },')
+    edit_manifest(packs_root, "[score]", '[tiers.full]\ninstances = [\n'
+                  '  { id = "f1", params = { beat = 50, floor = 5 } },\n]\n\n[score]')
+    sha = file_hash(source / "checker.py")
+    edit_manifest(packs_root, 'sha256 = ""', f'sha256 = "{sha}"\nauthors = ["a", "b"]')
+    pack = offer(svc, packs_root)
+    assert [i.id for i in pack.instances("smoke")] == ["i1", "i2", "i3"]
+    assert pack.tiers() == ["smoke", "review", "full"] and pack.checker_sha256 == sha

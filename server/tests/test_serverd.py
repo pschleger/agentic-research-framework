@@ -266,6 +266,26 @@ def test_a_shipped_checker_is_frozen_only_by_adopt_checker(server, packs_root, d
     assert len(ledger.query("Checker")) == 1 and len(ledger.query("CheckerDraft")) == 2
 
 
+def test_a_change_to_what_a_frozen_checker_decides_is_refused(server, packs_root):
+    source, _ = shipped(packs_root)
+    server.control("register_pack", source=str(source), accept_changes=False)
+    assert "checker_id" in server.control("adopt_checker", pack=TOY)
+    registered = server.control("register_pack", source=str(source), accept_changes=False)
+    manifest = source / "pack.toml"
+    original = manifest.read_text()
+    manifest.write_text(original.replace('1 = "unmet"', '1 = "accepted"'))
+    for accept in (False, True):  # refused before the owner is asked, and whatever the answer
+        refused = server.control("register_pack", source=str(source), accept_changes=accept)
+        assert "[checker] exit_codes" in refused["error"]
+        assert "raise [target] version" in refused["error"]
+    manifest.write_text(original)
+    (source / "SPEC.md").write_text("A clearer specification.\n")
+    assert server.control("register_pack", source=str(source),
+                          accept_changes=False) == {"changes": ["modified: SPEC.md"]}
+    accepted = server.control("register_pack", source=str(source), accept_changes=True)
+    assert accepted["hash"] != registered["hash"]
+
+
 def test_registration_survives_a_restart(launch, packs_root):
     server = launch()
     session = server.control("register_session", root_pid=os.getpid(),

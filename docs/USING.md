@@ -113,6 +113,8 @@ The launcher:
 
 If a pack's files differ from the copy the server registered earlier, the launcher lists the changes and asks before registering the new version.
 
+One kind of change is refused outright once a checker is frozen for the pack's target version: a change to what that checker decides. That is the `[checker]` table's command, exit-code map, score field or path, the `[target]` table, the `[score]` table, and the parameters of an existing instance. The frozen checker would otherwise go on being used while its exit codes came to mean something else. To make such a change, raise `version` in the `[target]` table; the new version gets a checker of its own. Fixtures, the specification, new instances and new tiers can change without it.
+
 If a pack ships a frozen checker, which is a checker file whose hash and authors its `pack.toml` records, the launcher asks before freezing it:
 
 ```

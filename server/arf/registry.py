@@ -16,6 +16,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 from .pack import Pack, PackError, load_pack, refuse_symbolic_links, tree_hash
 
@@ -73,11 +74,15 @@ class PackRegistry:
         except FileNotFoundError:
             raise KeyError(f"no pack named {name!r} is registered") from None
 
-    def register(self, source: str | Path, accept_changes: bool = False) -> Pack:
+    def register(self, source: str | Path, accept_changes: bool = False,
+                 check: Callable[[Pack, Pack], list[str]] | None = None) -> Pack:
         """Validate the pack at `source`, copy it and make the copy current.
         Raise PackError if it does not conform or holds a symbolic link, and
         PackChanged if a different version of it is registered and
-        `accept_changes` is false."""
+        `accept_changes` is false. When a different version is registered,
+        `check` is given the registered copy and the new one and returns the
+        reasons the change cannot be registered at all; any reason is raised
+        as PackError, before the owner is asked anything."""
         if Path(source).is_symlink():
             raise PackError(Path(source), ["the pack directory is a symbolic link"])
         source = Path(source).resolve()
@@ -100,8 +105,12 @@ class PackRegistry:
                 held = self._record(pack.name)["tree_hash"]
             except KeyError:
                 held = None
-            if held is not None and held != digest and not accept_changes:
-                raise PackChanged(pack.name, changes_between(home / held, staged))
+            if held is not None and held != digest:
+                problems = check(load_pack(home / held), pack) if check is not None else []
+                if problems:
+                    raise PackError(source, problems)
+                if not accept_changes:
+                    raise PackChanged(pack.name, changes_between(home / held, staged))
             copy = home / digest
             if not copy.is_dir():
                 home.mkdir(exist_ok=True)

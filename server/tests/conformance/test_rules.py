@@ -39,6 +39,7 @@ def test_tool_table_matches_the_service():
     # and holding off tool calls.
     assert public - set(ENTITLED) == {"pack", "log_message", "record_usage",
                                       "shipped_checker", "adopt_shipped_checker",
+                                      "frozen_pack_changes",
                                       "expire_due", "quiesced"}
 
 

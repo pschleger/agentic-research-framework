@@ -195,6 +195,34 @@ class LedgerService:
             "baseline_rev": pack.baseline_rev}, actor)
         return self.ledger.get("Target", target_id)
 
+    def frozen_pack_changes(self, old: Pack, new: Pack) -> list[str]:
+        """Why a changed pack cannot replace its registered copy: the scoring
+        target of the new manifest's version has a frozen checker, and the
+        change alters what that checker decides. The Checker record binds
+        the checker's bytes, not the manifest's command, exit-code map, score
+        field, target, scoring or instance parameters, so a change to any of
+        them needs a new target version. Fixtures, the specification, new
+        instances and new tiers change freely."""
+        with self._lock:
+            targets = self.ledger.query("Target", pack=new.name, version=new.target_version,
+                                        role="scoring")
+        if not (targets and targets[0]["checker_hash"]):
+            return []
+        changed = [f"[checker] {key}" for key in ("command", "exit_codes", "score_field", "path")
+                   if old.manifest["checker"].get(key) != new.manifest["checker"].get(key)]
+        changed += [f"[{table}]" for table in ("target", "score")
+                    if old.manifest[table] != new.manifest[table]]
+        before = {i.id: i.params for tier in old.tiers() for i in old.instances(tier)}
+        after = {i.id: i.params for tier in new.tiers() for i in new.instances(tier)}
+        changed += [f"the parameters of instance {name}" for name in before
+                    if name in after and after[name] != before[name]]
+        if not changed:
+            return []
+        return [f"version {new.target_version} of pack {new.name}'s target has a frozen "
+                f"checker, and the change alters what it decides ({', '.join(changed)}); "
+                "raise [target] version to register it, and a checker is then frozen for "
+                "the new version"]
+
     def _shipped(self, pack: Pack) -> tuple[bytes | None, str | None]:
         """The bytes of the checker the pack ships, or why it ships none that
         can be adopted."""
