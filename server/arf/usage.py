@@ -25,10 +25,10 @@ def read_usage(transcript: Path, seen: set[str]) -> tuple[dict[str, int], float,
     tokens = dict.fromkeys(_FIELDS, 0)
     new_ids: set[str] = set()
     times: list[datetime] = []
-    with open(transcript, encoding="utf-8") as f:
+    with open(transcript, "rb") as f:
         for line in f:
             try:
-                record = json.loads(line)
+                record = json.loads(line.decode("utf-8"))
                 if record.get("type") != "assistant":
                     continue
                 message = record["message"]

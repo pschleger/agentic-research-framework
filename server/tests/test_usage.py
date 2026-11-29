@@ -52,3 +52,12 @@ def test_usage_ignores_malformed_lines(tmp_path):
     tokens, _, ids = read_usage(path, set())
     assert ids == {"n1", "n2"}
     assert tokens["output"] == 10
+
+
+def test_usage_ignores_a_line_cut_inside_a_multibyte_character(tmp_path):
+    path = tmp_path / "t.jsonl"
+    complete = (FIXTURES / "agent.jsonl").read_bytes()
+    path.write_bytes(complete + '{"type":"assistant","note":"café'.encode()[:-1])
+    tokens, _, ids = read_usage(path, set())
+    assert ids == {"n1", "n2"}
+    assert tokens["output"] == 10
