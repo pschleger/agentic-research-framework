@@ -188,7 +188,7 @@ The design fixes a small number of things and leaves the rest to the coordinator
 
 **Fixed, because the acceptance rules need them**
 
-- A target's checker is frozen before candidates for it exist. If the target version has no frozen checker, two `checker-author` subagents each write one from the target statement and spec alone. The server runs both on the pack's fixtures and on generated inputs and reports disagreements. The owner reviews and clicks to freeze one.
+- A target's checker is frozen before candidates for it exist. If the target version has no frozen checker, two `checker-author` subagents each write one from the target statement and spec alone. The server runs both on the pack's fixtures and reports each draft's self-test and every case where the two disagree (`compare_checkers`). The owner reviews and clicks to freeze one. Every draft is self-tested on the pack's fixtures, a branch target's included, so a branch checker can be frozen only when it also passes those fixtures; a branch whose statement the fixtures do not fit can be opened and have attempts recorded, but gets no frozen checker.
 - Only the server's check of the exact revision can verify a claim, and only the owner's click can accept it.
 - Where a pack requires reviews, referees are fresh agents that see the artifact and their assigned check, never a peer's verdict.
 - Briefs to agents and the owner's messages are logged.

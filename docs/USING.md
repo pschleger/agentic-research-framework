@@ -208,6 +208,12 @@ At the start of each run you choose how often the coordinator stops for you:
 
 The mode never changes what counts as verified. You can change it during the run; the change is logged. Your messages to the coordinator are logged with the run too.
 
+## Branch targets
+
+During a run the coordinator can open a branch target: a narrower or weaker claim, a generalization or a related question found on the way. Attempts can be opened and recorded on it at once. Its results count only once it has a frozen checker of its own and you have approved the branch for reporting.
+
+A branch checker is written by two checker-author agents and frozen by you, like the scoring target's. The server tests every checker draft on the pack's fixtures, a branch target's drafts too, and only a draft that passes them can be frozen. So a branch checker can be frozen only when it also passes the pack's fixtures. A branch whose statement those fixtures do not fit can be opened and have attempts recorded, but no checker can be frozen for it, and its attempts stop at candidate.
+
 ## What a session sandbox adds
 
 The session, and everything an agent in it runs, shares one set of file permissions. Whatever the session can read or write, an agent's shell command can too. The server runs outside the session for that reason, and keeps everything the acceptance rules depend on in its data directory: the ledger, the frozen checkers, its copies of the packs, and held-out data.
