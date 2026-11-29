@@ -56,11 +56,16 @@ class ArtifactFiles:
 
 
 class FileLedger(ArtifactFiles, EventLedger):
-    def __init__(self, root: str | pathlib.Path) -> None:
+    """The event log in `<root>/events.jsonl`; artifacts in `artifacts_root`,
+    `<root>/artifacts` unless given."""
+
+    def __init__(self, root: str | pathlib.Path,
+                 artifacts_root: str | pathlib.Path | None = None) -> None:
         self.root = pathlib.Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        self.artifacts_root = self.root / "artifacts"
-        self.artifacts_root.mkdir(exist_ok=True)
+        self.artifacts_root = (pathlib.Path(artifacts_root) if artifacts_root is not None
+                               else self.root / "artifacts")
+        self.artifacts_root.mkdir(parents=True, exist_ok=True)
         self.events_path = self.root / "events.jsonl"
         super().__init__()
 

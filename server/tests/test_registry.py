@@ -100,3 +100,13 @@ def test_copy_keeps_which_files_are_executable(registry, source):
     copy = registry.register(source).root
     assert (copy / "checker.py").stat().st_mode & 0o777 == 0o755
     assert (copy / "SPEC.md").stat().st_mode & 0o777 == 0o644
+
+
+def test_sources_name_the_directory_packs_are_read_from(tmp_path, source):
+    registry = PackRegistry(tmp_path / "data", sources=source.parent)
+    assert registry.source("toy-pack") == source  # before it is registered
+    assert registry.source("not-yet-there") == source.parent / "not-yet-there"
+    with pytest.raises(KeyError):
+        registry.source("../toy-pack")
+    registry.register(source)
+    assert registry.current("toy-pack").root != source

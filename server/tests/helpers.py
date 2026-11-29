@@ -1,11 +1,17 @@
 """Actors and steps shared by the service and conformance tests, and the
 ledger stores the ledger tests run on."""
+import contextlib
 import copy
+import json
+import os
 import pathlib
 import shutil
 import socket
+import sys
 
 import pytest
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from arf.cyoda.client import MODEL_VERSION
 from arf.cyoda.instance import MODELS
@@ -333,3 +339,62 @@ def even_drafts(svc, target):
     a = svc.submit_checker(CA1, target, EVEN_CHECKER, TOY_COMMAND)
     b = svc.submit_checker(CA2, target, EVEN_CHECKER + b"# an independent copy\n", TOY_COMMAND)
     return a, b
+
+
+def path_without_cyoda(directory) -> str:
+    """A PATH on which `python3` is found (the toy checker's command runs it)
+    and `cyoda` is not, with its one directory of its own under `directory`."""
+    bin_dir = pathlib.Path(directory) / "bin-without-cyoda"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    python = bin_dir / "python3"
+    if not python.exists():
+        python.symlink_to(sys.executable)
+    return os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"])
+
+
+# The stamps the plugin's PreToolUse hook writes into a ledger call's input.
+MAIN = {"agent_id": None, "agent_type": None}
+
+
+def stamp(agent_type, agent_id):
+    """The stamp of a subagent's call."""
+    return {"agent_id": agent_id, "agent_type": agent_type}
+
+
+class LedgerCalls:
+    """Calls to an `arf-mcp` server, stamped as the hook stamps them: `actor`
+    is the `_actor` stamp, or None for a call the hook did not stamp."""
+
+    def __init__(self, session: ClientSession) -> None:
+        self.session = session
+
+    async def call(self, tool, actor=MAIN, **args):
+        if actor is not None:
+            args["_actor"] = actor
+        return await self.session.call_tool(tool, args)
+
+    async def ok(self, tool, actor=MAIN, **args):
+        """The tool's result, decoded from its JSON text."""
+        result = await self.call(tool, actor, **args)
+        text = result.content[0].text
+        assert not result.is_error, text
+        return json.loads(text)
+
+    async def refused(self, tool, actor=MAIN, **args) -> str:
+        """The text of the tool error the call gets."""
+        result = await self.call(tool, actor, **args)
+        assert result.is_error, result.content
+        return result.content[0].text
+
+
+@contextlib.asynccontextmanager
+async def arf_mcp(project, path):
+    """An `arf-mcp` server on `project`, run as a subprocess with `path` as
+    its PATH and talked to over stdio. Leaving the block closes its input and
+    waits for it to exit."""
+    params = StdioServerParameters(command=sys.executable, args=["-m", "arf.mcp_server"],
+                                   env={"CLAUDE_PROJECT_DIR": str(project), "PATH": path})
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            yield LedgerCalls(session)

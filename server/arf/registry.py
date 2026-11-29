@@ -26,10 +26,13 @@ def _is_name(name: object) -> bool:
 class PackRegistry:
     """Registered packs under `<data_dir>/packs/<name>/<tree_hash>/`, with
     `<data_dir>/packs/<name>/current.json` naming the source directory and the
-    hash of the current copy."""
+    hash of the current copy. With `sources`, the directory packs are read
+    from, the source of a pack is `<sources>/<name>` whether or not it has
+    been registered."""
 
-    def __init__(self, data_dir: str | Path) -> None:
+    def __init__(self, data_dir: str | Path, sources: str | Path | None = None) -> None:
         self.root = Path(data_dir) / "packs"
+        self.sources = Path(sources) if sources is not None else None
 
     def _home(self, name: str) -> Path:
         if not _is_name(name):
@@ -85,7 +88,12 @@ class PackRegistry:
         return load_pack(copy)
 
     def source(self, name: str) -> Path:
-        """The project directory the current copy was registered from."""
+        """The project directory of the pack: under `sources`, or the one its
+        current copy was registered from."""
+        if self.sources is not None:
+            if not _is_name(name):
+                raise KeyError(f"{name!r} is not a pack name")
+            return self.sources / name
         return Path(self._record(name)["source"])
 
     def names(self) -> list[str]:

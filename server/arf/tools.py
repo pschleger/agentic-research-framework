@@ -1,4 +1,4 @@
-"""The ledger's tools: one per service tool, plus `status`.
+"""The ledger's tools: one per service tool, plus `status` and `export`.
 
 Each tool's input schema lists its arguments and allows no others, so no
 argument can say who is calling. Content the service takes as bytes is given
@@ -8,12 +8,15 @@ output as text when they are UTF-8 and as base64 otherwise.
 from __future__ import annotations
 
 import base64
+import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from .cyoda.ledger import CyodaLedger
 from .ledger import Actor, GuardError
+from .project import Project
 from .service import LedgerService, ask_the_owner
 
 # The prefix of the ledger's tool names as Claude Code's hooks see them.
@@ -131,11 +134,49 @@ def _open_output(svc: LedgerService, actor: Actor, args: dict) -> dict:
         return {"base64": base64.b64encode(data).decode("ascii")}
 
 
-def _status(svc: LedgerService, actor: Actor, args: dict) -> dict:
+def _for_the_coordinator(tool: str, actor: Actor) -> None:
     if actor.role != "coordinator":
-        raise GuardError(f"status is not a tool for role {actor.role!r}")
-    return {"store": "cyoda" if isinstance(svc.ledger, CyodaLedger) else "file",
-            "packs": svc.packs.names()}
+        raise GuardError(f"{tool} is not a tool for role {actor.role!r}")
+
+
+def _status(svc: LedgerService, actor: Actor, args: dict) -> dict:
+    """The project, its store, the run its session works on, the runs not
+    ended, and the packs in the project with the problems of any that
+    cannot be used."""
+    _for_the_coordinator("status", actor)
+    project = Project(svc.project_dir)
+    attached = project.attached_run()
+    run = None
+    if attached is not None:
+        try:
+            record = svc.ledger.get("Run", attached)
+            run = {"id": attached, "pack": record["pack"], "tier": record["tier"],
+                   "mode": record["mode"], "state": record.get("state", "open")}
+        except KeyError:
+            pass
+    return {"project": str(project.root),
+            "store": "cyoda" if isinstance(svc.ledger, CyodaLedger) else "file",
+            "attached_run": run, "open_runs": svc.open_runs(), "packs": project.packs()}
+
+
+def _export(svc: LedgerService, actor: Actor, args: dict) -> dict:
+    """Write the ledger's event log to `<project>/runs/<run_id>/export/`."""
+    _for_the_coordinator("export", actor)
+    run_id = args["run_id"]
+    with svc._lock:
+        try:
+            svc.ledger.get("Run", run_id)
+        except KeyError as exc:
+            raise GuardError(str(exc.args[0])) from exc
+        events = svc.ledger.export()
+    directory = Path(svc.project_dir) / "runs" / run_id / "export"
+    directory.mkdir(parents=True, exist_ok=True)
+    partial = directory / "events.jsonl.partial"
+    with partial.open("w", encoding="utf-8") as f:
+        for event in events:
+            f.write(json.dumps(event, sort_keys=True) + "\n")
+    os.replace(partial, directory / "events.jsonl")
+    return {"path": str(directory)}
 
 
 _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
@@ -242,9 +283,13 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
     ("open_output", "Return the full content of a stored output you may read.",
      _schema({"sha256": STRING}),
      _open_output),
-    ("status", "Show the ledger store and the registered packs.",
+    ("status", "Show the project, its ledger store, the attached run, the open runs and the "
+               "project's packs.",
      _schema({}),
      _status),
+    ("export", "Write a run's event log into the run's export folder in the project.",
+     _schema({"run_id": STRING}),
+     _export),
 ]
 
 TOOLS: dict[str, ToolSpec] = {

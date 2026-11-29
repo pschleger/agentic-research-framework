@@ -155,6 +155,14 @@ class CyodaInstance:
         return (same_boot and info is not None and info.started == record["started"]
                 and info.path == record["path"])
 
+    def ports_held_elsewhere(self) -> bool:
+        """Whether one of the instance's ports is in use by anything other
+        than its own recorded process on those ports."""
+        recorded = self._recorded()
+        if recorded is not None and recorded["ports"] == self._ports():
+            return False
+        return any(_in_use(port) for port in self._ports())
+
     def _wait_ready(self, alive: Callable[[], bool]) -> bool:
         """Wait until the instance answers /readyz. False if its process exits
         (`alive` turns false) or if it is not ready in time."""

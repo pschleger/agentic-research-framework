@@ -10,6 +10,7 @@ dependencies = [
 [project.scripts]
 arf-pack-validate = "arf.pack:main"
 arf-selftest = "arf.selftest:main"
+arf-mcp = "arf.mcp_server:main"
 
 [dependency-groups]
 dev = [

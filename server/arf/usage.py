@@ -47,3 +47,16 @@ def read_usage(transcript: Path, seen: set[str]) -> tuple[dict[str, int], float,
                 times.append(stamp)
     seconds = (max(times) - min(times)).total_seconds() if len(times) > 1 else 0.0
     return tokens, seconds, new_ids
+
+
+def record_transcript(service, run_id: str, transcript: str, agent_id: str, role: str,
+                      attempt_id: str | None) -> None:
+    """Record for the run, through `service`, the usage in `transcript` that
+    no Usage record counts yet. The IDs of the messages counted are kept on
+    the record, so a transcript read again, in this process or another,
+    adds only what it has gained. Raise OSError or ValueError if the
+    transcript cannot be read."""
+    tokens, seconds, new = read_usage(Path(transcript), service.counted_messages(transcript))
+    if new:
+        service.record_usage(run_id, agent_id, role, tokens, seconds, attempt_id,
+                             message_ids=sorted(new), transcript=transcript)
