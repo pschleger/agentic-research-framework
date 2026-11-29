@@ -19,6 +19,10 @@ TRANSITIONS: dict[tuple[str, str], str] = {
     ("open", "known"): "prior_art_reference",
     ("open", "closed"): "reproducible_blocker",
     ("open", "expired"): "timebox_elapsed",
+    # A defect reproduced after verification: the attempt leaves verified as
+    # it could have left review.
+    ("verified", "open"): "check_failed_or_defect",
+    ("verified", "refuted"): "refuted_by_coordinator",
     ("verified", "accepted"): "human_owner_only",
 }
 
@@ -85,7 +89,8 @@ def check(view, attempt: dict[str, Any], to_state: str, evidence: dict[str, Any]
                      "no referees assigned")
 
     elif guard == "check_failed_or_defect":
-        _require(actor.role == "service", "only the ledger service reopens an attempt in review")
+        _require(actor.role == "service",
+                 "only the ledger service reopens an attempt in review or verified")
         failed = any(bound_to_current(view, attempt, c) and c["verdict"] != "accepted"
                      for c in view.query("CheckRun", attempt_id=attempt["id"]))
         _require(failed or has_reproduced_defect(view, attempt),
@@ -117,6 +122,9 @@ def check(view, attempt: dict[str, Any], to_state: str, evidence: dict[str, Any]
         target = view.get("Target", attempt["target_id"])
         _require(target["role"] != "branch" or bool(target.get("approved_by")),
                  "the branch target has not been approved by the human owner")
+        _require(not has_reproduced_defect(view, attempt),
+                 "a reproduced defect stands against the current revision; the coordinator "
+                 "refutes the attempt or frees it for revision")
 
 
 def binding_rule(view, attempt: dict[str, Any]) -> None:

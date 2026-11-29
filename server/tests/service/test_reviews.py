@@ -217,3 +217,46 @@ def test_assign_revision_reopens_after_reproduced_defect(svc, review_run):
     assert stored["state"] == "open" and stored["claimed_by"] is None
     svc.my_brief(W2, attempt)
     assert svc.submit_candidate(W2, attempt, b"6", "revised", "cat candidate")["revision"] == 2
+
+
+def verified_with_defect(svc, run):
+    """An attempt verified on two passing reviews and a check, against which
+    a referee then files a defect that the service reproduces."""
+    attempt, _ = in_review(svc, run)
+    for referee in (R1, R2):
+        svc.my_assignment(referee, attempt)
+        svc.submit_review(referee, attempt, "pass")
+    assert svc.request_check(COORD, attempt)["state"] == "verified"
+    assert svc.file_defect(R1, attempt, "the integer is the trace", b"7")["reproduced"] is True
+    return attempt
+
+
+def test_defect_reproduced_after_verification_stops_acceptance(svc, review_run):
+    attempt = verified_with_defect(svc, review_run)
+    with pytest.raises(GuardError, match="reproduced defect"):
+        svc.accept_result(OWNER, attempt)
+    assert state(svc, attempt) == "verified"
+    assert svc.close_attempt(COORD, attempt, "refuted", {}) == "refuted"
+
+
+def test_verified_attempt_with_a_reproduced_defect_is_freed_for_revision(svc, review_run):
+    attempt = verified_with_defect(svc, review_run)
+    svc.assign_revision(COORD, attempt)
+    stored = svc.ledger.get("Attempt", attempt)
+    assert stored["state"] == "open" and stored["claimed_by"] is None
+    svc.my_brief(W2, attempt)
+    assert svc.submit_candidate(W2, attempt, b"6", "revised", "cat candidate")["revision"] == 2
+
+
+def test_verified_attempt_without_a_defect_is_neither_refuted_nor_reopened(svc, review_run):
+    attempt, _ = in_review(svc, review_run)
+    for referee in (R1, R2):
+        svc.my_assignment(referee, attempt)
+        svc.submit_review(referee, attempt, "pass")
+    assert svc.request_check(COORD, attempt)["state"] == "verified"
+    with pytest.raises(GuardError, match="reproduced defect"):
+        svc.close_attempt(COORD, attempt, "refuted", {})
+    with pytest.raises(GuardError):
+        svc.assign_revision(COORD, attempt)
+    assert state(svc, attempt) == "verified"
+    assert svc.accept_result(OWNER, attempt) == "accepted"

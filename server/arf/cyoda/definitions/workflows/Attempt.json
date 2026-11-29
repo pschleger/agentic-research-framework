@@ -85,6 +85,22 @@
     "verified": {
       "transitions": [
         {
+          "name": "to_open",
+          "next": "open",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        },
+        {
+          "name": "to_refuted",
+          "next": "refuted",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        },
+        {
           "name": "to_accepted",
           "next": "accepted",
           "manual": true,

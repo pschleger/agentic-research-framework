@@ -262,10 +262,12 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
                          "authors disagree.",
      _schema({"target_id": STRING}),
      lambda s, a, x, _: s.compare_checkers(a, x["target_id"])),
-    ("close_attempt", "Move an attempt to closed, known or refuted with evidence.",
+    ("close_attempt", "Move an open attempt to closed or known with evidence, or an attempt "
+                      "in review or verified to refuted on a reproduced defect.",
      _schema({"attempt_id": STRING, "to": STRING, "evidence": OBJECT}),
      lambda s, a, x, _: s.close_attempt(a, x["attempt_id"], x["to"], x["evidence"])),
-    ("assign_revision", "Free an attempt for a new worker to revise.",
+    ("assign_revision", "Free an attempt for a new worker to revise; one in review or "
+                        "verified is reopened on a reproduced defect.",
      _schema({"attempt_id": STRING}),
      lambda s, a, x, _: s.assign_revision(a, x["attempt_id"])),
     ("usage", "Show a run's token usage and wall-clock time by role.",

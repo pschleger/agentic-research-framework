@@ -143,6 +143,7 @@ The states and guards are those in the brief, section 4, with these rules for wh
 - **A check that does not pass.** The server moves the attempt `in_review → open` when a CheckRun for the current revision is not `accepted`. A counterexample verdict also creates a reproduced Defect. For `unmet`, the CheckRun is the evidence.
 - **Revising.** Workers loop on `self_check` within their own lifetime. After an official check, the coordinator either closes the attempt or assigns a new worker to revise it. The binding rule's author clause covers every revision's author.
 - **Refuting.** `in_review → refuted` is the coordinator's.
+- **A defect after verification.** A referee can file a defect against an attempt that is already verified. Once the server has reproduced it, the owner cannot accept the attempt (`verified → accepted` requires that no reproduced defect stands against the current revision), and the attempt leaves `verified` by the two ways it could have left review: the coordinator refutes it (`verified → refuted`), or frees it for a new worker to revise, for which the server reopens it (`verified → open`).
 - **Timeboxes.** `open_attempt` takes an optional timebox in minutes, which the worker sees in its brief. When it elapses on an attempt that is still open, the server itself moves the attempt to `expired` and releases the claim, under the same lock and guards as every other transition. Cyoda does not fire it, so the file ledger and Cyoda see the same events.
 
 ### Export and audit

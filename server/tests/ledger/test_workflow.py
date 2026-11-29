@@ -99,6 +99,58 @@ def test_refute_needs_coordinator_and_reproduced_defect(zero):
     assert led.transition(att, "refuted", {}, COORD) == "refuted"
 
 
+def verified(led, att):
+    rev, digest = in_review(led, att)
+    led.create("CheckRun", checkrun_fields(att, rev, digest), SERVICE)
+    assert led.transition(att, "verified", {}, SERVICE) == "verified"
+    return rev
+
+
+def test_defect_reproduced_after_verification_stops_acceptance(zero):
+    led, _, _, att = zero
+    rev = verified(led, att)
+    defect = add_defect(led, att, rev, reproduce=False)
+    led.mark_reproduced(defect, SERVICE)
+    with pytest.raises(GuardError, match="reproduced defect"):
+        led.transition(att, "accepted", {}, OWNER)
+    assert led.get("Attempt", att)["state"] == "verified"
+
+
+def test_unreproduced_defect_does_not_stop_acceptance(zero):
+    led, _, _, att = zero
+    add_defect(led, att, verified(led, att), reproduce=False)
+    assert led.transition(att, "accepted", {}, OWNER) == "accepted"
+
+
+def test_verified_attempt_leaves_for_refuted_or_open_only_with_a_reproduced_defect(zero):
+    led, _, _, att = zero
+    rev = verified(led, att)
+    for to, actor in (("refuted", COORD), ("open", SERVICE)):
+        with pytest.raises(GuardError, match="reproduced defect"):
+            led.transition(att, to, {}, actor)
+    add_defect(led, att, rev)
+    # The same actors as from in_review: the coordinator refutes, the service reopens.
+    for to, actor in (("refuted", SERVICE), ("refuted", WORKER), ("open", COORD),
+                      ("open", WORKER)):
+        with pytest.raises(GuardError):
+            led.transition(att, to, {}, actor)
+    assert led.get("Attempt", att)["state"] == "verified"
+
+
+def test_coordinator_refutes_a_verified_attempt_with_a_reproduced_defect(zero):
+    led, _, _, att = zero
+    add_defect(led, att, verified(led, att))
+    assert led.transition(att, "refuted", {}, COORD) == "refuted"
+
+
+def test_service_reopens_a_verified_attempt_with_a_reproduced_defect(ledgers):
+    led, _, _, att = build(ledgers, required_reviews=0, name="reopened")
+    add_defect(led, att, verified(led, att))
+    assert led.transition(att, "open", {}, SERVICE) == "open"
+    # The log replays, and on Cyoda the entity followed the workflow's edge.
+    assert ledgers.reopen(led).get("Attempt", att)["state"] == "open"
+
+
 def test_referee_cannot_mark_defect_reproduced(zero):
     led, _, _, att = zero
     rev, _ = in_review(led, att)

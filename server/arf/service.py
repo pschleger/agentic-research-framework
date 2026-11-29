@@ -417,10 +417,11 @@ class LedgerService:
 
     @tool("coordinator")
     def assign_revision(self, actor: Actor, attempt_id: str) -> None:
-        """Free an attempt for a new worker to revise. An attempt in review is
-        reopened first, which needs a reproduced defect or a failed check."""
+        """Free an attempt for a new worker to revise. An attempt in review or
+        verified is reopened first, which needs a reproduced defect or a
+        failed check."""
         att = self._get("Attempt", attempt_id)
-        if att["state"] == "in_review":
+        if att["state"] in ("in_review", "verified"):
             self.ledger.transition(attempt_id, "open", {}, SERVICE)
         self.ledger.release_attempt(attempt_id, actor)
 

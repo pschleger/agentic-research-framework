@@ -141,7 +141,9 @@ Long runs produce more attempts and artifacts than a coordinator's context can h
 | open → known | A source reference showing prior art |
 | open → closed | A reproducible blocker |
 | open → expired | Timebox elapsed |
-| verified → accepted | Manual only, by the human owner |
+| verified → refuted | A reproduced Defect filed after verification, and the coordinator closes the route |
+| verified → open | A reproduced Defect filed after verification, and the attempt is freed for revision |
+| verified → accepted | Manual only, by the human owner, and only while no reproduced Defect stands against the current revision |
 
 **Binding rule.** At the moment of promotion to verified, a passing CheckRun and the required Reviews must all match the attempt as it stands:
 
