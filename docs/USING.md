@@ -39,7 +39,8 @@ This installs the framework with `uv tool install` and then runs `arf setup`, wh
 4. writes the configuration file, `config.toml`, in the data directory, with the path of the `cyoda` binary it found;
 5. provisions a local Cyoda instance in the data directory: a signing key, a client for the ledger server with its secret, and the ledger's models and workflows. It starts the instance to do so and stops it again;
 6. records `exec_path`, the directories on which the server finds the programs a checker's command names, such as `python3`: `/usr/bin`, `/bin`, `/usr/sbin` and `/sbin`;
-7. prints the data directory, the `cyoda` binary, the location of the installed code, the plugin's location and the `exec_path` directories.
+7. records `session_executable`, where the executable of Claude Code lies: the directory of the file that `claude` on your `PATH` really is. The server accepts as a session only a process that runs an executable from there. If no `claude` is on your `PATH`, setup stops and asks for the location;
+8. prints the data directory, the `cyoda` binary, the location of the installed code, the plugin's location, the `exec_path` directories and the session executable's location.
 
 Running setup again is safe: it keeps what is provisioned. While the ledger server runs, setup leaves its Cyoda instance alone. If the server runs on the file store, setup stops and asks you to run `arf stop` first.
 
@@ -57,6 +58,12 @@ bin/arf-setup --exec-path /opt/homebrew/bin --session-command my-sandbox claude
 
 The server never uses the `PATH` of the shell you start `arf` in to find a checker's programs, so a virtualenv that happens to be active, or a project directory on your `PATH`, cannot supply the interpreter a check runs.
 
+If Claude Code on your machine runs under another program, for example an npm install that runs under `node`, name the executable the Claude process really runs, or a directory that holds it, with `--session-executable`, once for each:
+
+```
+bin/arf-setup --session-executable /opt/homebrew/bin/node --session-command claude
+```
+
 If the installer says that its directory is not on your `PATH`, run `uv tool update-shell` and open a new terminal.
 
 The installed copy is the code that runs, not your checkout. A checkout is writable from inside a session that works on it, so running it would let an agent change the server. Run `bin/arf-setup` again to install a new version.
@@ -68,6 +75,7 @@ Settings worth knowing:
 - `store` in `config.toml` says where the ledger is kept: `cyoda`, the default, or `file`, a plain event log that needs no Cyoda. `arf setup --store file` (or `--store cyoda`) sets it. A new store starts empty: runs recorded in the other store stay there.
 - `cyoda_http_port`, `cyoda_grpc_port` and `cyoda_admin_port` in `config.toml` are the Cyoda instance's ports, `47616`, `47617` and `47618` by default, all on `127.0.0.1`.
 - `exec_path` in `config.toml` lists the directories on which checkers and reproduce commands find their programs. `arf setup --exec-path DIR` sets it; setup run without the option keeps it.
+- `session_executable` in `config.toml` lists where the session's executable lies: files, or directories that hold it. `arf setup --session-executable PATH` sets it; setup run without the option keeps it. A session whose Claude process runs an executable from elsewhere is refused by the server, so run `arf setup --session-executable PATH` after moving Claude Code.
 - `cyoda_path` in `config.toml` is the `cyoda` binary the server runs. Setup records it, and the server never looks `cyoda` up on `PATH`. After moving or upgrading `cyoda`, run `arf setup` again.
 
 ## Where the data lives
@@ -101,7 +109,7 @@ The launcher:
 1. starts the ledger server if it is not already running. On the Cyoda store the server starts Cyoda as its own child process, and stops it when it stops;
 2. registers each pack in the project's `packs/` directory with the server;
 3. runs your session command with the plugin loaded;
-4. tells the server which process it started, so that the server accepts calls from that session and from nothing else.
+4. tells the server which process it started, so that the server accepts calls from that session and from nothing else: the Claude process in the tree the launcher started, known by its executable, and no other process in that tree, such as a hook, an MCP server or a shell command that Claude starts.
 
 If a pack's files differ from the copy the server registered earlier, the launcher lists the changes and asks before registering the new version.
 
@@ -198,7 +206,8 @@ If your session command starts Claude in a sandbox that denies access to the dat
 
 - grants no access to the data directory;
 - grants read access, but not write access, to the installed code, which includes the `cyoda` binary;
-- grants no write access to the `exec_path` directories. The server runs a checker's interpreter from them, so a program an agent could put there would decide verdicts.
+- grants no write access to the `exec_path` directories. The server runs a checker's interpreter from them, so a program an agent could put there would decide verdicts;
+- grants no write access to the session executable's location. The server takes a process that runs an executable from there for the session, so a program an agent could put there could act as the session.
 
 `arf setup` prints all of these paths.
 

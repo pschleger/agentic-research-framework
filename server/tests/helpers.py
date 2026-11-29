@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from arf import config, sandbox
+from arf import config, identity, sandbox
 from arf.cyoda.client import MODEL_VERSION
 from arf.cyoda.instance import MODELS, CyodaInstance
 from arf.cyoda.ledger import CyodaLedger, LedgerHalted
@@ -32,10 +32,18 @@ PYTHON_DIRECTORIES = _python_directories()
 EXEC_PATH = PYTHON_DIRECTORIES + [d for d in sandbox.DEFAULT_EXEC_PATH
                                   if d not in PYTHON_DIRECTORIES]
 
+# Where the executable of a stand-in session lies: stand-ins run under the
+# tests' interpreter, whose process image the operating system names.
+SESSION_EXECUTABLE = [os.path.dirname(os.path.realpath(
+    identity.process_info(os.getpid()).path))]
+
+
 def server_config(data_dir, *values, **named) -> config.Config:
     """A configuration for a server the tests start: `config.Config` with the
-    tests' program directories."""
-    return config.Config(data_dir, *values, **{"exec_path": list(EXEC_PATH), **named})
+    tests' program directories, and the tests' interpreter as the session's
+    executable."""
+    return config.Config(data_dir, *values, **{
+        "exec_path": list(EXEC_PATH), "session_executable": list(SESSION_EXECUTABLE), **named})
 
 
 # (C): tests that run a local cyoda-go instance.

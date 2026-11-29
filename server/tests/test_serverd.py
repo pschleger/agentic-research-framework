@@ -21,8 +21,8 @@ import pytest
 from arf import config, control, identity, sandbox
 from arf.ledger import FileLedger
 
-from helpers import (EXEC_PATH, TOY, free_ports, needs_cyoda, path_without_cyoda,
-                     server_config, stop_recorded_cyoda)
+from helpers import (EXEC_PATH, SESSION_EXECUTABLE, TOY, free_ports, needs_cyoda,
+                     path_without_cyoda, server_config, stop_recorded_cyoda)
 from ledger_client import Client, free_port
 
 
@@ -98,9 +98,12 @@ def configure(data_dir: Path, port: int, store: str | None = "file") -> None:
         assert done.returncode == 0, done.stdout + done.stderr
 
 
-def setup(data_dir: Path, *args: str, env=None) -> subprocess.CompletedProcess:
-    """Run `arf setup ARGS` on `data_dir`, with no terminal."""
-    return subprocess.run([sys.executable, "-m", "arf.launcher", "setup", *args],
+def setup(data_dir: Path, *args: str, env=None,
+          session_executable=SESSION_EXECUTABLE) -> subprocess.CompletedProcess:
+    """Run `arf setup ARGS` on `data_dir`, with no terminal, naming the tests'
+    interpreter as the session's executable unless `session_executable` is None."""
+    named = [arg for path in session_executable or () for arg in ("--session-executable", path)]
+    return subprocess.run([sys.executable, "-m", "arf.launcher", "setup", *named, *args],
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
                           env={**os.environ, "ARF_DATA_DIR": str(data_dir), **(env or {})})
 
@@ -198,6 +201,17 @@ def test_status_over_the_control_socket(server, packs_root):
                                    "run": None}]
     assert server.control("unregister_session", session=session) == {}
     assert server.control("status")["sessions"] == []
+
+
+def test_a_session_is_not_registered_without_a_session_executable(launch, data_dir):
+    config.save(server_config(data_dir, free_port(), ["claude"], "file", session_executable=[]))
+    server = launch(port=config.load(data_dir).port)
+    refused = server.control("register_session", root_pid=os.getpid(), project="/x")
+    assert "names no session_executable" in refused["error"] and "arf setup" in refused["error"]
+    assert server.control("status")["sessions"] == []
+    # What setup records applies to the next registration, with no restart.
+    assert setup(data_dir, "--store", "file").returncode == 0
+    assert "session" in server.control("register_session", root_pid=os.getpid(), project="/x")
 
 
 def test_control_errors_are_replies(server):
@@ -476,6 +490,7 @@ def test_session_and_pack_registration_do_not_wait_for_a_check(tmp_path, packs_r
     data = tmp_path / "data"
     packs = PackRegistry(data)
     service = LedgerService(FileLedger(data / "ledger"), packs)
+    config.save(server_config(data, 47615, [], "file"))
     handle = control_handler(data, 47615, service, SessionRegistry(data / "sessions.json"),
                              packs, LedgerStore(data, config.Config(data, store="file")),
                              lambda: None)

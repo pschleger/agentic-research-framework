@@ -19,7 +19,7 @@ from arf.ledger import FileLedger
 from arf.reports import ReportStore
 from arf.service import LedgerService
 
-from helpers import EXEC_PATH
+from helpers import EXEC_PATH, SESSION_EXECUTABLE
 from ledger_client import Client, free_port
 
 
@@ -45,7 +45,7 @@ def server(tmp_path, registry):
     service = LedgerService(FileLedger(data_dir / "ledger"), registry, hidden=[data_dir],
                             exec_path=EXEC_PATH)
     sessions = SessionRegistry(data_dir / "sessions.json")
-    session = sessions.register(os.getpid(), project)
+    session = sessions.register(os.getpid(), project, SESSION_EXECUTABLE)
     port = free_port()
     app = build_app(service, sessions, ReportStore(wait_s=0.5), port, data_dir)
     runner = uvicorn.Server(uvicorn_config(app, port, log_level="warning"))
@@ -76,7 +76,8 @@ def client(server):
 def another_process(server):
     """Send `(method, path, json body)` requests, with any extra `headers`,
     from a child of the test process, which descends from the registered root
-    but is not the session's process, and return the status codes."""
+    and runs the same executable below it, so it is not the session's process,
+    and return the status codes."""
     return lambda requests, headers=None: _from_another_process(server.url, requests,
                                                                 headers or {})
 

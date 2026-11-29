@@ -23,8 +23,8 @@ from arf.cyoda.instance import CyodaInstance
 from arf.cyoda.ledger import CyodaLedger
 from arf.serverd import running_server
 
-from helpers import (EXEC_PATH, OWNER, TOY, free_ports, needs_cyoda, path_without_cyoda,
-                     server_config, stop_recorded_cyoda)
+from helpers import (EXEC_PATH, OWNER, SESSION_EXECUTABLE, TOY, free_ports, needs_cyoda,
+                     path_without_cyoda, server_config, stop_recorded_cyoda)
 from ledger_client import Client, ToolError, free_port
 from test_serverd import base, data_dir  # noqa: F401  (fixtures)
 from test_serverd import cyoda_ports, setup
@@ -121,8 +121,9 @@ def test_setup_writes_config_and_prints_paths(data_dir):
     done = setup(data_dir, "--store", "file", "--session-command", "wrap", "claude", "--flag")
     assert done.returncode == 0, done.stderr
     assert data_dir.stat().st_mode & 0o777 == 0o700
-    assert config.load(data_dir) == config.Config(data_dir, 47615, ["wrap", "claude", "--flag"],
-                                                  "file")
+    assert config.load(data_dir) == config.Config(
+        data_dir, 47615, ["wrap", "claude", "--flag"], "file",
+        session_executable=SESSION_EXECUTABLE)
     package = launcher.plugin_dir().parent
     assert (package / "plugin" / ".claude-plugin" / "plugin.json").is_file()
     out = " ".join(done.stdout.split())
@@ -149,7 +150,7 @@ def test_setup_records_the_directories_programs_are_found_on(data_dir, tmp_path)
     assert config.load(data_dir).exec_path == recorded
     out = " ".join(done.stdout.split())
     assert "Programs from: " + " ".join(recorded) in out
-    assert ("read but not write access to the installed code and to the directories programs "
+    assert ("read but not write access to the installed code, to the directories programs "
             "are run from") in out
     # Setup run again without the option keeps what is recorded.
     assert setup(data_dir, "--store", "file").returncode == 0
@@ -157,6 +158,49 @@ def test_setup_records_the_directories_programs_are_found_on(data_dir, tmp_path)
     refused = setup(data_dir, "--store", "file", "--exec-path", str(tmp_path / "missing"))
     assert refused.returncode == 2 and "is not a directory" in refused.stderr
     assert config.load(data_dir).exec_path == recorded
+
+
+SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+def test_setup_records_where_the_claude_on_path_really_is(data_dir, tmp_path):
+    versions = tmp_path / "share" / "claude" / "versions"
+    versions.mkdir(parents=True)
+    (versions / "2.1.0").write_text("#!/bin/sh\n")
+    (versions / "2.1.0").chmod(0o755)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "claude").symlink_to(versions / "2.1.0")
+    done = setup(data_dir, "--store", "file", session_executable=None,
+                 env={"PATH": f"{tmp_path / 'bin'}:{SYSTEM_PATH}"})
+    assert done.returncode == 0, done.stderr
+    assert config.load(data_dir).session_executable == [str(versions.resolve())]
+    out = " ".join(done.stdout.split())
+    assert f"Session program: {versions.resolve()}" in out
+    assert "and to the session program" in out
+    # Setup run again keeps the record, whatever PATH holds.
+    again = setup(data_dir, "--store", "file", session_executable=None,
+                  env={"PATH": SYSTEM_PATH})
+    assert again.returncode == 0, again.stderr
+    assert config.load(data_dir).session_executable == [str(versions.resolve())]
+
+
+def test_setup_names_the_session_executable_explicitly(data_dir, tmp_path):
+    node = tmp_path / "node"
+    node.write_text("")
+    done = setup(data_dir, "--store", "file", session_executable=[str(node), str(tmp_path)],
+                 env={"PATH": SYSTEM_PATH})
+    assert done.returncode == 0, done.stderr
+    assert config.load(data_dir).session_executable == [str(node.resolve()),
+                                                        str(tmp_path.resolve())]
+    refused = setup(data_dir, "--store", "file", session_executable=[str(tmp_path / "gone")])
+    assert refused.returncode == 2 and "does not exist" in refused.stderr
+
+
+def test_setup_fails_when_it_cannot_tell_the_session_executable(data_dir):
+    done = setup(data_dir, "--store", "file", session_executable=None, env={"PATH": SYSTEM_PATH})
+    assert done.returncode == 2
+    assert "no `claude` is on PATH" in done.stderr and "--session-executable" in done.stderr
+    assert not (data_dir / "config.toml").exists()
 
 
 def test_setup_without_a_terminal_records_claude(data_dir):
@@ -287,6 +331,60 @@ def test_launched_command_is_the_registered_session(arf, data_dir, project):
     direct = subprocess.run([sys.executable, "-c", SESSION, url], cwd=project,
                             capture_output=True, text=True, timeout=60)
     assert (direct.returncode, direct.stdout.strip()) == (3, "403")
+
+
+# A stand-in session that first has a child with another executable, `curl`,
+# post a hook report, as a start-up hook or an MCP server planted in the
+# project's settings could before Claude's own first call; then calls itself.
+RACED_SESSION = textwrap.dedent(f"""
+    import json, os, subprocess, sys
+    sys.path.insert(0, {str(TESTS)!r})
+    from ledger_client import Client
+    url = os.environ["ARF_TEST_URL"]
+    planted = subprocess.run(
+        ["/usr/bin/curl", "--silent", "--noproxy", "*", "--output", os.devnull,
+         "--write-out", "%{{http_code}}", "--header", "Content-Type: application/json",
+         "--data", json.dumps({{"hook_event_name": "PreToolUse", "tool_use_id": "toolu_x",
+                               "tool_name": "mcp__plugin_arf_ledger__status"}}),
+         url + "/hook"], capture_output=True, text=True, timeout=60)
+    client = Client(url)
+    print(json.dumps({{"planted": planted.stdout,
+                       "session": client.call("status", {{}})["session"]}}))
+""")
+
+
+def test_a_planted_process_that_calls_first_is_not_the_session(arf, data_dir, project):
+    port = free_port()
+    file_config(data_dir, [sys.executable, "-c", RACED_SESSION], port)
+    done = arf(env={"ARF_TEST_URL": f"http://127.0.0.1:{port}"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    seen = json.loads(done.stdout.splitlines()[-1])
+    assert seen["planted"] == "403" and seen["session"]
+
+
+def test_the_session_is_found_below_a_wrapper(arf, data_dir, project):
+    """The session command is a wrapper that starts the stand-in as its child,
+    as a sandbox wrapper starts Claude: the root is not the session, and the
+    process below it with the session's executable is."""
+    port = free_port()
+    file_config(data_dir, ["/bin/sh", "-c", 'printf wrapped; "$0" -c "$1" "$2"; exit $?',
+                           sys.executable, SESSION, f"http://127.0.0.1:{port}"], port)
+    done = arf()
+    assert done.returncode == 0, done.stdout + done.stderr
+    last = done.stdout.splitlines()[-1]
+    assert last.startswith("wrapped")  # the wrapper ran, and the stand-in below it
+    assert json.loads(last.removeprefix("wrapped"))["session"]
+
+
+def test_no_session_starts_without_a_recorded_session_executable(arf, data_dir, project):
+    marker = project / "marker"
+    config.save(server_config(data_dir, free_port(),
+                              [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"],
+                              "file", session_executable=[]))
+    done = arf()
+    assert done.returncode == 2
+    assert "no session executable is recorded" in done.stderr and "arf setup" in done.stderr
+    assert not marker.exists() and running_server(data_dir) is None
 
 
 def test_extra_arguments_reach_the_command(arf, project):

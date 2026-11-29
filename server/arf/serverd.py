@@ -5,8 +5,9 @@ in the data directory, and expires attempts past their timebox every 30
 seconds. The data directory (`ARF_DATA_DIR`, or `~/.local/share/arf`) is the
 owner's alone and holds:
 
-    config.toml     port, session command, ledger store, the cyoda binary and the
-                    directories programs are found on
+    config.toml     port, session command, ledger store, the cyoda binary, the
+                    directories programs are found on and where the session's
+                    executable lies
     cyoda/          the local Cyoda instance: its database, keys, client secret and log
     ledger/         artifact bytes (artifacts/), and the file ledger's events.jsonl
     packs/          registered pack copies
@@ -209,7 +210,14 @@ def control_handler(data_dir: Path, port: int, service: LedgerService,
         root_pid = m.get("root_pid")
         if not isinstance(root_pid, int) or isinstance(root_pid, bool):
             raise ValueError("register_session needs root_pid as an integer")
-        return {"session": sessions.register(root_pid, _absolute(m, "project")).id}
+        # Read at each registration, so what `arf setup` records applies to
+        # the next session without a restart.
+        executables = config.load(data_dir).session_executable
+        if not executables:
+            raise ValueError(f"{data_dir / config.FILE_NAME} names no session_executable, so "
+                             "no process can be told to be the session; run `arf setup`")
+        return {"session": sessions.register(root_pid, _absolute(m, "project"),
+                                             executables).id}
 
     def unregister_session(m: dict) -> dict:
         sessions.unregister(_text(m, "session"))

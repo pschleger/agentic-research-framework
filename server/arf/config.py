@@ -5,9 +5,10 @@ the registered pack copies, held-out data, the session registry and the
 control socket. The configuration file in it names the port the server
 listens on, the owner's session command that the launcher runs, the ledger
 store (`cyoda`, the default, or `file`), the `cyoda` binary that `arf setup`
-found, the three ports of the local Cyoda instance, and `exec_path`, the
+found, the three ports of the local Cyoda instance, `exec_path`, the
 directories on which the programs the server runs (checkers and reproduce
-commands) find theirs.
+commands) find theirs, and `session_executable`, the path prefixes under
+which the executable of a session's Claude process lies.
 """
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ class Config:
     cyoda_grpc_port: int = CYODA_PORTS["cyoda_grpc_port"]
     cyoda_admin_port: int = CYODA_PORTS["cyoda_admin_port"]
     exec_path: list[str] = field(default_factory=lambda: list(DEFAULT_EXEC_PATH))
+    session_executable: list[str] = field(default_factory=list)
 
 
 def data_dir() -> Path:
@@ -80,7 +82,8 @@ def load(data_dir: Path) -> Config:
     if not exec_path:
         raise ValueError(f"{path}: exec_path must name at least one directory")
     return Config(Path(data_dir), ports.pop("port"), command, store, cyoda_path, **ports,
-                  exec_path=exec_path)
+                  exec_path=exec_path,
+                  session_executable=_directories(path, values, "session_executable", []))
 
 
 def _directories(path: Path, values: dict, name: str, default: list[str]) -> list[str]:
@@ -120,6 +123,8 @@ def save(config: Config) -> None:
     for name in CYODA_PORTS:
         text += f"{name} = {int(getattr(config, name))}\n"
     text += f"exec_path = [{', '.join(_string(d) for d in config.exec_path)}]\n"
+    text += ("session_executable = "
+             f"[{', '.join(_string(e) for e in config.session_executable)}]\n")
     path = config.data_dir / FILE_NAME
     partial = path.with_name(FILE_NAME + ".partial")
     partial.write_text(text, encoding="utf-8")

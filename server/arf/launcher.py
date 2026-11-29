@@ -2,7 +2,8 @@
 session and to manage the ledger server.
 
     arf [-- ARGS...]                  start a session in the current directory
-    arf setup [--store cyoda|file] [--exec-path DIR]... [--session-command CMD...]
+    arf setup [--store cyoda|file] [--exec-path DIR]... [--session-executable PATH]...
+              [--session-command CMD...]
     arf status | arf stop | arf reopen
     arf pack add PATH [--accept-changes]
     arf heldout import PACK PATH
@@ -12,7 +13,8 @@ Starting a session makes sure the ledger server is running (starting
 `arf-server` detached when it is not), offers each pack under `./packs` to it,
 runs the owner's session command with `--plugin-dir` naming the plugin and any
 ARGS after it, and tells the server over the control socket which process it
-started, so that process's Claude is the session. The plugin reaches a session
+started, so that process's Claude is the session: the process in that tree
+whose executable lies where `arf setup` recorded the session's to be. The plugin reaches a session
 only this way; it is never enabled in Claude Code's settings.
 """
 from __future__ import annotations
@@ -240,6 +242,9 @@ def launch(extra: list[str]) -> int:
     if not settings.session_command:
         raise LaunchError(f"no session command is configured in "
                           f"{settings.data_dir / config.FILE_NAME}; run `arf setup`", 2)
+    if not settings.session_executable:
+        raise LaunchError(f"no session executable is recorded in "
+                          f"{settings.data_dir / config.FILE_NAME}; run `arf setup`", 2)
     ensure_server(settings)
     project = Path.cwd()
     packs = project / "packs"
@@ -371,14 +376,37 @@ def _exec_path(given: list[str] | None, configured: list[str]) -> list[str]:
     return list(dict.fromkeys([*found, *sandbox.DEFAULT_EXEC_PATH]))
 
 
+def _session_executable(given: list[str] | None, configured: list[str]) -> list[str]:
+    """The path prefixes to record as `session_executable`: the given ones;
+    else the configured ones; else the directory of the file that `claude` on
+    PATH really is. For a native install that directory holds every version,
+    so the record stays right when Claude updates itself."""
+    if given:
+        missing = [path for path in given if not os.path.exists(path)]
+        if missing:
+            raise LaunchError(f"--session-executable {missing[0]} does not exist", 2)
+        return list(dict.fromkeys(os.path.realpath(path) for path in given))
+    if configured:
+        return configured
+    claude = shutil.which("claude")
+    if claude is None:
+        raise LaunchError(
+            "cannot tell where the session's Claude executable lies: no `claude` is on PATH. "
+            "Name the executable the session's Claude process runs, or a directory that "
+            "holds it, with `arf setup --session-executable PATH`", 2)
+    return [os.path.dirname(os.path.realpath(claude))]
+
+
 def setup(command: list[str] | None, store: str | None = None,
-          exec_path: list[str] | None = None) -> int:
+          exec_path: list[str] | None = None,
+          session_executable: list[str] | None = None) -> int:
     """Create the data directory, record the session command, the ledger
-    store and the directories programs are found on, and provision Cyoda when
-    the store is `cyoda`."""
+    store, the directories programs are found on and where the session's
+    executable lies, and provision Cyoda when the store is `cyoda`."""
     settings = _settings()
     store = store or settings.store
     exec_path = _exec_path(exec_path, settings.exec_path)
+    session_executable = _session_executable(session_executable, settings.session_executable)
     cyoda = _find_cyoda() if store == "cyoda" else settings.cyoda_path
     if command is None:
         default = settings.session_command or DEFAULT_SESSION_COMMAND
@@ -392,7 +420,8 @@ def setup(command: list[str] | None, store: str | None = None,
     if not command:
         raise LaunchError("--session-command needs a command", 2)
     settings = dataclasses.replace(settings, session_command=command, store=store,
-                                   cyoda_path=cyoda, exec_path=exec_path)
+                                   cyoda_path=cyoda, exec_path=exec_path,
+                                   session_executable=session_executable)
     provisioned = None
     if store == "cyoda" and running_server(settings.data_dir) is not None:
         provisioned = _provisioned_for_server(settings)  # before anything is written
@@ -411,9 +440,11 @@ def setup(command: list[str] | None, store: str | None = None,
     print("Installed code:  " + "\n                 ".join(str(p) for p in code))
     print(f"Plugin:          {plugin_dir()}")
     print("Programs from:   " + "\n                 ".join(exec_path))
+    print("Session program: " + "\n                 ".join(session_executable))
     print("A session's sandbox must not grant access to the data directory, and must grant "
-          "read but not write access to the installed code and to the directories programs "
-          "are run from: the server finds a checker's interpreter there.")
+          "read but not write access to the installed code, to the directories programs "
+          "are run from (the server finds a checker's interpreter there) and to the session "
+          "program (the server takes a process that runs it for the session).")
     return 0
 
 
@@ -504,9 +535,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--exec-path", action="append", metavar="DIR",
                    help="a directory holding programs a pack's checker needs, found ahead of "
                         "the system's (repeatable)")
+    p.add_argument("--session-executable", action="append", metavar="PATH",
+                   help="the executable the session's Claude process runs, or a directory "
+                        "that holds it (repeatable; default: where `claude` on PATH lies)")
     p.add_argument("--session-command", nargs=argparse.REMAINDER, metavar="CMD",
                    help="the command that starts Claude, with its arguments (last option)")
-    p.set_defaults(handler=lambda a: setup(a.session_command, a.store, a.exec_path))
+    p.set_defaults(handler=lambda a: setup(a.session_command, a.store, a.exec_path,
+                                           a.session_executable))
     commands.add_parser("status", help="show the ledger server's state").set_defaults(
         handler=_status)
     commands.add_parser("stop", help="stop the ledger server").set_defaults(handler=_stop)

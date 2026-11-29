@@ -12,17 +12,23 @@ from arf.identity import (ProcessInfo, SessionRegistry, linux_process_info, list
                           peer_pid, process_info)
 
 ROOT, WRAPPER, CLAUDE, SHELL, SECOND_CLAUDE, STRANGER = 100, 101, 102, 103, 104, 200
+HOOK, MCP_SERVER = 105, 106
+# Where the session's Claude executable lies, as `arf setup` records it.
+CLAUDE_HOME = ["/opt/claude/versions"]
 
 
 @pytest.fixture
 def tree():
-    """root -> wrapper -> claude -> shell -> second claude, and a process outside the tree."""
+    """root -> wrapper -> claude -> shell -> second claude; a start-up hook
+    and a stdio MCP server that claude started; and a process outside the tree."""
     return {
         ROOT: ProcessInfo(ROOT, 1, 1000.0, "/usr/local/bin/arf-launch"),
         WRAPPER: ProcessInfo(WRAPPER, ROOT, 1001.0, "/usr/local/bin/safehouse"),
-        CLAUDE: ProcessInfo(CLAUDE, WRAPPER, 1002.0, "/usr/local/bin/claude"),
+        CLAUDE: ProcessInfo(CLAUDE, WRAPPER, 1002.0, "/opt/claude/versions/2.1.0"),
         SHELL: ProcessInfo(SHELL, CLAUDE, 1003.0, "/bin/zsh"),
-        SECOND_CLAUDE: ProcessInfo(SECOND_CLAUDE, SHELL, 1004.0, "/usr/local/bin/claude"),
+        SECOND_CLAUDE: ProcessInfo(SECOND_CLAUDE, SHELL, 1004.0, "/opt/claude/versions/2.1.0"),
+        HOOK: ProcessInfo(HOOK, CLAUDE, 1002.5, "/usr/bin/python3"),
+        MCP_SERVER: ProcessInfo(MCP_SERVER, CLAUDE, 1002.6, "/opt/homebrew/bin/node"),
         STRANGER: ProcessInfo(STRANGER, 1, 1005.0, "/usr/bin/curl"),
     }
 
@@ -37,8 +43,8 @@ def registry(state_path, tree):
     return SessionRegistry(state_path, info=tree.get)
 
 
-def test_first_descendant_binds(registry, tmp_path):
-    session = registry.register(ROOT, tmp_path / "project")
+def test_the_claude_process_binds(registry, tmp_path):
+    session = registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     assert session.pid is None
     bound = registry.session_for(CLAUDE)
     assert bound.id == session.id
@@ -47,40 +53,102 @@ def test_first_descendant_binds(registry, tmp_path):
     assert registry.session_for(CLAUDE) == bound
 
 
+def test_planted_process_that_calls_first_is_refused_and_claude_then_binds(registry, tmp_path):
+    """A start-up hook or a stdio MCP server set up in the project's or
+    Claude's settings runs in the launched tree and can reach the server
+    before Claude does. It is not Claude, so it binds nothing."""
+    session = registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
+    for planted in (HOOK, MCP_SERVER, SHELL, WRAPPER, ROOT):
+        assert registry.session_for(planted) is None
+    assert registry.all()[0].pid is None
+    bound = registry.session_for(CLAUDE)
+    assert (bound.id, bound.pid) == (session.id, CLAUDE)
+    for planted in (HOOK, MCP_SERVER, SHELL, WRAPPER, ROOT):
+        assert registry.session_for(planted) is None
+    assert registry.session_for(CLAUDE) == bound
+
+
+def test_claude_under_another_claude_never_binds(registry, tmp_path):
+    """A process with the session's executable whose ancestor in the launched
+    tree has it too is a second Claude, and is refused even when it is the
+    first to call."""
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
+    assert registry.session_for(SECOND_CLAUDE) is None
+    assert registry.all()[0].pid is None
+    assert registry.session_for(CLAUDE).pid == CLAUDE
+    assert registry.session_for(SECOND_CLAUDE) is None
+
+
+def test_a_root_that_is_claude_binds_and_a_claude_below_it_does_not(state_path, tmp_path):
+    tree = {ROOT: ProcessInfo(ROOT, 1, 1000.0, "/opt/claude/versions/2.1.0"),
+            SHELL: ProcessInfo(SHELL, ROOT, 1003.0, "/bin/zsh"),
+            SECOND_CLAUDE: ProcessInfo(SECOND_CLAUDE, SHELL, 1004.0,
+                                       "/opt/claude/versions/2.1.0")}
+    registry = SessionRegistry(state_path, info=tree.get)
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
+    assert registry.session_for(SECOND_CLAUDE) is None
+    assert registry.session_for(ROOT).pid == ROOT
+
+
+@pytest.mark.parametrize("prefixes, binds", [
+    (["/opt/claude/versions/2.1.0"], True),    # the executable itself
+    (["/opt/claude"], True),
+    (["/elsewhere", "/opt/claude/versions"], True),
+    (["/opt/claude/versions/2.1"], False),     # a prefix of the name, not of the path
+    (["/opt/claude/versions/2.1.0/bin"], False),
+    ([], False),
+])
+def test_executable_is_matched_by_whole_path_components(registry, tmp_path, prefixes, binds):
+    registry.register(ROOT, tmp_path / "project", prefixes)
+    assert (registry.session_for(CLAUDE) is not None) is binds
+
+
+def test_executable_is_matched_by_its_real_path(state_path, tmp_path):
+    real = tmp_path / "versions"
+    real.mkdir()
+    (real / "2.1.0").write_text("")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "claude").symlink_to(real / "2.1.0")
+    tree = {ROOT: ProcessInfo(ROOT, 1, 1000.0, str(tmp_path / "bin" / "claude"))}
+    registry = SessionRegistry(state_path, info=tree.get)
+    registry.register(ROOT, tmp_path / "project", [str(real.resolve())])
+    assert registry.session_for(ROOT).pid == ROOT
+
+
 def test_later_descendant_is_refused(registry, tmp_path):
-    registry.register(ROOT, tmp_path / "project")
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     registry.session_for(CLAUDE)
     assert registry.session_for(SHELL) is None
 
 
 def test_second_claude_started_by_an_agent_is_refused(registry, tmp_path):
-    registry.register(ROOT, tmp_path / "project")
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     bound = registry.session_for(CLAUDE)
     assert registry.session_for(SECOND_CLAUDE) is None
     assert registry.session_for(CLAUDE) == bound
 
 
 def test_process_outside_the_tree_is_refused(registry, tmp_path):
-    registry.register(ROOT, tmp_path / "project")
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     assert registry.session_for(STRANGER) is None
     assert registry.session_for(CLAUDE).pid == CLAUDE
 
 
 def test_reused_pid_is_refused(registry, tree, tmp_path):
-    registry.register(ROOT, tmp_path / "project")
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     registry.session_for(CLAUDE)
     tree[CLAUDE] = ProcessInfo(CLAUDE, WRAPPER, 2000.0, "/usr/local/bin/claude")
     assert registry.session_for(CLAUDE) is None
 
 
 def test_a_root_whose_pid_was_reused_binds_nothing(registry, tree, tmp_path):
-    registry.register(ROOT, tmp_path / "project")
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     tree[ROOT] = ProcessInfo(ROOT, 1, 3000.0, "/usr/local/bin/arf-launch")
     assert registry.session_for(CLAUDE) is None
 
 
 def test_registration_survives_reload(registry, state_path, tree, tmp_path):
-    session = registry.register(ROOT, tmp_path / "project")
+    session = registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     registry.attach(session.id, "run-1")
     bound = registry.session_for(CLAUDE)
     reloaded = SessionRegistry(state_path, info=tree.get)
@@ -89,7 +157,7 @@ def test_registration_survives_reload(registry, state_path, tree, tmp_path):
 
 
 def test_dead_root_is_dropped_on_reload(registry, state_path, tree, tmp_path):
-    registry.register(ROOT, tmp_path / "project")
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     registry.session_for(CLAUDE)
     del tree[ROOT]
     assert SessionRegistry(state_path, info=tree.get).session_for(CLAUDE) is None
@@ -98,14 +166,14 @@ def test_dead_root_is_dropped_on_reload(registry, state_path, tree, tmp_path):
 def test_sessions_from_another_boot_are_dropped_on_reload(state_path, tree, tmp_path, monkeypatch):
     monkeypatch.setattr(arf.identity, "boot_id", lambda: "boot-a")
     registry = SessionRegistry(state_path, info=tree.get)
-    registry.register(ROOT, tmp_path / "project")
+    registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     registry.session_for(CLAUDE)
     monkeypatch.setattr(arf.identity, "boot_id", lambda: "boot-b")
     assert SessionRegistry(state_path, info=tree.get).session_for(CLAUDE) is None
 
 
 def test_attach_and_unregister(registry, tmp_path):
-    session = registry.register(ROOT, tmp_path / "project")
+    session = registry.register(ROOT, tmp_path / "project", CLAUDE_HOME)
     registry.attach(session.id, "run-7")
     assert registry.session_for(CLAUDE).run_id == "run-7"
     registry.unregister(session.id)
@@ -126,17 +194,24 @@ def test_process_info_of_an_exited_process_is_none():
     assert process_info(child.pid) is None
 
 
-def test_a_real_child_of_the_root_binds(state_path, tmp_path):
+def test_a_real_child_with_the_session_executable_binds(state_path, tmp_path):
+    """Read from the operating system: this process is the root, and of its
+    two children only the one whose executable lies where the session's does
+    is the session."""
     registry = SessionRegistry(state_path)
-    session = registry.register(os.getpid(), tmp_path / "project")
-    child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+    session = registry.register(os.getpid(), tmp_path / "project",
+                                [os.path.dirname(os.path.realpath("/bin/cat"))])
+    other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
                              stdin=subprocess.PIPE)
+    child = subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
     try:
-        assert registry.session_for(child.pid).id == session.id
+        assert registry.session_for(other.pid) is None
         assert registry.session_for(os.getpid()) is None
+        assert registry.session_for(child.pid).id == session.id
     finally:
-        child.stdin.close()
-        child.wait(timeout=10)
+        for process in (other, child):
+            process.stdin.close()
+            process.wait(timeout=10)
 
 
 # /proc/<pid>/stat for a process whose command name holds spaces and a ")".

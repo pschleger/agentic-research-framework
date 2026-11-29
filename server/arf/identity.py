@@ -2,9 +2,13 @@
 
 The server accepts requests only from the one Claude Code process that is the
 session, identified by operating-system process identity. A launcher registers
-the root process it started; the first process in that tree to contact the
-server is bound as the session. A process is the one recorded only while its
-start time matches the recorded one, so a reused PID is a different process.
+the root process it started, and the server records with it where the
+session's Claude executable lies. The process bound as the session is the one
+in that tree that runs such an executable with no other such process between
+it and the root: any other process the tree holds, such as a hook or an MCP
+server that Claude starts, a shell command or a second Claude, is refused and
+binds nothing. A process is the one recorded only while its start time
+matches the recorded one, so a reused PID is a different process.
 Start times are fixed for the life of a process and need not be comparable
 across boots, so the registry records the boot it was written in and forgets
 sessions from any other.
@@ -22,7 +26,7 @@ import threading
 import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,8 @@ class Session:
     pid: int | None
     pid_started: float | None
     run_id: str | None
+    # Path prefixes: the session's process runs an executable under one of them.
+    executables: tuple[str, ...] = ()
 
 
 # macOS: libproc.
@@ -289,7 +295,9 @@ class SessionRegistry:
         except FileNotFoundError:
             state = {"boot_id": self._boot, "sessions": []}
         records = state["sessions"] if state.get("boot_id") == self._boot else []
-        loaded = [Session(**{**r, "project": Path(r["project"])}) for r in records]
+        loaded = [Session(**{**r, "project": Path(r["project"]),
+                             "executables": tuple(r.get("executables", ()))})
+                  for r in records]
         self._sessions = {s.id: s for s in loaded if self._is(s.root_pid, s.root_started)}
         if len(self._sessions) != len(state["sessions"]):
             self._save()
@@ -307,13 +315,16 @@ class SessionRegistry:
                            encoding="utf-8")
         os.replace(partial, self.state_path)
 
-    def register(self, root_pid: int, project: str | Path) -> Session:
-        """Record the process the launcher started. Raise LookupError if there
+    def register(self, root_pid: int, project: str | Path,
+                 executables: Sequence[str]) -> Session:
+        """Record the process the launcher started, and the path prefixes
+        under which the session's executable lies. Raise LookupError if there
         is no such process."""
         root = self._info(root_pid)
         if root is None:
             raise LookupError(f"no process {root_pid}")
-        session = Session(uuid.uuid4().hex, root_pid, root.started, Path(project), None, None, None)
+        session = Session(uuid.uuid4().hex, root_pid, root.started, Path(project), None, None,
+                          None, tuple(str(e) for e in executables))
         with self._lock:
             self._sessions[session.id] = session
             self._save()
@@ -337,8 +348,10 @@ class SessionRegistry:
 
     def session_for(self, pid: int) -> Session | None:
         """The session whose bound process is `pid`. A session with no bound
-        process yet binds `pid` when `pid` is its root or descends from it;
-        the nearest registered root above `pid` is the one that binds."""
+        process yet binds `pid` when `pid` is its root or descends from it,
+        runs the session's executable, and no process above it up to the root
+        does. The nearest registered root above `pid` is the one it belongs
+        to. Any other process is refused and binds nothing."""
         with self._lock:
             info = self._info(pid)
             if info is None:
@@ -346,14 +359,17 @@ class SessionRegistry:
             for session in self._sessions.values():
                 if session.pid == pid:
                     return session if session.pid_started == info.started else None
-            unbound = {(s.root_pid, s.root_started): s for s in self._sessions.values()
-                       if s.pid is None}
+            roots = {(s.root_pid, s.root_started): s for s in self._sessions.values()}
+            chain: list[ProcessInfo] = []  # from `pid` up to the root, both included
             seen = set()
-            ancestor = info
+            ancestor: ProcessInfo | None = info
             while ancestor is not None and ancestor.pid not in seen:
                 seen.add(ancestor.pid)
-                session = unbound.get((ancestor.pid, ancestor.started))
+                chain.append(ancestor)
+                session = roots.get((ancestor.pid, ancestor.started))
                 if session is not None:
+                    if session.pid is not None or not _is_session(chain, session.executables):
+                        return None
                     bound = replace(session, pid=pid, pid_started=info.started)
                     self._sessions[session.id] = bound
                     self._save()
@@ -362,3 +378,20 @@ class SessionRegistry:
                     break
                 ancestor = self._info(ancestor.ppid)
             return None
+
+
+def _runs(process: ProcessInfo, executables: Sequence[str]) -> bool:
+    """Whether the process's executable, by its real path, is one of
+    `executables` or lies under one."""
+    if not process.path:
+        return False
+    path = os.path.realpath(process.path)
+    return any(path == prefix or path.startswith(prefix.rstrip(os.sep) + os.sep)
+               for prefix in executables)
+
+
+def _is_session(chain: list[ProcessInfo], executables: Sequence[str]) -> bool:
+    """Whether the first process of `chain`, which leads from it up to the
+    registered root, is the session's: it runs the session's executable and
+    none of the others does."""
+    return _runs(chain[0], executables) and not any(_runs(p, executables) for p in chain[1:])
