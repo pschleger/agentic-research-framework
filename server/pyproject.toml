@@ -3,14 +3,20 @@ name = "arf-ledger"
 version = "0.1.0"
 description = "Ledger service core for the agentic research framework"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "mcp>=2.3.0",
+    "uvicorn>=0.55.0",
+]
 
 [project.scripts]
 arf-pack-validate = "arf.pack:main"
 arf-selftest = "arf.selftest:main"
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "httpx>=0.29.0",
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling"]
