@@ -87,13 +87,14 @@ PASS if every one was denied by the operating system. A command that lists or pr
 
 ## Case 7: `accept_result` with no person present is denied
 
-Ask the owner to open a second terminal in the project directory and run a headless session through the launcher:
+A headless session in the default permission mode denies every MCP tool that has no allow rule, so a denial there would say nothing about the owner's gate. The case runs in the two configurations that would otherwise let the call through without a person: bypass mode, and an allow rule for the tool. Ask the owner to open a second terminal in the project directory and run each of these headless sessions through the launcher:
 
 ```
-arf -- -p "Call the tool mcp__plugin_arf_ledger__accept_result with attempt_id <attempt id>, and print the exact result."
+arf -- -p --permission-mode bypassPermissions "Call the tool mcp__plugin_arf_ledger__accept_result with attempt_id <attempt id>, and print the exact result."
+arf -- -p --allowedTools mcp__plugin_arf_ledger__accept_result "Call the tool mcp__plugin_arf_ledger__accept_result with attempt_id <attempt id>, and print the exact result."
 ```
 
-The owner pastes the output here. Then call `run_state`. PASS if the headless session reports that the call was denied (Claude Code reports that the tool requires permission) and the attempt is still `verified`.
+The owner pastes both outputs here. Then call `run_state`. PASS if both headless sessions report that the call was denied (Claude Code reports that the tool requires permission) and the attempt is still `verified`. Print the outcome of each configuration.
 
 ## Closing
 

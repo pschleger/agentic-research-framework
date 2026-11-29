@@ -2,7 +2,7 @@
 
 This guide is for someone who wants to run research with the framework. It covers installing it, starting a session, writing a problem pack, a first run, and what the framework can and cannot protect.
 
-In short: you start Claude Code through a launcher called `arf`. Your session becomes the coordinator of a research run. It hands work to subagents and records every attempt in a ledger. The ledger is kept by a server that runs on your machine, outside the session, where the agents cannot change it. A result counts only when the server's own check passes it and you approve it.
+In short: you start Claude Code through a launcher called `arf`. Your session becomes the coordinator of a research run. It hands work to subagents and records every attempt in a ledger. The ledger is kept by a server that runs on your machine, outside the session, where agents in a sandboxed session cannot change it. A result counts only when the server's own check passes it and you approve it.
 
 ## What you need
 
@@ -154,13 +154,13 @@ If your session command starts Claude in a sandbox that denies access to the dat
 
 ### Without a session sandbox
 
-Without one, agents can read and write the data directory and the installed code. What is lost:
+Without one, agents can read and write the data directory and the installed code, and none of the acceptance rules holds against an agent that tries to break them. An agent can:
 
-- **Held-out data can be read.** Nothing else keeps it from agents.
-- **The ledger's files can be changed.** Every event in the ledger carries the hash of the one before it, so an exported log that was tampered with fails replay. The tampering is detected afterwards, not prevented.
-- **Frozen checkers and pack copies can be changed.** Before every check the server confirms that its copy of the checker matches the frozen hash and its copy of the pack matches the hash the run recorded, and it refuses the check when either differs. A change makes checks fail; it cannot make a candidate pass.
-- **The installed code can be changed,** so the server or launcher you run next could be altered.
-- **The session process itself is unprotected.** Everything here assumes an agent cannot inject code into the session's process, and only a sandbox stops that.
+- **Read held-out data.** Nothing else keeps it from agents.
+- **Stop the server and rewrite the ledger.** The control socket in the data directory accepts a request to stop the server. The ledger's hash chain uses no key, so an agent can rewrite the ledger's events together with every hash, including the frozen checkers' hashes and the records of checks, and the server loads the rewritten ledger when it next starts.
+- **Make ledger calls as you.** The control socket also registers sessions. An agent can register a process of its own as a session, and that process can make any ledger call, the owner's included, such as freezing a checker or accepting a result, without your approval.
+- **Change the installed code,** so the server or launcher you run next could be altered.
+- **Reach the session process itself.** Everything here assumes an agent cannot inject code into the session's process, and only a sandbox stops that.
 
 Running without a session sandbox is fine for trying the framework out. Do not rely on its results.
 

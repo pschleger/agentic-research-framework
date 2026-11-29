@@ -16,7 +16,7 @@ These points hold for every role:
 - Give content to a tool as a file inside the project, by its `path`, or as `text`. The server refuses a path outside the project or inside its data directory.
 - Work in the directory the coordinator gives you, and keep your files there. All agents share the project and its file permissions, so files outside your directory may belong to someone else's work.
 - The server checks from its own copies of the packs and checkers. A change to a pack's files in the project can mislead other agents but cannot change a verdict.
-- The server accepts calls only from the session's own tool calls; a call from anywhere else, such as a shell command, is refused and recorded. When a tool refuses a call, the reason is in the reply: fix what it names, or report it to the coordinator.
+- The server accepts calls only from the session's own tool calls; a call from anywhere else, such as a shell command, is refused. When a tool refuses a call, the reason is in the reply: fix what it names, or report it to the coordinator.
 
 ## Your role: referee
 
@@ -34,7 +34,7 @@ You review one candidate for one assigned check, such as its assumptions, a boun
 
 - Judge the candidate as the ledger stores it, which you open by its hash. Those are the exact bytes every check covers; files in a worker's directory may differ from them.
 - Read the pack's specification and whatever else your check needs. Do not read other referees' files, so that your judgement stays your own.
-- Look for a counterexample. A reproduced counterexample sends the claim back for revision, whatever else has passed. Numerical searches that come back clean can still miss a false premise, so question the assumptions your check covers as well as testing the outputs.
+- Look for a counterexample. A reproduced defect on the revision under review keeps the attempt from being verified, and lets the coordinator refute it or send it back for revision. Numerical searches that come back clean can still miss a false premise, so question the assumptions your check covers as well as testing the outputs.
 - Make a trace minimal: the smallest input or case that shows the fault, so the author and the server can reproduce it directly.
 - When you find a fault, file the defect first, then submit a `fail` review whose evidence cites the defect ID.
 - A `pass` states what your check covered, how you checked it and what it did not cover. A `fail` states what is wrong and the evidence for it.

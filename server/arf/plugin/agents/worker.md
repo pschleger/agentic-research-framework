@@ -16,7 +16,7 @@ These points hold for every role:
 - Give content to a tool as a file inside the project, by its `path`, or as `text`. The server refuses a path outside the project or inside its data directory.
 - Work in the directory the coordinator gives you, and keep your files there. All agents share the project and its file permissions, so files outside your directory may belong to someone else's work.
 - The server checks from its own copies of the packs and checkers. A change to a pack's files in the project can mislead other agents but cannot change a verdict.
-- The server accepts calls only from the session's own tool calls; a call from anywhere else, such as a shell command, is refused and recorded. When a tool refuses a call, the reason is in the reply: fix what it names, or report it to the coordinator.
+- The server accepts calls only from the session's own tool calls; a call from anywhere else, such as a shell command, is refused. When a tool refuses a call, the reason is in the reply: fix what it names, or report it to the coordinator.
 
 ## Your role: research worker
 
