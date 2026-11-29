@@ -388,10 +388,16 @@ class CyodaInstance:
             indent=2).encode() + b"\n")
 
     def serving(self, ports: bool = False) -> None:
-        """Raise CyodaUnavailable unless this object's Cyoda process is alive
+        """Raise CyodaUnavailable unless the instance's Cyoda process is alive
         and, with `ports`, holds the listening socket on each of its ports.
-        Once the process is gone, whatever listens there is another program."""
+        The process is the one this object runs, or else the recorded one
+        that another process runs on these ports. Once it is gone, whatever
+        listens there is another program."""
         pid = self.pid
+        if pid is None:
+            recorded = self._recorded()
+            if recorded is not None and recorded["ports"] == self._ports():
+                pid = recorded["pid"]
         if pid is None:
             raise CyodaUnavailable(f"the Cyoda process of {self.cyoda_dir} is not running, so "
                                    f"whatever answers on port {self.http_port} is not it")
