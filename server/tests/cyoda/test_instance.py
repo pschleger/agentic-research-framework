@@ -175,6 +175,16 @@ def test_record_round_trips_through_its_string_field(cyoda):
     assert client.get(client.create("Event", event))["data"] == event
 
 
+def test_event_seq_is_a_unique_key(cyoda):
+    client = cyoda.client()
+    event = {"seq": 9001, "prev": "", "kind": "Run", "ledger_id": "run-000001", "record": "{}"}
+    client.create("Event", event)
+    with pytest.raises(CyodaError) as refused:
+        client.create("Event", {**event, "record": "{\"another\": 1}"})
+    assert (refused.value.status, refused.value.code) == (409, "UNIQUE_VIOLATION")
+    cyoda.provision()  # still safe to run again once the model is locked
+
+
 def test_token_is_renewed(cyoda):
     client = cyoda.client()
     entity = client.create("Message", {"ledger_id": "message-000001", "kind": "Message",

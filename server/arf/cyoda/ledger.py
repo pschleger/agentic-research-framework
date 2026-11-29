@@ -7,7 +7,8 @@ workflow states show the run: an Attempt's or a Target's state change fires
 the workflow transition `to_<state>`. The entities are derived from the log.
 An operation whose event is stored has happened, even if its entity could not
 be written; such an entity is counted as behind and `resync()` brings it up to
-date.
+date. When it is unknown whether an event was stored, the ledger takes no
+more writes until it is opened again (LedgerHalted).
 
 An event or record is written as JSON text with every non-ASCII character
 escaped, so that Cyoda keeps it exactly. Text too large for one write is kept
@@ -22,7 +23,7 @@ import logging
 import pathlib
 from typing import Any
 
-from ..ledger.eventstore import ChainError, EventLedger
+from ..ledger.eventstore import ChainError, EventLedger, event_hash
 from ..ledger.filestore import ArtifactFiles
 from ..ledger.interface import KINDS
 from .client import CyodaClient, CyodaError
@@ -40,6 +41,11 @@ _VERSION_FIELDS = ("ledger_id", "kind", "state", "seq", "actor", "length", "sha2
 log = logging.getLogger(__name__)
 
 Key = tuple[str, str]  # (kind, ledger ID)
+
+
+class LedgerHalted(RuntimeError):
+    """The ledger no longer knows whether the event log holds what it holds
+    in memory, so it takes no writes until it is opened again."""
 
 
 def changed_records(event: dict[str, Any]) -> list[Key]:
@@ -104,6 +110,8 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         self.chunk_threshold = chunk_threshold
         self._mirror: dict[Key, dict[str, Any]] = {}  # each record's entity, as last seen
         self._behind: set[Key] = set()
+        self._unlisted: set[str] = set()  # kinds whose entities could not be listed
+        self._halted: str | None = None  # why the ledger takes no more writes
         super().__init__()
         self.resynced = self.resync()  # how many entities loading brought up to date
 
@@ -145,12 +153,46 @@ class CyodaLedger(ArtifactFiles, EventLedger):
 
     def _append_event(self, event: dict[str, Any]) -> None:
         """Store the event's chunks, if it needs any, then its Event entity,
-        which commits it."""
+        which commits it. A create whose answer was lost, or that cyoda-go
+        refused because the seq is taken, is settled by reading back what the
+        log holds at that seq."""
+        if self._halted is not None:
+            raise LedgerHalted(self._halted)
         text = json.dumps(event, sort_keys=True)
-        self.client.create("Event", {
-            "seq": event["seq"], "prev": event["prev"], "kind": event["kind"],
-            "ledger_id": event["id"],
-            **self._content(text, "arf.Event", {"seq": event["seq"]})})
+        try:
+            self.client.create("Event", {
+                "seq": event["seq"], "prev": event["prev"], "kind": event["kind"],
+                "ledger_id": event["id"],
+                **self._content(text, "arf.Event", {"seq": event["seq"]})})
+        except CyodaError as exc:
+            if exc.status != 0 and exc.code != "UNIQUE_VIOLATION":
+                raise  # refused, and nothing was stored
+            self._settle(event, exc)
+
+    def _settle(self, event: dict[str, Any], failure: CyodaError) -> None:
+        """Return if the log holds this event, so the operation happened.
+        Re-raise the failure if the log holds no event at its seq. Otherwise
+        the log and memory may disagree, and the ledger takes no more writes."""
+        seq = event["seq"]
+        try:
+            stored = self._load_events_at(seq)
+        except Exception as exc:
+            cause = f"the log could not be read back ({exc})"
+        else:
+            if stored and event_hash(stored[0]) == event_hash(event):
+                return
+            if not stored and failure.status == 0:
+                raise failure
+            cause = "the log holds another event there" if stored else str(failure)
+        self._halted = (f"event {seq} may or may not be in the event log: {failure}; {cause}. "
+                        "The ledger takes no writes until it is reopened")
+        log.error("%s", self._halted)
+        raise LedgerHalted(self._halted) from failure
+
+    def _load_events_at(self, seq: int) -> list[dict[str, Any]]:
+        """The events the log holds at `seq`."""
+        return [json.loads(read_content(self.client, e["data"]))
+                for e in self.client.list("Event") if e["data"].get("seq") == seq]
 
     # ---- entities -----------------------------------------------------
     def behind(self) -> int:
@@ -164,8 +206,10 @@ class CyodaLedger(ArtifactFiles, EventLedger):
 
     def resync(self) -> int:
         """Bring every record's entity up to date with the event log, from
-        what Cyoda holds now. Returns how many entities it changed."""
-        self._mirror = self._list_entities()
+        what Cyoda holds now. Returns how many entities it changed. Entities
+        that cannot be read stay behind and are logged; they never stop the
+        ledger opening."""
+        self._mirror, self._unlisted = self._list_entities()
         history: dict[Key, list[dict[str, Any]]] = {}
         for event in self._events:
             for key in changed_records(event):
@@ -173,16 +217,30 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         self._behind = set()
         return sum(self._sync_logged(key, changes) for key, changes in history.items())
 
-    def _list_entities(self) -> dict[Key, dict[str, Any]]:
+    def _list_entities(self) -> tuple[dict[Key, dict[str, Any]], set[str]]:
+        """Each record's entity, and the kinds that could not be listed."""
         mirror: dict[Key, dict[str, Any]] = {}
+        unlisted: set[str] = set()
         for kind in KINDS:
-            for entity in self.client.list(kind):
-                key = (kind, entity["data"]["ledger_id"])
+            try:
+                entities = self.client.list(kind)
+            except Exception as exc:
+                unlisted.add(kind)
+                log.warning("the Cyoda entities of kind %s could not be listed: %s", kind, exc)
+                continue
+            for entity in entities:
+                try:
+                    key = (kind, entity["data"]["ledger_id"])
+                    found = {"id": entity["meta"]["id"], "state": entity["meta"]["state"],
+                             "data": entity["data"]}
+                except (KeyError, TypeError):
+                    log.warning("a Cyoda %s entity names no ledger record (no ledger_id): %s",
+                                kind, (entity.get("meta") or {}).get("id"))
+                    continue
                 seen = mirror.get(key)
-                if seen is None or entity["data"].get("seq", 0) > seen["data"].get("seq", 0):
-                    mirror[key] = {"id": entity["meta"]["id"], "state": entity["meta"]["state"],
-                                   "data": entity["data"]}
-        return mirror
+                if seen is None or found["data"].get("seq", 0) > seen["data"].get("seq", 0):
+                    mirror[key] = found
+        return mirror, unlisted
 
     def _sync_logged(self, key: Key, changes: list[dict[str, Any]]) -> bool:
         """Sync one entity. A failure leaves it behind, with a warning, and
@@ -220,6 +278,8 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         so Cyoda's history and transitions follow the event log. Returns
         whether anything was written."""
         kind, ledger_id = key
+        if kind in self._unlisted:
+            raise CyodaError(0, f"the {kind} entities could not be listed at the last resync")
         current = self._entities[kind][ledger_id]
         if self._holds(key, current, changes[-1]):
             return False

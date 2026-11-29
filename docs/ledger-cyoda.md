@@ -33,6 +33,10 @@ cyoda-go has no per-role permissions. Any client token reaches every data operat
 | Export | The `Event` entities in order, written as JSON Lines |
 | Artifact bytes | Outside cyoda-go, in a content-addressed store. Entities hold only the hash and URI. |
 
+## Writing an event
+
+`seq` is a unique key of the `Event` model, so cyoda-go never holds two events with the same `seq`. A create whose answer is lost (a timeout or a dropped connection), or that cyoda-go refuses because the `seq` is taken, is settled by reading back the event stored at that `seq`. If it is the event being written, the write counts as done. If no event is stored there after a lost answer, the operation is refused with nothing changed. In every other case, the ledger cannot tell whether its memory and the log agree: it refuses that operation and every later write, naming the cause, until it is opened again from the log. Reads go on working.
+
 ## Content and large content
 
 An event or a record is kept as its JSON text, with every non-ASCII character escaped, in a string field. cyoda-go then stores it exactly, whatever it holds: quotes, newlines, NUL, unpaired surrogates or very long text. No reshaping of values by cyoda-go reaches the ledger.
@@ -43,7 +47,7 @@ The chunks are written first and the entity that names them last. For the event 
 
 ## When an entity falls behind
 
-The event log is the record, so an operation whose `Event` entity is stored has happened. If the record's own entity cannot be written afterwards, the operation still succeeds, the entity is counted as behind (`CyodaLedger.behind()`) and a warning is logged. `CyodaLedger.resync()` runs whenever the ledger is opened, and can be called at any time. It reads the entities cyoda-go holds and writes each version an entity has missed, in order, firing the transitions between them, so that the entity's history in cyoda-go follows the event log.
+The event log is the record, so an operation whose `Event` entity is stored has happened. If the record's own entity cannot be written afterwards, the operation still succeeds, the entity is counted as behind (`CyodaLedger.behind()`) and a warning is logged. `CyodaLedger.resync()` runs whenever the ledger is opened, and can be called at any time. An entity it cannot read, a kind it cannot list or a stray entity without `ledger_id` is logged and left behind; it never stops a sound event log from opening. It reads the entities cyoda-go holds and writes each version an entity has missed, in order, firing the transitions between them, so that the entity's history in cyoda-go follows the event log.
 
 ## Replay parity
 

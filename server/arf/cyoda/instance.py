@@ -28,6 +28,9 @@ from .client import MODEL_VERSION, CyodaClient, CyodaError, http
 DEFINITIONS = pathlib.Path(__file__).resolve().parent / "definitions"
 MODELS = tuple(sorted(p.stem for p in (DEFINITIONS / "models").glob("*.json")))
 WORKFLOWS = tuple(sorted(p.stem for p in (DEFINITIONS / "workflows").glob("*.json")))
+# Unique keys declared on a model before it is locked. No two Event entities
+# hold the same seq, so the stored event log can never hold an event twice.
+UNIQUE_KEYS = {"Event": [{"id": "seq", "fields": ["$.seq"]}]}
 CLIENT_ID = "ledger-server"
 READY_TIMEOUT_S = 30.0
 STOP_TIMEOUT_S = 10.0
@@ -281,13 +284,17 @@ class CyodaInstance:
             raise
 
     def _import_definitions(self) -> None:
-        """Import and lock every model, and import the workflows."""
+        """Import every model, declare its unique keys and lock it, and import
+        the workflows."""
         client = self.client()
         for model in MODELS:
             sample = json.loads((DEFINITIONS / "models" / f"{model}.json").read_text())
             try:
                 client.request("POST", f"/model/import/JSON/SAMPLE_DATA/{model}/{MODEL_VERSION}",
                                sample)
+                if model in UNIQUE_KEYS:
+                    client.request("PUT", f"/model/{model}/{MODEL_VERSION}/unique-keys",
+                                   {"uniqueKeys": UNIQUE_KEYS[model]})
                 client.request("PUT", f"/model/{model}/{MODEL_VERSION}/lock")
             except CyodaError as exc:
                 if exc.code != "MODEL_ALREADY_LOCKED":

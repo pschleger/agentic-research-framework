@@ -8,7 +8,7 @@ import pytest
 
 from arf.cyoda.client import CyodaError
 from arf.cyoda.instance import MODELS
-from arf.cyoda.ledger import CyodaLedger, read_content
+from arf.cyoda.ledger import CyodaLedger, LedgerHalted, read_content
 from arf.ledger import GuardError
 from arf.ledger.eventstore import ChainError
 from arf.ledger.interface import KINDS
@@ -190,11 +190,112 @@ def test_missing_event_is_reported(client, tmp_path):
         open_ledger(client, tmp_path)
 
 
-def test_duplicate_event_is_reported(client, tmp_path):
+def test_a_second_event_with_the_same_seq_is_refused(client, tmp_path):
     populate(open_ledger(client, tmp_path))
-    client.create("Event", event_entity(client, 2)["data"])
+    with pytest.raises(CyodaError) as refused:
+        client.create("Event", event_entity(client, 2)["data"])
+    assert refused.value.code == "UNIQUE_VIOLATION"
+
+
+def test_duplicate_event_is_reported(client, tmp_path, monkeypatch):
+    """Cyoda refuses a second seq, but a listing that holds one is still
+    reported rather than replayed."""
+    populate(open_ledger(client, tmp_path))
+    listing = client.list
+
+    def repeated(model):
+        found = listing(model)
+        return found + [e for e in found if e["data"].get("seq") == 2] if model == "Event" else found
+
+    monkeypatch.setattr(client, "list", repeated)
     with pytest.raises(ChainError, match="event 2 is stored twice"):
         open_ledger(client, tmp_path)
+
+
+def committed_then_lost(client, monkeypatch):
+    """Event creates that commit and then lose their response."""
+    create = client.create
+
+    def lost(model, data):
+        entity = create(model, data)
+        if model == "Event":
+            raise CyodaError(0, "timed out")
+        return entity
+
+    monkeypatch.setattr(client, "create", lost)
+
+
+def test_an_event_committed_before_its_response_was_lost_is_written(client, tmp_path,
+                                                                     monkeypatch):
+    led = open_ledger(client, tmp_path)
+    target, _, _ = populate(led)
+    committed_then_lost(client, monkeypatch)
+    led.set_target_state(target, "specified", COORD)  # found stored: the operation happened
+    led.set_target_state(target, "active", OWNER)
+    monkeypatch.undo()
+    assert led.get("Target", target)["state"] == "active" and led.behind() == 0
+    again = open_ledger(client, tmp_path)
+    assert snapshot(again) == snapshot(led)
+    assert_follows(client, again, "Target", target)
+
+
+def test_an_event_whose_fate_is_unknown_stops_writes_until_reopened(client, tmp_path,
+                                                                     monkeypatch):
+    led = open_ledger(client, tmp_path)
+    target, run, att = populate(led)
+    before = snapshot(led)
+    committed_then_lost(client, monkeypatch)
+
+    def unreachable(model):
+        raise CyodaError(0, "the instance could not be reached")
+
+    monkeypatch.setattr(client, "list", unreachable)
+    with pytest.raises(LedgerHalted, match="event 4"):
+        led.set_target_state(target, "specified", COORD)
+    monkeypatch.undo()
+    for operation in (lambda: led.set_target_state(target, "specified", COORD),
+                      lambda: led.update("Attempt", att, {"notes": "n"}, W1)):
+        with pytest.raises(LedgerHalted, match="reopened"):
+            operation()
+    assert snapshot(led) == before  # reads still work, and nothing moved ahead
+    again = open_ledger(client, tmp_path)  # the committed event is part of the log
+    assert again.get("Target", target)["state"] == "specified"
+    again.update("Attempt", att, {"notes": "n"}, W1)
+
+
+def test_a_conflicting_event_stops_writes_until_reopened(client, tmp_path):
+    first = open_ledger(client, tmp_path)
+    target, _, att = populate(first)
+    stale = open_ledger(client, tmp_path)
+    first.set_target_state(target, "specified", COORD)
+    with pytest.raises(LedgerHalted, match="event 4"):
+        stale.update("Attempt", att, {"notes": "from the stale ledger"}, W1)
+    with pytest.raises(LedgerHalted, match="reopened"):
+        stale.update("Attempt", att, {"notes": "again"}, W1)
+    assert stale.get("Target", target)["state"] == "proposed"
+    assert open_ledger(client, tmp_path).export() == first.export()
+
+
+def test_damaged_entities_do_not_stop_a_sound_log_opening(client, tmp_path, monkeypatch,
+                                                          caplog):
+    led = open_ledger(client, tmp_path)
+    populate(led)
+    client.create("Run", {"kind": "Run", "record": "{}"})  # names no ledger record
+    listing = client.list
+
+    def no_attempts(model):
+        if model == "Attempt":
+            raise CyodaError(500, "the listing failed")
+        return listing(model)
+
+    monkeypatch.setattr(client, "list", no_attempts)
+    with caplog.at_level(logging.WARNING, logger="arf.cyoda.ledger"):
+        again = open_ledger(client, tmp_path)
+    assert snapshot(again) == snapshot(led)
+    assert again.behind() == 1  # the attempt, whose entity could not be read
+    assert "ledger_id" in caplog.text and "Attempt" in caplog.text
+    monkeypatch.undo()
+    assert again.resync() == 0 and again.behind() == 0
 
 
 def test_large_event_is_held_in_chunks(client, tmp_path):
