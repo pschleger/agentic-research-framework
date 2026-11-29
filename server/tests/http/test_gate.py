@@ -144,7 +144,7 @@ def test_symlink_into_the_data_directory_is_refused(client, server):
     secret.write_text("7")
     link = server.project / "candidate.txt"
     os.symlink(secret, link)
-    with pytest.raises(client.ToolError, match="data directory"):
+    with pytest.raises(client.ToolError, match="symbolic link candidate.txt"):
         submit_by_path(client, attempt, link)
     assert server.ledger.query("Artifact", attempt_id=attempt) == []
 

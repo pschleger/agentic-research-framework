@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -47,12 +48,16 @@ def _schema(required: dict, optional: dict | None = None) -> dict:
             "required": list(required), "additionalProperties": False}
 
 
+def _identity(found: os.stat_result) -> tuple[int, int]:
+    return found.st_dev, found.st_ino
+
+
 def _within(path: Path, root: Path) -> bool:
     """Whether `path` is `root` or lies under it. Directories are compared by
     file identity, not by name, so a spelling that differs in case or Unicode
     normalisation on a filesystem that ignores the difference is still found."""
     try:
-        target = os.stat(root)
+        target = _identity(os.stat(root))
     except OSError:
         return False
     for candidate in (path, *path.parents):
@@ -60,15 +65,77 @@ def _within(path: Path, root: Path) -> bool:
             found = os.stat(candidate)
         except OSError:
             continue
-        if (found.st_dev, found.st_ino) == (target.st_dev, target.st_ino):
+        if _identity(found) == target:
             return True
     return False
 
 
+class _Refused(Exception):
+    """Why a path is not taken, as the rest of a sentence about it."""
+
+
+def _inside_project(given: str, project: Path) -> list[str]:
+    """The components of `given` below the project's root, read as text: `.`
+    and `..` are resolved by name. An absolute path is one of the project when
+    one of its leading directories is the project's root."""
+    if not os.path.isabs(given):
+        parts = os.path.normpath(given).split(os.sep)
+        return [] if parts == ["."] else parts
+    path = Path(os.path.normpath(given))
+    root = _identity(os.stat(project))
+    # The outermost match, so that a link inside the project back to its root
+    # stays in the part that is walked.
+    for prefix in reversed((path, *path.parents)):
+        try:
+            if _identity(os.stat(prefix)) == root:
+                return list(path.relative_to(prefix).parts)
+        except OSError:
+            break
+    return [".."]
+
+
+def _read_inside(project: Path, parts: list[str], data_dir: Path) -> bytes:
+    """The bytes of the regular file at `parts` below `project`. Each
+    component is opened from the descriptor of the one before it and never
+    through a symbolic link, so the file checked is the file read."""
+    try:
+        hidden = _identity(os.stat(data_dir))
+    except OSError:
+        hidden = None
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    current = os.open(project, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for position, name in enumerate(parts):
+            last = position == len(parts) - 1
+            try:
+                opened = os.open(name, flags | (os.O_NONBLOCK if last else os.O_DIRECTORY),
+                                 dir_fd=current)
+            except OSError:
+                try:
+                    link = stat.S_ISLNK(os.lstat(name, dir_fd=current).st_mode)
+                except OSError:
+                    link = False
+                if link:
+                    raise _Refused(f"passes through the symbolic link "
+                                   f"{os.path.join(*parts[:position + 1])}") from None
+                raise
+            os.close(current)
+            current = opened
+            found = os.fstat(current)
+            if _identity(found) == hidden:
+                raise _Refused("lies in the server's data directory")
+        if not stat.S_ISREG(os.fstat(current).st_mode):
+            raise _Refused("is not a regular file")
+        with os.fdopen(os.dup(current), "rb") as stream:
+            return stream.read()
+    finally:
+        os.close(current)
+
+
 def resolve_input(session: Session, args: dict, data_dir: Path) -> bytes:
-    """The content given as exactly one of `path` and `text`. A path is
-    resolved with symlinks followed and must lie inside the session's project
-    and outside the server's data directory."""
+    """The content given as exactly one of `path` and `text`. A path names a
+    regular file inside the session's project and outside the server's data
+    directory, reached without passing through a symbolic link."""
     if ("path" in args) == ("text" in args):
         raise GuardError("give the content as exactly one of path or text")
     if "text" in args:
@@ -76,18 +143,20 @@ def resolve_input(session: Session, args: dict, data_dir: Path) -> bytes:
             return args["text"].encode("utf-8")
         except UnicodeEncodeError as exc:
             raise GuardError(f"the text is not valid Unicode: {exc.reason}") from exc
-    path = Path(args["path"])
-    if not path.is_absolute():
-        path = session.project / path
-    path = path.resolve()
-    if _within(path, Path(data_dir)):
-        raise GuardError(f"{args['path']} lies in the server's data directory")
-    if not _within(path, Path(session.project)):
-        raise GuardError(f"{args['path']} is not inside the project {session.project}")
+    given, project = args["path"], Path(session.project)
     try:
-        return path.read_bytes()
+        if _within(project, Path(data_dir)):
+            raise _Refused("lies in the server's data directory")
+        parts = _inside_project(given, project)
+        if not parts or parts[0] == "..":
+            raise _Refused(f"is not a file inside the project {project}")
+        return _read_inside(project, parts, Path(data_dir))
+    except _Refused as exc:
+        raise GuardError(f"{given!r} {exc}") from None
     except OSError as exc:
-        raise GuardError(f"{args['path']} cannot be read: {exc.strerror}") from exc
+        raise GuardError(f"{given!r} cannot be read: {exc.strerror}") from exc
+    except ValueError as exc:  # a NUL, or text that is not a file name
+        raise GuardError(f"{given!r} cannot be read: {exc}") from exc
 
 
 def _takes_content(spec: ToolSpec) -> bool:
