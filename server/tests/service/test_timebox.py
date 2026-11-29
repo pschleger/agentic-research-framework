@@ -4,7 +4,7 @@ import pytest
 from arf.ledger import FileLedger, GuardError
 from arf.service import LedgerService
 
-from helpers import W1, claimed, frozen_run, state
+from helpers import COORD, W1, claimed, frozen_run, state
 
 
 class Clock:
@@ -80,3 +80,13 @@ def test_expiry_replays(timed, clock, tmp_path):
     assert fresh.get("Attempt", attempt)["state"] == "expired"
     assert fresh.export() == timed.ledger.export()
 
+
+
+@pytest.mark.parametrize("bad", ["10", True, 0, -5, float("nan"), float("inf"), [1]],
+                         ids=repr)
+def test_bad_timebox_is_refused(timed, bad):
+    run = frozen_run(timed)
+    before = timed.ledger.export()
+    with pytest.raises(GuardError, match="timebox_minutes"):
+        timed.open_attempt(COORD, run["run_id"], "i1", "direct", "b", timebox_minutes=bad)
+    assert timed.ledger.export() == before

@@ -11,6 +11,7 @@ import contextlib
 import functools
 import hashlib
 import json
+import math
 import tempfile
 import threading
 import time
@@ -285,6 +286,11 @@ class LedgerService:
         target = self._get("Target", target_id or run["scoring_target_id"])
         _require(target["id"] == run["scoring_target_id"] or target.get("run_id") == run_id,
                  f"target {target['id']} does not belong to run {run_id}")
+        _require(timebox_minutes is None
+                 or (isinstance(timebox_minutes, (int, float))
+                     and not isinstance(timebox_minutes, bool)
+                     and timebox_minutes > 0 and math.isfinite(timebox_minutes)),
+                 "timebox_minutes is a positive number")
         attempt_id = self.ledger.create("Attempt", {
             "run_id": run_id, "target_id": target["id"], "target_version": target["version"],
             "instance": instance, "route": route, "claim": "", "brief": brief,
