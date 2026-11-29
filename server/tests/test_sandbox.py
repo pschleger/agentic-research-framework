@@ -1,0 +1,285 @@
+"""The execution sandbox: what a program the server runs may not do.
+
+Tests marked with `needs_sandbox` run only where `sandbox-exec` or `bwrap`
+can start a sandbox, and are skipped elsewhere.
+"""
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from arf import sandbox
+from arf.ledger import FileLedger
+from arf.pack import PackError, load_pack
+from arf.registry import PackRegistry
+from arf.service import LedgerService
+
+from helpers import CA1, CA2, COORD, OWNER, TOY, frozen_run, submitted
+
+needs_sandbox = pytest.mark.skipif(sandbox.kind() == "none",
+                                   reason="no execution sandbox can start here")
+
+TOY_PACK = Path(__file__).resolve().parent / "fixtures" / TOY
+
+
+def run_wrapped(workdir, readable, hidden, source):
+    """Run a Python program in the sandbox; return the completed process."""
+    argv = sandbox.wrap([sys.executable, "-c", source], workdir, readable, hidden)
+    return subprocess.run(argv, cwd=workdir, capture_output=True, stdin=subprocess.DEVNULL,
+                          timeout=60)
+
+
+def service_in(data, packs_root, **kwargs):
+    """A service whose ledger and pack copies live in `data`, hidden from
+    every program it runs, as the server builds it."""
+    registry = PackRegistry(data)
+    registry.register(packs_root / TOY)
+    return LedgerService(FileLedger(data / "ledger"), registry, hidden=[data], **kwargs)
+
+
+def freeze_source(svc, target_id, source):
+    """Freeze `source` as the target's checker, under the pack's command."""
+    command = svc.pack(TOY).command
+    sha = svc.ledger.put_artifact(source.encode())
+    for author in (CA1, CA2):
+        draft = svc.ledger.create("CheckerDraft", {"target_id": target_id, "sha256": sha,
+                                                   "command": command}, author)
+    return svc.ledger.freeze_checker(target_id, draft, OWNER)
+
+
+def with_heldout(packs_root):
+    """Give the project's toy pack a [heldout] table and pass `{heldout}` to its checker."""
+    manifest = packs_root / TOY / "pack.toml"
+    manifest.write_text(manifest.read_text().replace(
+        'command = ["python3", "{checker}", ',
+        'command = ["python3", "{checker}", "--heldout", "{heldout}", ')
+        + '\n[heldout]\ndescription = "A number known only to the checker."\n')
+
+
+READ_HELDOUT = """import json, pathlib, sys
+args = sys.argv[1:]
+secret = pathlib.Path(args[args.index("--heldout") + 1], "secret").read_text()
+print(json.dumps({"verdict": "better", "score": int(secret)}))
+"""
+
+
+# ---- detection and wrapping ------------------------------------------------
+
+def test_kind_is_one_of_the_three():
+    assert sandbox.kind() in ("seatbelt", "bubblewrap", "none")
+
+
+def test_arf_sandbox_none_forces_none(monkeypatch):
+    monkeypatch.setattr(sandbox, "_detect", lambda: "seatbelt")
+    assert sandbox.kind() == "seatbelt"
+    monkeypatch.setenv("ARF_SANDBOX", "none")
+    assert sandbox.kind() == "none"
+
+
+def test_wrap_is_identity_without_a_mechanism(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "kind", lambda: "none")
+    argv = ["python3", "checker.py", "--candidate", "candidate"]
+    assert sandbox.wrap(argv, tmp_path, [tmp_path / "r"], [tmp_path / "h"]) == argv
+
+
+def test_seatbelt_wrap_passes_the_profile_and_ends_the_options(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "kind", lambda: "seatbelt")
+    argv = ["--not-an-option", "x"]
+    wrapped = sandbox.wrap(argv, tmp_path, [], [])
+    assert wrapped[0].endswith("sandbox-exec") and wrapped[1] == "-p"
+    assert wrapped[2] == sandbox.seatbelt_profile(tmp_path, [], [])
+    assert wrapped[3:] == ["--", *argv]
+
+
+def test_seatbelt_profile_rules_in_order(tmp_path):
+    work, hidden = tmp_path / "work", tmp_path / "data"
+    given = hidden / "packs" / "toy"
+    for d in (work, given):
+        d.mkdir(parents=True)
+    lines = sandbox.seatbelt_profile(work, [given], [hidden]).splitlines()
+    assert lines[:4] == ["(version 1)", "(allow default)", "(deny network*)",
+                         "(deny file-write*)"]
+    write = lines.index(f'(allow file-write* (subpath "{work}"))')
+    deny = lines.index(f'(deny file-read* (subpath "{hidden}"))')
+    allow = lines.index(f'(allow file-read* (subpath "{given}"))')
+    assert 3 < write < deny < allow
+    # The directories on the way to a given path may be looked up, not listed.
+    meta = lines.index(f'(allow file-read-metadata (literal "{hidden / "packs"}"))')
+    assert deny < meta
+    assert f'(allow file-read-metadata (literal "{hidden}"))' in lines
+    # The working directory stays readable even when it lies under a hidden path.
+    assert lines.index(f'(allow file-read* (subpath "{work}"))') > deny
+
+
+def test_seatbelt_profile_quotes_paths(tmp_path):
+    odd = tmp_path / 'a "quoted" \\ name'
+    odd.mkdir()
+    profile = sandbox.seatbelt_profile(odd, [], [odd])
+    escaped = str(odd).replace("\\", "\\\\").replace('"', '\\"')
+    assert f'(allow file-write* (subpath "{escaped}"))' in profile
+    assert f'(deny file-read* (subpath "{escaped}"))' in profile
+    assert f'"{odd}"' not in profile
+
+
+def test_seatbelt_profile_uses_resolved_paths(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    profile = sandbox.seatbelt_profile(link, [link / "given"], [link])
+    assert str(link) not in profile
+    assert f'(subpath "{real}")' in profile and f'(subpath "{real / "given"}")' in profile
+
+
+def test_bubblewrap_arguments(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "kind", lambda: "bubblewrap")
+    work, hidden, outside = tmp_path / "work", tmp_path / "data", tmp_path / "elsewhere"
+    given = hidden / "ledger" / "checker"
+    for d in (work, hidden / "ledger", outside):
+        d.mkdir(parents=True)
+    given.write_text("x")
+    absent = tmp_path / "absent"
+    argv = ["--not-an-option", "x"]
+    wrapped = sandbox.wrap(argv, work, [given, outside], [hidden, absent])
+    assert wrapped[0].endswith("bwrap")
+    assert wrapped[-3:] == ["--", *argv]
+    opts = wrapped[1:-3]
+
+    def at(*option):
+        n = len(option)
+        return next(i for i in range(len(opts)) if tuple(opts[i:i + n]) == option)
+
+    root, tmpfs = at("--ro-bind", "/", "/"), at("--tmpfs", str(hidden))
+    rebind = at("--ro-bind-try", str(given), str(given))
+    work_rw = at("--bind", str(work), str(work))
+    assert root < tmpfs < rebind < work_rw
+    assert "--unshare-net" in opts and at("--chdir", str(work)) > work_rw
+    # Nothing to hide where a hidden path does not exist; nothing to re-bind
+    # for a readable path outside every hidden one.
+    assert str(absent) not in opts and str(outside) not in opts
+
+
+# ---- what a sandboxed program cannot do ------------------------------------
+
+@needs_sandbox
+def test_network_is_denied(tmp_path):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        proc = run_wrapped(tmp_path, [], [], "import socket\n"
+                           f"socket.create_connection(('127.0.0.1', {port}), timeout=5)\n")
+        assert proc.returncode != 0
+        listener.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            listener.accept()
+
+
+@needs_sandbox
+def test_writes_outside_the_workdir_are_denied(tmp_path):
+    work, sibling = tmp_path / "work", tmp_path / "sibling"
+    work.mkdir()
+    sibling.mkdir()
+    outside = run_wrapped(work, [], [], f"open({str(sibling / 'f')!r}, 'w').write('x')")
+    assert outside.returncode != 0 and not (sibling / "f").exists()
+    inside = run_wrapped(work, [], [], f"open({str(work / 'f')!r}, 'w').write('x')")
+    assert inside.returncode == 0 and (work / "f").read_text() == "x"
+
+
+@needs_sandbox
+def test_hidden_directory_is_unreadable_but_given_files_are_readable(tmp_path):
+    work, hidden = tmp_path / "work", tmp_path / "hidden"
+    work.mkdir()
+    hidden.mkdir()
+    (hidden / "secret").write_text("secret")
+    (hidden / "given").write_text("given")
+    secret = run_wrapped(work, [hidden / "given"], [hidden],
+                         f"print(open({str(hidden / 'secret')!r}).read())")
+    assert secret.returncode != 0 and b"secret" not in secret.stdout
+    given = run_wrapped(work, [hidden / "given"], [hidden],
+                        f"print(open({str(hidden / 'given')!r}).read())")
+    assert given.returncode == 0 and given.stdout.strip() == b"given"
+
+
+@needs_sandbox
+def test_checker_cannot_read_the_ledger(tmp_path, packs_root):
+    data = tmp_path / "data"
+    svc = service_in(data, packs_root)
+    run = svc.start_run(OWNER, TOY, "smoke", "autonomous")
+    events = data / "ledger" / "events.jsonl"
+    assert events.is_file()
+    freeze_source(svc, run["target_id"],
+                  f"open({str(events)!r}).read()\n"
+                  "print('{\"verdict\": \"better\", \"score\": 1}')\n")
+    out = svc.request_check(COORD, submitted(svc, run, b"7"))
+    assert out["verdict"] == "error"
+    assert svc.ledger.get("CheckRun", out["checkrun_id"])["sandbox"] == sandbox.kind()
+
+
+@needs_sandbox
+def test_heldout_is_readable_only_by_the_checker(tmp_path, packs_root):
+    with_heldout(packs_root)
+    data = tmp_path / "data"
+    svc = service_in(data, packs_root, heldout_root=data / "heldout")
+    secret = data / "heldout" / TOY / "secret"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("5")
+    run = svc.start_run(OWNER, TOY, "smoke", "autonomous")
+
+    # A draft that fails every fixture if it can read the held-out data.
+    probe = ("import pathlib, sys\n"
+             f"try:\n    pathlib.Path({str(secret)!r}).read_text()\n"
+             "except OSError:\n    pass\nelse:\n    sys.exit(9)\n"
+             + svc.pack(TOY).checker_path.read_text())
+    drafted = svc.submit_checker(CA1, run["target_id"], probe.encode(), svc.pack(TOY).command)
+    assert drafted["self_test"] == {"passed": 5, "failed": []}
+
+    freeze_source(svc, run["target_id"], READ_HELDOUT)
+    out = svc.request_check(COORD, submitted(svc, run, b"7"))
+    assert (out["verdict"], out["score"]) == ("accepted", 5)
+
+
+# ---- without a sandbox ------------------------------------------------------
+
+def test_unsandboxed_check_still_runs_and_says_so(monkeypatch, svc):
+    monkeypatch.setattr(sandbox, "kind", lambda: "none")
+    run = frozen_run(svc)
+    out = svc.request_check(COORD, submitted(svc, run, b"7"))
+    assert out["verdict"] == "accepted"
+    assert svc.ledger.get("CheckRun", out["checkrun_id"])["sandbox"] == "none"
+
+
+def test_heldout_placeholder_needs_a_heldout_table(tmp_path):
+    root = tmp_path / TOY
+    shutil.copytree(TOY_PACK, root)
+    manifest = root / "pack.toml"
+    manifest.write_text(manifest.read_text().replace(
+        'command = ["python3", "{checker}", ', 'command = ["python3", "{checker}", '
+        '"--heldout", "{heldout}", '))
+    with pytest.raises(PackError) as raised:
+        load_pack(root)
+    assert raised.value.problems == ["[checker] command placeholder {heldout} needs a "
+                                     "[heldout] table"]
+    manifest.write_text(manifest.read_text() + '\n[heldout]\ndescription = "Kept back."\n')
+    pack = load_pack(root)
+    assert pack.has_heldout
+    argv = pack.check_argv("i1", Path("candidate"), heldout=Path("/held/out"))
+    assert argv[2:4] == ["--heldout", "/held/out"]
+
+
+def test_heldout_is_filled_with_the_packs_directory(monkeypatch, tmp_path, packs_root):
+    monkeypatch.setattr(sandbox, "kind", lambda: "none")
+    with_heldout(packs_root)
+    data = tmp_path / "data"
+    svc = service_in(data, packs_root, heldout_root=data / "heldout")
+    (data / "heldout" / TOY).mkdir(parents=True)
+    (data / "heldout" / TOY / "secret").write_text("4")
+    run = svc.start_run(OWNER, TOY, "smoke", "autonomous")
+    freeze_source(svc, run["target_id"], READ_HELDOUT)
+    out = svc.request_check(COORD, submitted(svc, run, b"7"))
+    assert (out["verdict"], out["score"]) == ("accepted", 4)
+    command = svc.ledger.get("CheckRun", out["checkrun_id"])["command"]
+    assert command[2:4] == ["--heldout", str(data / "heldout" / TOY)]

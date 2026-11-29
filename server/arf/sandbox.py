@@ -1,0 +1,127 @@
+"""The execution sandbox for every program the server runs.
+
+A program written by an agent must not be able to change or read what the
+acceptance rules depend on. Wrapped in the sandbox, a program cannot use the
+network, can write only inside its working directory, and cannot read under
+the hidden paths (the server's data directory) except the paths it was given:
+the candidate, the checker, the pack copy and held-out data. It may read
+everything else, so system, runtime and toolchain paths keep working. This is
+not a guarantee against a determined hostile program.
+
+On macOS the mechanism is `sandbox-exec` with a profile generated for each
+call; on Linux it is `bubblewrap`. Where neither can start a sandbox, for
+example when the server itself runs inside one, programs run unwrapped and
+`kind()` says `none`. Setting the environment variable `ARF_SANDBOX=none`
+forces that, to run the server without a sandbox deliberately.
+"""
+from __future__ import annotations
+
+import functools
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Sequence
+
+KINDS = ("seatbelt", "bubblewrap", "none")
+EXECUTABLES = {"seatbelt": "sandbox-exec", "bubblewrap": "bwrap"}
+
+_SEATBELT_PROBE = "(version 1)(allow default)"
+
+
+def _started(argv: list[str]) -> bool:
+    try:
+        return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _executable(mechanism: str) -> str:
+    return shutil.which(EXECUTABLES[mechanism]) or EXECUTABLES[mechanism]
+
+
+@functools.cache
+def _detect() -> str:
+    """The mechanism that can start a trivial sandbox here. Probed once per process."""
+    true = shutil.which("true") or "/usr/bin/true"
+    if _started([_executable("seatbelt"), "-p", _SEATBELT_PROBE, "--", true]):
+        return "seatbelt"
+    if _started([_executable("bubblewrap"), "--ro-bind", "/", "/", "--dev", "/dev",
+                 "--unshare-net", "--", true]):
+        return "bubblewrap"
+    return "none"
+
+
+def kind() -> str:
+    """`seatbelt`, `bubblewrap` or `none`: the sandbox programs run in."""
+    if os.environ.get("ARF_SANDBOX") == "none":
+        return "none"
+    return _detect()
+
+
+def _resolved(paths: Sequence[Path]) -> list[Path]:
+    return [Path(p).resolve() for p in paths]
+
+
+def _quote(path: Path) -> str:
+    """A path as a string literal of the sandbox profile language."""
+    return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _under(path: Path, roots: Sequence[Path]) -> bool:
+    return any(path == root or root in path.parents for root in roots)
+
+
+def seatbelt_profile(workdir: Path, readable: Sequence[Path], hidden: Sequence[Path]) -> str:
+    """The `sandbox-exec` profile for one execution. Later rules take
+    precedence over earlier ones, so each allowance follows the denial it
+    makes an exception to."""
+    work = Path(workdir).resolve()
+    given, secret = _resolved(readable), _resolved(hidden)
+    # The directories on the way to a given path under a hidden one: a program
+    # may look them up (stat) but not list or read them.
+    lookups = sorted({parent for path in given for parent in path.parents
+                      if _under(parent, secret)})
+    rules = ["(version 1)",
+             "(allow default)",
+             "(deny network*)",
+             "(deny file-write*)",
+             f"(allow file-write* (subpath {_quote(work)}))",
+             '(allow file-write* (literal "/dev/null") (subpath "/dev/fd"))']
+    rules += [f"(deny file-read* (subpath {_quote(path)}))" for path in secret]
+    rules += [f"(allow file-read-metadata (literal {_quote(path)}))" for path in lookups]
+    rules += [f"(allow file-read* (subpath {_quote(path)}))" for path in [*given, work]]
+    return "\n".join(rules) + "\n"
+
+
+def bubblewrap_options(workdir: Path, readable: Sequence[Path],
+                       hidden: Sequence[Path]) -> list[str]:
+    """The `bwrap` options for one execution: the filesystem read-only, an
+    empty tmpfs over each hidden directory, the given paths under them bound
+    back read-only, the working directory writable, and no network."""
+    work = Path(workdir).resolve()
+    secret = [p for p in _resolved(hidden) if p.is_dir()]
+    options = ["--ro-bind", "/", "/", "--dev", "/dev"]
+    for path in secret:
+        options += ["--tmpfs", str(path)]
+    for path in _resolved(readable):
+        if _under(path, secret):
+            options += ["--ro-bind-try", str(path), str(path)]
+    options += ["--bind", str(work), str(work), "--chdir", str(work),
+                "--unshare-net", "--die-with-parent", "--new-session"]
+    return options
+
+
+def wrap(argv: list[str], workdir: Path, readable: Sequence[Path],
+         hidden: Sequence[Path]) -> list[str]:
+    """`argv` prefixed to run in the sandbox, or unchanged when there is none.
+    `--` ends the mechanism's options, so nothing in `argv` is read as one."""
+    mechanism = kind()
+    if mechanism == "seatbelt":
+        return [_executable(mechanism), "-p", seatbelt_profile(workdir, readable, hidden),
+                "--", *argv]
+    if mechanism == "bubblewrap":
+        return [_executable(mechanism), *bubblewrap_options(workdir, readable, hidden),
+                "--", *argv]
+    return list(argv)

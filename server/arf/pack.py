@@ -96,6 +96,8 @@ class Pack:
         self.aggregate: str = manifest["score"]["aggregate"]
         self.better: str = manifest["score"]["better"]
         self.baseline_rev: str = str(manifest.get("baseline", {}).get("revision", ""))
+        # Held-out data lives in the server's data directory, never in the pack.
+        self.has_heldout: bool = isinstance(manifest.get("heldout"), dict)
         self._tiers: dict[str, list[Instance]] = {
             tier: [Instance(i["id"], dict(i.get("params", {})),
                             root / i["starting"] if i.get("starting") else None)
@@ -126,16 +128,18 @@ class Pack:
         """Faults in a checker command template offered for this pack."""
         instances = [{"id": i.id, "params": i.params}
                      for tier in self._tiers.values() for i in tier]
-        return command_problems(command, instances)
+        return command_problems(command, instances, heldout=self.has_heldout)
 
     # ---- command lines ------------------------------------------------
     def check_argv(self, instance_id: str, candidate: Path, command: list[str] | None = None,
-                   checker: Path | None = None) -> list[str]:
+                   checker: Path | None = None, heldout: Path | None = None) -> list[str]:
         """The checker's argv for one instance and candidate file. `command` and
         `checker` replace the manifest's template and checker file, for a
-        checker held outside the pack."""
+        checker held outside the pack. `heldout` fills `{heldout}`."""
         values = {**self.instance(instance_id).params, "candidate": candidate,
                   "checker": checker or self.checker_path, "pack": self.root}
+        if heldout is not None:
+            values["heldout"] = heldout
         return _fill(command or self.command, values)
 
     def selftest_argv(self, command: list[str] | None = None,
@@ -185,8 +189,11 @@ def _placeholders(template: list[str]) -> set[str]:
     return {name for part in template for name in PLACEHOLDER.findall(part)}
 
 
-def command_problems(command: Any, instances: list[dict[str, Any]]) -> list[str]:
-    """Faults in a checker command template, given the instances it must serve."""
+def command_problems(command: Any, instances: list[dict[str, Any]],
+                     heldout: bool = False) -> list[str]:
+    """Faults in a checker command template, given the instances it must serve.
+    `heldout` says whether the pack has a [heldout] table, which `{heldout}`
+    needs."""
     if not _is_argv(command):
         return ["command must be a non-empty list of strings"]
     problems = []
@@ -194,7 +201,9 @@ def command_problems(command: Any, instances: list[dict[str, Any]]) -> list[str]
     for required in ("checker", "candidate"):
         if required not in names:
             problems.append(f"command does not use {{{required}}}")
-    for name in sorted(names - CHECK_BUILTINS):
+    if "heldout" in names and not heldout:
+        problems.append("command placeholder {heldout} needs a [heldout] table")
+    for name in sorted(names - CHECK_BUILTINS - {"heldout"}):
         lacking = [i["id"] for i in instances if name not in i.get("params", {})]
         if lacking or not instances:
             where = ", ".join(lacking) if lacking else "any instance"
@@ -243,8 +252,11 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
                 problems.append(f"instance {inst['id']}: starting {inst['starting']!r} is not a file")
             instances.append(inst)
 
+    if "heldout" in m and not isinstance(m["heldout"], dict):
+        problems.append("[heldout] must be a table")
     if "command" in checker:
-        problems += [f"[checker] {p}" for p in command_problems(checker["command"], instances)]
+        problems += [f"[checker] {p}" for p in command_problems(
+            checker["command"], instances, heldout=isinstance(m.get("heldout"), dict))]
     for key in ("sha256", "path"):
         if key in checker and not isinstance(checker[key], str):
             problems.append(f"[checker] {key} must be a string")

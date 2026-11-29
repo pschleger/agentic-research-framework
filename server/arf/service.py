@@ -14,7 +14,7 @@ import json
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
@@ -66,11 +66,17 @@ def _require(condition: bool, message: str) -> None:
 
 class LedgerService:
     """`packs` is a PackRegistry, or a DirectoryPacks where no copies are needed:
-    anything with `current`, `at`, `source` and `names`."""
+    anything with `current`, `at`, `source` and `names`. No program the
+    service runs can read under the `hidden` paths except the files that
+    execution was given. `heldout_root` holds each pack's held-out data in a
+    directory named after the pack."""
 
-    def __init__(self, ledger, packs) -> None:
+    def __init__(self, ledger, packs, hidden: Sequence[Path] = (),
+                 heldout_root: Path | None = None) -> None:
         self.ledger = ledger
         self.packs = packs
+        self.hidden = [Path(p) for p in hidden]
+        self.heldout_root = Path(heldout_root) if heldout_root is not None else None
         self.check_timeout = 600.0
         self._lock = threading.RLock()
 
@@ -308,7 +314,8 @@ class LedgerService:
                 with self._draft_file(a["sha256"]) as path_a, \
                         self._draft_file(b["sha256"]) as path_b:
                     found = cross_check(pack, path_a, path_b, command_a=a["command"],
-                                        command_b=b["command"], timeout=self.check_timeout)
+                                        command_b=b["command"], timeout=self.check_timeout,
+                                        hidden=self.hidden)
                 disagreements += [{"case": d.case, "a": {"draft_id": a["id"], **d.a},
                                    "b": {"draft_id": b["id"], **d.b}} for d in found]
         return {"drafts": [{"draft_id": d["id"], "author": d["author"], "sha256": d["sha256"],
@@ -444,7 +451,8 @@ class LedgerService:
         digest = self.ledger.put_artifact(bytes(data))
         with self._draft_file(digest) as path:
             results = run_fixtures(pack.fixtures_path, pack.selftest_argv(command, checker=path),
-                                   timeout=self.check_timeout, isolated=True)
+                                   timeout=self.check_timeout, isolated=True,
+                                   hidden=self.hidden, readable=[pack.root, path])
         self_test = {"passed": sum(r.passed for r in results),
                      "failed": [r.name for r in results if not r.passed]}
         draft_id = self.ledger.create("CheckerDraft", {
@@ -539,7 +547,7 @@ class LedgerService:
                    if target["checker_hash"] else None)
         outcome = run_reproduce(pack, self.ledger.get_artifact(candidate["sha256"]),
                                 bytes(minimal_trace), timeout=self.check_timeout,
-                                checker_path=checker)
+                                checker_path=checker, hidden=self.hidden)
 
         def keep(data: bytes, kind: str, by: Actor) -> str:
             digest = self.ledger.put_artifact(data)
@@ -571,12 +579,22 @@ class LedgerService:
         pack = self._frozen_pack(self.ledger.get("Run", att["run_id"]))
         return pack, checker, self.ledger.artifact_path(checker["sha256"])
 
+    def _heldout(self, pack: Pack) -> Path | None:
+        """The pack's held-out directory, for a pack with a [heldout] table."""
+        if not pack.has_heldout:
+            return None
+        _require(self.heldout_root is not None,
+                 f"pack {pack.name} declares held-out data, and this service has no "
+                 "held-out directory")
+        return self.heldout_root / pack.name
+
     def _run_checker(self, att: dict[str, Any], candidate: bytes) -> CheckOutcome:
         pack, checker, path = self._frozen_checker(att)
         try:
             return run_check(pack, att["instance"], candidate, checker["sha256"],
                              timeout=self.check_timeout, checker_path=path,
-                             command=checker["command"])
+                             command=checker["command"], hidden=self.hidden,
+                             heldout=self._heldout(pack))
         except CheckerTampered as exc:
             raise GuardError(str(exc)) from exc
 
@@ -624,7 +642,8 @@ class LedgerService:
             "scope": f"{target['statement']} Instance {att['instance']}: "
                      f"{json.dumps(params, sort_keys=True)}",
             "environment_digest": outcome.environment_digest, "score": outcome.score,
-            "output_sha256": output_sha, "duration_s": outcome.duration_s}, SERVICE)
+            "output_sha256": output_sha, "duration_s": outcome.duration_s,
+            "sandbox": outcome.sandbox}, SERVICE)
 
         result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
                   "checkrun_id": checkrun_id, "summary": _summary(outcome.output),
