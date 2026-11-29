@@ -3,13 +3,15 @@ process, kept on the store it was created on."""
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 
 import pytest
 
+from arf.cyoda.instance import CyodaInstance
 from arf.cyoda.ledger import CyodaLedger
-from arf.cyoda.process import process_info
+from arf.cyoda.process import boot_id, process_info
 from arf.ledger import FileLedger
 from arf.project import Project, ProjectBusy, StoreUnavailable
 
@@ -98,6 +100,92 @@ def test_record_keeps_its_store(project, tmp_path, no_cyoda, monkeypatch):
     finally:
         again.close()
     assert not (tmp_path / "cyoda-ran").exists()
+
+
+def broken_cyoda(tmp_path, no_cyoda, monkeypatch):
+    """Put a `cyoda` that exits at once on PATH."""
+    bin_dir = tmp_path / "broken-bin"
+    bin_dir.mkdir()
+    (bin_dir / "cyoda").write_text("#!/bin/sh\nexit 1\n")
+    (bin_dir / "cyoda").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{no_cyoda}")
+
+
+def test_a_new_record_whose_cyoda_fails_is_not_pinned_to_it(project, tmp_path, no_cyoda,
+                                                            monkeypatch):
+    broken_cyoda(tmp_path, no_cyoda, monkeypatch)
+    p = Project(project)
+    with pytest.raises(StoreUnavailable) as refused:
+        p.open()
+    message = str(refused.value)
+    log = str(project / ".arf" / "cyoda" / "cyoda.log")
+    assert message.count(log) == 1
+    assert "ARF_STORE=file" in message
+    assert not (project / ".arf" / "store").exists()
+    monkeypatch.setenv("ARF_STORE", "file")
+    try:
+        assert isinstance(p.open().ledger, FileLedger)
+    finally:
+        p.close()
+    assert (project / ".arf" / "store").read_text().strip() == "file"
+
+
+def test_a_cyoda_record_that_cannot_start_is_left_as_it_is(project, tmp_path, no_cyoda,
+                                                          monkeypatch):
+    (project / ".arf").mkdir()
+    (project / ".arf" / "store").write_text("cyoda\n")
+    broken_cyoda(tmp_path, no_cyoda, monkeypatch)
+    monkeypatch.setenv("ARF_STORE", "file")  # ignored: the record exists
+    with pytest.raises(StoreUnavailable) as refused:
+        Project(project).open()
+    message = str(refused.value)
+    assert "record is in Cyoda" in message and "Nothing was changed" in message
+    assert message.count(str(project / ".arf" / "cyoda" / "cyoda.log")) == 1
+    assert (project / ".arf" / "store").read_text().strip() == "cyoda"
+
+
+def test_arf_store_chooses_the_store_of_a_new_record(project, tmp_path, no_cyoda,
+                                                     monkeypatch):
+    broken_cyoda(tmp_path, no_cyoda, monkeypatch)
+    monkeypatch.setenv("ARF_STORE", "file")
+    assert Project(project).store == "file"
+    monkeypatch.setenv("ARF_STORE", "sqlite")
+    with pytest.raises(StoreUnavailable, match="ARF_STORE"):
+        Project(project).open()
+    monkeypatch.setenv("ARF_STORE", "cyoda")
+    monkeypatch.setenv("PATH", no_cyoda)
+    with pytest.raises(StoreUnavailable, match="ARF_STORE"):
+        Project(project).open()
+    assert not (project / ".arf" / "store").exists()
+
+
+def test_the_record_is_kept_out_of_git(project, no_cyoda):
+    p = Project(project)
+    try:
+        p.open()
+    finally:
+        p.close()
+    assert (project / ".arf" / ".gitignore").read_text() == "*\n"
+
+
+def test_kept_ports_of_a_dead_instance_that_are_taken_are_not_used(tmp_path):
+    """A recorded process on the kept ports counts only while it runs."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    try:
+        taken = listener.getsockname()[1]
+        instance = CyodaInstance(tmp_path, "/bin/false", taken, taken + 1, taken + 2)
+        instance._prepare_dir()
+        me = process_info(os.getpid())
+        record = {"pid": os.getpid(), "started": me.started, "path": me.path,
+                  "boot": boot_id(), "ports": [taken, taken + 1, taken + 2]}
+        instance.pid_path.write_text(json.dumps(record))
+        assert instance.ports_held_elsewhere() is False  # its own, running
+        instance.pid_path.write_text(json.dumps({**record, "started": me.started + 1}))
+        assert instance.ports_held_elsewhere() is True  # recorded, but not running
+    finally:
+        listener.close()
 
 
 def test_cyoda_record_without_the_binary_says_so(project, no_cyoda):

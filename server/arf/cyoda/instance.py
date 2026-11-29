@@ -181,7 +181,8 @@ class CyodaInstance:
         return False
 
     def start(self) -> None:
-        """Start the instance and wait until it is ready. Does nothing if this
+        """Start the instance and wait until it is ready. Its output goes to
+        `log_path`, which the caller names to the person. Does nothing if this
         object already runs it. A recorded process that is still this
         instance's, on this instance's ports, is used as it is; one on other
         ports, or that does not become ready, is stopped and a new one started.
@@ -209,10 +210,9 @@ class CyodaInstance:
             self._record(self._process.pid)
             if not self._wait_ready(self.running):
                 if self._process.poll() is not None:
-                    raise RuntimeError(f"cyoda exited with status {self._process.returncode}; "
-                                       f"see {self.log_path}")
+                    raise RuntimeError(f"cyoda exited with status {self._process.returncode}")
                 raise RuntimeError(f"cyoda did not become ready on ports {self._ports()} "
-                                   f"within {READY_TIMEOUT_S:.0f} s; see {self.log_path}")
+                                   f"within {READY_TIMEOUT_S:.0f} s")
         except BaseException:
             self.stop()
             raise

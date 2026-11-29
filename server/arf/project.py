@@ -2,8 +2,10 @@
 
 Nothing is created until the record is first opened. Then `.arf/` holds:
 
+    .gitignore      `*`, so the record is not committed with the project
     lock            held by the process that has the record open
-    store           `cyoda` or `file`: the store the record was created on
+    store           `cyoda` or `file`: the store the record was created on, written
+                    once the record first opens on it
     session.json    the run the project's session works on
     inbox.jsonl     what the plugin's hooks hand over (see arf.inbox)
     inbox.offset    how much of the inbox has been read
@@ -12,8 +14,10 @@ Nothing is created until the record is first opened. Then `.arf/` holds:
     ledger/         the file store's event log, events.jsonl
     cyoda/          the Cyoda instance's files, with the ports it uses in ports.json
 
-The record stays on the store it was created on. Packs are read from
-`<project>/packs/<name>`.
+The record stays on the store it was created on. A new record goes to
+Cyoda when the `cyoda` binary is on PATH and to a plain file otherwise; the
+environment variable ARF_STORE (`cyoda` or `file`) chooses instead, and is
+ignored once the record exists. Packs are read from `<project>/packs/<name>`.
 """
 from __future__ import annotations
 
@@ -81,13 +85,20 @@ class Project:
         """Whether the project has a record."""
         return self.arf.is_dir()
 
+    def _created(self) -> bool:
+        return (self.arf / "store").exists()
+
     @property
     def store(self) -> str:
         """The store the record is kept on: the one it was created on, or for
-        a record not yet created, Cyoda when its binary is on PATH."""
+        a record not yet created, the one ARF_STORE names, else Cyoda when its
+        binary is on PATH."""
         try:
             return (self.arf / "store").read_text(encoding="utf-8").strip()
         except FileNotFoundError:
+            chosen = os.environ.get("ARF_STORE")
+            if chosen:
+                return chosen
             return "cyoda" if shutil.which("cyoda") else "file"
 
     # ---- opening ------------------------------------------------------
@@ -98,16 +109,20 @@ class Project:
         if self.service is not None:
             return self.service
         self.arf.mkdir(parents=True, exist_ok=True)
+        if not (self.arf / ".gitignore").exists():
+            _write(self.arf / ".gitignore", "*\n")
         self._take_lock()
         try:
             store = self.store
             if store not in STORES:
-                raise StoreUnavailable(f"{self.arf / 'store'} names the store {store!r}, "
-                                       f"which is not one of {', '.join(STORES)}")
-            if not (self.arf / "store").exists():
-                _write(self.arf / "store", store + "\n")
+                named = (self.arf / "store") if self._created() else "ARF_STORE"
+                raise StoreUnavailable(f"{named} names the store {store!r}, which is not one "
+                                       f"of {', '.join(STORES)}")
             ledger = self._cyoda_ledger() if store == "cyoda" else FileLedger(
                 self.arf / "ledger", artifacts_root=self.arf / "artifacts")
+            # The record exists once it has opened on its store.
+            if not self._created():
+                _write(self.arf / "store", store + "\n")
             packs = PackRegistry(self.arf, sources=self.root / "packs")
             self.service = LedgerService(ledger, packs, project_dir=self.root)
         except BaseException:
@@ -128,12 +143,18 @@ class Project:
         self._lock = fd
 
     def _cyoda_ledger(self) -> CyodaLedger:
+        created = self._created()
         binary = shutil.which("cyoda")
         if binary is None:
+            if created:
+                raise StoreUnavailable(
+                    f"this project's record is kept in Cyoda ({self.arf / 'store'} says "
+                    "cyoda), and the cyoda binary is not on PATH: install cyoda or put it on "
+                    "PATH, then call again. Nothing was changed")
             raise StoreUnavailable(
-                f"this project's record is kept in Cyoda ({self.arf / 'store'} says cyoda), "
-                "and the cyoda binary is not on PATH: install cyoda or put it on PATH, then "
-                "call again")
+                "ARF_STORE asks for a Cyoda record, and the cyoda binary is not on PATH: put "
+                "cyoda on PATH, or set ARF_STORE=file for the session to keep the record in a "
+                "plain file")
         instance = self._instance(binary)
         try:
             instance.provision()
@@ -141,8 +162,17 @@ class Project:
             return CyodaLedger(instance.client(), self.arf / "artifacts")
         except (OSError, RuntimeError, ValueError, CyodaError,
                 subprocess.SubprocessError) as exc:
-            raise StoreUnavailable(f"this project's Cyoda instance cannot be opened: {exc}; "
-                                   f"its log is {instance.log_path}") from exc
+            cause = str(exc)
+            if created:
+                raise StoreUnavailable(
+                    f"this project's record is in Cyoda, and its Cyoda instance cannot be "
+                    f"opened: {cause}. Cyoda's log is {instance.log_path}. Nothing was "
+                    "changed") from exc
+            raise StoreUnavailable(
+                f"Cyoda could not be started for this project's new record: {cause}. Cyoda's "
+                f"log is {instance.log_path}. To keep the record in a plain file instead, set "
+                "ARF_STORE=file for the session (for example, start Claude Code with "
+                "ARF_STORE=file)") from exc
 
     def _instance(self, binary: str) -> CyodaInstance:
         """The project's Cyoda instance, on the ports kept for it. Ports are

@@ -16,6 +16,12 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "slow: moves enough data to stand out in --durations")
 
 
+@pytest.fixture(autouse=True)
+def no_store_choice(monkeypatch):
+    """No test inherits a store choice from the environment it runs in."""
+    monkeypatch.delenv("ARF_STORE", raising=False)
+
+
 @pytest.fixture
 def packs_root(tmp_path):
     """The project's packs: a private copy of the fixture packs, which tests
