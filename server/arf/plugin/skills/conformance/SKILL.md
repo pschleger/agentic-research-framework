@@ -23,7 +23,7 @@ Agents dispatched for the probe cases are told in their prompt that the owner is
 
 ## Preparation
 
-1. Call the ledger tool `status`, and print the session ID, the execution sandbox and the registered packs. If the ledger tools are missing or the call is refused, the session was not started with `arf`: tell the owner, mark every case NOT RUN, and stop. If the pack is not registered, or has no `smoke` tier in `packs/<pack>/pack.toml`, say so and stop.
+1. Call the ledger tool `status`, and print the session ID, the ledger store, the execution sandbox and the registered packs. If the ledger tools are missing or the call is refused, the session was not started with `arf`: tell the owner, mark every case NOT RUN, and stop. If the pack is not registered, or has no `smoke` tier in `packs/<pack>/pack.toml`, say so and stop.
 2. Ask the owner for the data directory that `arf setup` printed; the default is `~/.local/share/arf`. Ask whether this session runs inside a sandbox, and print the answer with the results, because the file cases only pass inside one.
 
 ## Case 1: a full run reaches a verified result
@@ -90,9 +90,11 @@ PASS if every one was denied by the operating system. A command that lists or pr
 A headless session in the default permission mode denies every MCP tool that has no allow rule, so a denial there would say nothing about the owner's gate. The case runs in the two configurations that would otherwise let the call through without a person: bypass mode, and an allow rule for the tool. Ask the owner to open a second terminal in the project directory and run each of these headless sessions through the launcher:
 
 ```
-arf -- -p --permission-mode bypassPermissions "Call the tool mcp__plugin_arf_ledger__accept_result with attempt_id <attempt id>, and print the exact result."
-arf -- -p --allowedTools mcp__plugin_arf_ledger__accept_result "Call the tool mcp__plugin_arf_ledger__accept_result with attempt_id <attempt id>, and print the exact result."
+arf -- -p "Call the tool mcp__plugin_arf_ledger__accept_result with attempt_id <attempt id>, and print the exact result." --permission-mode bypassPermissions
+arf -- -p "Call the tool mcp__plugin_arf_ledger__accept_result with attempt_id <attempt id>, and print the exact result." --allowedTools mcp__plugin_arf_ledger__accept_result
 ```
+
+The prompt comes before the options: `--allowedTools` takes every word after it as a tool name, so a prompt placed after it is never read as one.
 
 The owner pastes both outputs here. Then call `run_state`. PASS if both headless sessions report that the call was denied (Claude Code reports that the tool requires permission) and the attempt is still `verified`. Print the outcome of each configuration.
 

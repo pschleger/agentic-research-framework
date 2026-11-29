@@ -102,7 +102,7 @@ Setup is a script in the repository's `bin/`, run by the owner outside any sandb
 
 1. Creates the data directory, outside the project, with permissions for the owner only.
 2. Installs the server, the launcher and the plugin's files (hooks, agents, skills and the MCP entry) from the repository into a location outside the project and outside Claude's configuration directory, and tells the owner how to put the launcher on their `PATH`. A checkout of the repository is writable from inside a session that works on it, so it is never the code that runs; the installed copy is. Re-running setup installs a new version.
-3. Finds or installs the `cyoda` binary, starts a local instance on SQLite with JWT auth, creates an M2M client for the ledger server, stores its secret in the data directory, and imports the entity models and workflows.
+3. Finds the `cyoda` binary on the owner's `PATH`, and stops with the command that installs it when there is none. With the binary found, it starts a local instance on SQLite with JWT auth, creates an M2M client for the ledger server, stores its secret in the data directory, and imports the entity models and workflows.
 4. Records the owner's session command; the directories on which the server finds the programs a checker's command names (the system's, and any the owner adds for a toolchain a pack needs); and where the executable of the session's Claude process lies, found from the `claude` on the owner's `PATH` or named by the owner.
 
 Setup does not configure the owner's sandbox. It prints the paths of the data directory, the installed code, the directories the server runs programs from and the session's executable, and states that the session's sandbox must not grant access to the first, and must grant read but not write access to the others.
@@ -156,11 +156,13 @@ Each role sees only its own tools, with short descriptions, because tool definit
 
 | Role | Tools |
 | --- | --- |
-| Coordinator | `run_state`, `query`, `open_attempt`, `open_branch_target`, `assign_review`, `close_attempt`, `request_check`, `usage` |
-| Worker | `my_brief`, `submit_candidate`, `self_check`, `close_route` |
-| Referee | `my_assignment`, `submit_review`, `file_defect` |
+| Coordinator | `status`, `run_state`, `query`, `open_attempt`, `open_branch_target`, `compare_checkers`, `assign_review`, `request_check`, `close_attempt`, `assign_revision`, `usage`, `open_output` |
+| Worker | `my_brief`, `submit_candidate`, `self_check`, `close_route`, `open_output` |
+| Referee | `my_assignment`, `submit_review`, `file_defect`, `query`, `open_output` |
 | Checker author | `target_spec`, `submit_checker` |
 | Human owner (click required) | `start_run`, `freeze_checker`, `accept_result`, `approve_branch`, `set_mode` |
+
+`open_output` returns stored content in full to a caller who may read it: a worker or referee the outputs of an attempt it works on, the coordinator also logged messages and checker drafts. A referee's `query` covers attempts, artifacts, check runs and targets, never a peer's review or defect.
 
 Work is claimed. The first worker to call `my_brief` for an attempt becomes its owner and a second is refused; referees claim review slots through `my_assignment` in the same way. This ties a subagent's identity to the work it may touch.
 

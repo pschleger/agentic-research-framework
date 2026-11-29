@@ -109,3 +109,37 @@ def test_using_names_the_residual_risks():
                 for line in (REPO / "docs" / "USING.md").read_text(encoding="utf-8").splitlines()
                 if line.startswith("#")}
     assert {"Without a session sandbox", "What an agent can still do"} <= headings
+
+
+def skill_text(skill):
+    return (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_conformance_headless_commands_put_the_prompt_before_the_options():
+    """`--allowedTools` takes every following word as a tool name, so a prompt
+    after it would never be read as the prompt."""
+    commands = [line for line in skill_text("conformance").splitlines()
+                if line.startswith("arf -- -p")]
+    assert len(commands) == 2
+    for command in commands:
+        assert command.startswith('arf -- -p "Call the tool ')
+        assert command.rstrip().endswith(("bypassPermissions",
+                                          "--allowedTools mcp__plugin_arf_ledger__accept_result"))
+
+
+def test_status_skill_reports_the_store_and_sandbox_and_returns_to_the_working_run():
+    text = skill_text("status")
+    assert "the ledger store (`cyoda` or `file`)" in text and "execution sandbox" in text
+    assert "call `run_state` with the working run's ID" in text
+
+
+def test_run_skill_names_model_and_effort_for_each_dispatch():
+    assert "Name the model and the effort for each dispatch." in skill_text("run")
+
+
+def test_ci_fails_when_the_linux_sandbox_is_not_bubblewrap():
+    workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    step = workflow[workflow.index("Bubblewrap sandbox is available"):
+                    workflow.index("Seatbelt sandbox is available")]
+    assert "continue-on-error" not in workflow
+    assert '!= "bubblewrap"' in step and "exit 1" in step

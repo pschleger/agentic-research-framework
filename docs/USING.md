@@ -21,7 +21,7 @@ The release's install script, pinned to 0.9.1 and with its signature check requi
 curl -fsSL https://github.com/cyoda/cyoda-go/releases/download/v0.9.1/install.sh | CYODA_VERSION=v0.9.1 CYODA_COSIGN_VERIFY=required sh
 ```
 
-It needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on your `PATH` to check the signatures, and installs `cyoda` to `~/.local/bin`, which must be on your `PATH` when you run setup. On macOS, `brew install cyoda/cyoda-go/cyoda` installs it too. `cyoda help install` lists every route.
+It needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on your `PATH` to check the signatures, and installs `cyoda` to `~/.local/bin`, which must be on your `PATH` when you run setup. `cyoda --version` shows the version installed; setup warns when it is not 0.9.1, the version the framework is tested with.
 
 ## Install
 

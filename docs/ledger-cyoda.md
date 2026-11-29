@@ -57,7 +57,7 @@ An export from cyoda-go must replay through `FileLedger.replay()` under the same
 
 ## Setup
 
-The plugin's setup script finds or installs the `cyoda` binary, starts an instance on SQLite in JWT mode, creates the M2M client for the ledger service, and imports the entity models and workflows. The same script runs on a user's machine and in CI. The workflow and model definitions are written against `cyoda help workflows` and `cyoda help models`.
+The plugin's setup finds the `cyoda` binary on the owner's `PATH`, and stops with the command that installs it when there is none. With the binary found, it starts an instance on SQLite in JWT mode, creates the M2M client for the ledger service, and imports the entity models and workflows. The same script runs on a user's machine and in CI. The workflow and model definitions are written against `cyoda help workflows` and `cyoda help models`.
 
 ## Semantic search
 

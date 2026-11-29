@@ -4,7 +4,7 @@ A Claude Code plugin for agentic research with independent verification. Your se
 
 The framework is modelled on Anthropic's August 2026 zeta experiment. The brief gives the case, the rules and the evaluation. The design describes the plugin.
 
-**Status:** the ledger server, the launcher, setup and the plugin are built and tested. The server runs outside the session, identifies the session by its operating-system process, takes each caller's role from Claude Code's own hook reports, and runs checks from its own copies of packs and checkers in an execution sandbox. It keeps the ledger in a local [cyoda-go](https://github.com/cyoda/cyoda-go) instance under JWT auth, which it starts as its child and alone holds the credentials for; a file-based ledger is the other store. The plugin holds the MCP entry, the hook declarations, the worker, referee and checker-author agents, and the skills `/arf:run`, `/arf:status`, `/arf:pack` and `/arf:conformance`. The server layer of the conformance suite runs in CI, its whole runs on both stores. The remaining conformance layers and a frozen checker for the covering-designs smoke tier are not built yet. See [Next steps](#next-steps).
+**Status:** the ledger server, the launcher, setup and the plugin are built and tested. The server runs outside the session, identifies the session by its operating-system process, takes each caller's role from Claude Code's own hook reports, and runs checks from its own copies of packs and checkers in an execution sandbox. It keeps the ledger in a local [cyoda-go](https://github.com/cyoda/cyoda-go) instance under JWT auth, which it starts as its child and alone holds the credentials for; a file-based ledger is the other store. The plugin holds the MCP entry, the hook declarations, the worker, referee and checker-author agents, and the skills `/arf:run`, `/arf:status`, `/arf:pack` and `/arf:conformance`. Two layers of the conformance suite are built and run in CI: the server layer, whose whole runs go through both stores, and the report, sandbox and setup layer. The session layer, which a person runs in a real session with `/arf:conformance`, is written and has not been run, and the covering-designs smoke tier has no frozen checker yet. See [Next steps](#next-steps).
 
 ## Layout
 
@@ -113,7 +113,7 @@ These come from the acceptance rules in the brief, section 2.
 ## Next steps
 
 1. **Freeze a checker** for the smoke tier of the covering-designs pack.
-2. **Pass the remaining layers of the conformance suite.**
+2. **Run the session layer of the conformance suite** in a sandboxed session, and keep its outcomes.
 3. **Pilot B calibration:** pin the baseline (the Zenodo version DOI and the Covering Repository snapshot date), choose the no-model solver and the three calibration cells, and write the preregistration before tier 2.
 4. **Choose and run a second pack** of a different shape on the unchanged core.
 
