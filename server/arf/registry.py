@@ -18,9 +18,11 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from .pack import Pack, PackError, load_pack, refuse_symbolic_links, tree_hash
+from . import nofollow
+from .pack import LINK_PROBLEM, Pack, PackError, load_pack, tree_hash
 
 HASH = re.compile(r"[0-9a-f]{64}")
+_LINK = re.compile(r"is a symbolic link$")
 
 
 class PackChanged(Exception):
@@ -86,16 +88,20 @@ class PackRegistry:
         if Path(source).is_symlink():
             raise PackError(Path(source), ["the pack directory is a symbolic link"])
         source = Path(source).resolve()
-        refuse_symbolic_links(source)
         self.root.mkdir(parents=True, exist_ok=True)
-        # Validate and hash the copy, so what is registered is what was checked.
-        # A link that appears in the source after the check above is copied as
-        # a link, never as its target, and the copy is checked again.
+        # The source is in the project, where it can change at any moment. It
+        # is copied once, entry by entry from open descriptors and never
+        # through a link; only the copy is then validated and hashed, so what
+        # is registered is what was checked.
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.root))
         try:
             staged = staging / "pack"
-            shutil.copytree(source, staged, symlinks=True)
-            refuse_symbolic_links(staged)
+            try:
+                problems = nofollow.copy_tree(source, staged)
+            except OSError as exc:
+                problems = [f"the pack directory cannot be read: {exc.strerror}"]
+            if problems:
+                raise PackError(source, [_LINK.sub(LINK_PROBLEM, p) for p in problems])
             pack = load_pack(staged)
             if not _is_name(pack.name):
                 raise PackError(source, [f"[pack] name {pack.name!r} cannot name a directory"])

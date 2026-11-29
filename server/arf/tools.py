@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import base64
 import os
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import sandbox
+from . import nofollow, sandbox
 from .cyoda.ledger import CyodaLedger
 from .identity import Session
 from .ledger import Actor, GuardError
@@ -97,37 +96,29 @@ def _inside_project(given: str, project: Path) -> list[str]:
 def _read_inside(project: Path, parts: list[str], data_dir: Path) -> bytes:
     """The bytes of the regular file at `parts` below `project`. Each
     component is opened from the descriptor of the one before it and never
-    through a symbolic link, so the file checked is the file read."""
+    through a symbolic link (see `arf.nofollow`), so the file checked is the
+    file read."""
     try:
         hidden = _identity(os.stat(data_dir))
     except OSError:
         hidden = None
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
-    current = os.open(project, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    current = nofollow.open_directory(project)
     try:
         for position, name in enumerate(parts):
             last = position == len(parts) - 1
             try:
-                opened = os.open(name, flags | (os.O_NONBLOCK if last else os.O_DIRECTORY),
-                                 dir_fd=current)
-            except OSError:
-                try:
-                    link = stat.S_ISLNK(os.lstat(name, dir_fd=current).st_mode)
-                except OSError:
-                    link = False
-                if link:
-                    raise _Refused(f"passes through the symbolic link "
-                                   f"{os.path.join(*parts[:position + 1])}") from None
-                raise
+                opened = nofollow.open_entry(current, name, must_be_directory=not last)
+            except nofollow.Refused:
+                raise _Refused(f"passes through the symbolic link "
+                               f"{os.path.join(*parts[:position + 1])}") from None
             os.close(current)
             current = opened
-            found = os.fstat(current)
-            if _identity(found) == hidden:
+            if _identity(os.fstat(current)) == hidden:
                 raise _Refused("lies in the server's data directory")
-        if not stat.S_ISREG(os.fstat(current).st_mode):
-            raise _Refused("is not a regular file")
-        with os.fdopen(os.dup(current), "rb") as stream:
-            return stream.read()
+        try:
+            return nofollow.read_regular(current)
+        except nofollow.Refused as exc:
+            raise _Refused(exc.reason) from None
     finally:
         os.close(current)
 

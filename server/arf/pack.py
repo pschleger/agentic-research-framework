@@ -67,14 +67,16 @@ def symbolic_links(root: Path) -> list[str]:
     return sorted(found)
 
 
+LINK_PROBLEM = "is a symbolic link; a pack holds only files and directories"
+
+
 def refuse_symbolic_links(root: Path) -> None:
     """Raise PackError naming every symbolic link under `root`. A link's
     target lies outside what a pack's hash and copy cover, and may be a file
     the session cannot read."""
     links = symbolic_links(root)
     if links:
-        raise PackError(Path(root), [f"{name} is a symbolic link; a pack holds only files "
-                                     "and directories" for name in links])
+        raise PackError(Path(root), [f"{name} {LINK_PROBLEM}" for name in links])
 
 
 def tree_hash(root: Path) -> str:

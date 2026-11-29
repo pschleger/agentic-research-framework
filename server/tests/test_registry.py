@@ -154,3 +154,78 @@ def test_tree_hash_refuses_a_link(source, secrets):
     (source / "fixtures" / "T01" / "link").symlink_to(secrets[0])
     with pytest.raises(PackError, match="fixtures/T01/link is a symbolic link"):
         tree_hash(source)
+
+
+def test_a_named_pipe_in_a_pack_is_refused_without_waiting(registry, source):
+    import os
+    os.mkfifo(source / "fixtures" / "pipe")
+    with pytest.raises(PackError, match="fixtures/pipe is not a regular file or a directory"):
+        registry.register(source)
+    assert registry.names() == []
+
+
+REGISTRATIONS = 150
+
+ENTRY_FLIPPER = """
+import os, sys
+entry, parked_real, parked_link = sys.argv[1:4]
+print("flipping", flush=True)
+while True:
+    os.rename(entry, parked_real)
+    os.rename(parked_link, entry)
+    os.rename(entry, parked_link)
+    os.rename(parked_real, entry)
+"""
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_entry_swapped_for_a_link_during_registration_is_never_copied(registry, source, secrets,
+                                                                      tmp_path, kind):
+    """Another process keeps replacing one entry of the pack by a link into
+    the data directory and back while the pack is registered again and
+    again. No copy ever holds bytes from outside the pack, and a
+    registration that meets the link ends in PackError and nothing else."""
+    import subprocess
+    import sys
+
+    client, heldout = secrets
+    (source / "extra").mkdir()
+    if kind == "file":
+        entry, target = source / "extra" / "notes.txt", client
+        entry.write_text("notes of the pack")
+    else:
+        entry, target = source / "extra" / "zdir", heldout
+        entry.mkdir()
+        (entry / "inside.txt").write_text("inside the pack")
+    parked = tmp_path / "parked"
+    parked.mkdir()
+    (parked / "link").symlink_to(target)
+    flipper = subprocess.Popen([sys.executable, "-c", ENTRY_FLIPPER, str(entry),
+                                str(parked / "real"), str(parked / "link")],
+                               stdout=subprocess.PIPE)
+    outcomes = {"registered": 0, "refused": 0}
+    others = []
+    try:
+        assert flipper.stdout.readline() == b"flipping\n"
+        for _ in range(REGISTRATIONS):
+            try:
+                registry.register(source, accept_changes=True)
+                outcomes["registered"] += 1
+            except PackError:
+                outcomes["refused"] += 1
+            except Exception as exc:
+                others.append(repr(exc))
+    finally:
+        flipper.kill()
+        flipper.wait()
+    assert holds_secret(tmp_path / "data" / "packs") == []
+    assert others == []
+    assert sum(outcomes.values()) == REGISTRATIONS
+
+
+def test_copy_keeps_which_files_are_executable(registry, source):
+    (source / "checker.py").chmod(0o755)
+    (source / "SPEC.md").chmod(0o600)
+    copy = registry.register(source).root
+    assert (copy / "checker.py").stat().st_mode & 0o777 == 0o755
+    assert (copy / "SPEC.md").stat().st_mode & 0o777 == 0o644
