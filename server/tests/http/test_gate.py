@@ -220,6 +220,66 @@ def test_subagent_stop_records_usage_for_its_attempt(client, server):
     assert shown["wall_clock_s"] == {"worker": 4.0}
 
 
+def test_usage_is_not_marked_counted_when_it_could_not_be_recorded(client, server, monkeypatch,
+                                                                   tmp_path):
+    """A report whose usage the ledger refused is counted by the next one."""
+    run = start(client)
+    stop = {"hook_event_name": "Stop", "transcript_path": str(TRANSCRIPTS / "main.jsonl")}
+    real = server.service.record_usage
+    calls = []
+
+    def failing(*args, **kwargs):
+        calls.append(args)
+        raise GuardError("the ledger takes no writes")
+    monkeypatch.setattr(server.service, "record_usage", failing)
+    assert client.hook(stop).status_code == 200
+    assert len(calls) == 1 and server.ledger.query("Usage", run_id=run["run_id"]) == []
+    monkeypatch.setattr(server.service, "record_usage", real)
+    assert client.hook(stop).status_code == 200
+    (usage,) = server.ledger.query("Usage", run_id=run["run_id"])
+    assert usage["tokens"]["output"] > 0 and usage["message_ids"] == ["m1", "m2", "m3"]
+
+
+def test_reading_one_transcript_does_not_hold_up_another(client, server, monkeypatch, tmp_path):
+    """A report waits only for another report on the same transcript."""
+    import threading
+    import arf.app
+    run = start(client)
+    slow, quick = tmp_path / "slow.jsonl", tmp_path / "quick.jsonl"
+    for copy in (slow, quick):
+        copy.write_bytes((TRANSCRIPTS / "main.jsonl").read_bytes())
+    reading, release = threading.Event(), threading.Event()
+    real = arf.app.read_usage
+
+    def read(path, seen):
+        if path == slow:
+            reading.set()
+            assert release.wait(30)
+        return real(path, seen)
+    monkeypatch.setattr(arf.app, "read_usage", read)
+    held = threading.Thread(target=lambda: stop_report(server, slow), daemon=True)
+    held.start()
+    try:
+        assert reading.wait(10)
+        reply = client.hook({"hook_event_name": "Stop", "transcript_path": str(quick)})
+        assert reply.status_code == 200
+        assert len(server.ledger.query("Usage", run_id=run["run_id"])) == 1
+    finally:
+        release.set()
+        held.join(30)
+    assert len(server.ledger.query("Usage", run_id=run["run_id"])) == 2
+
+
+def stop_report(server, transcript):
+    """A Stop report for `transcript` on a connection of its own."""
+    from ledger_client import Client
+    other = Client(server.url)
+    try:
+        other.hook({"hook_event_name": "Stop", "transcript_path": str(transcript)})
+    finally:
+        other.close()
+
+
 def test_health_needs_no_session(server, another_process):
     assert another_process([("GET", "/health", None)]) == [200]
     reply = httpx.get(server.url + "/health")

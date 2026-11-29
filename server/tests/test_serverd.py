@@ -296,6 +296,47 @@ def test_registration_survives_a_restart(launch, packs_root):
     assert restarted.client().call("status", {})["session"] == session
 
 
+TRANSCRIPT = Path(__file__).resolve().parent / "fixtures" / "transcripts" / "main.jsonl"
+NEW_MESSAGE = ('{"type":"assistant","timestamp":"2026-01-01T10:01:00Z","requestId":"r9",'
+               '"message":{"id":"m9","model":"x","content":[],"usage":{"input_tokens":3,'
+               '"cache_read_input_tokens":0,"cache_creation_input_tokens":0,'
+               '"output_tokens":2}}}\n')
+
+
+def test_usage_is_counted_once_across_a_server_restart(launch, packs_root, tmp_path):
+    """The messages counted are in the ledger's Usage records, so a server
+    started again counts only what a transcript has gained since."""
+    transcript = tmp_path / "main.jsonl"
+    shutil.copy(TRANSCRIPT, transcript)
+    stop = {"hook_event_name": "Stop", "transcript_path": str(transcript)}
+    server = launch()
+    server.control("register_pack", source=str(packs_root / TOY), accept_changes=False)
+    server.control("register_session", root_pid=os.getpid(), project=str(packs_root.parent))
+    client = server.client()
+    run = client.call("start_run", {"pack": TOY, "tier": "smoke", "mode": "autonomous"})["run_id"]
+    assert client.hook(stop).status_code == 200
+    counted = client.call("usage", {"run_id": run})["tokens"]
+    assert counted["coordinator"]["output"] > 0
+    assert client.hook(stop).status_code == 200  # nothing new: nothing recorded
+    assert client.call("usage", {"run_id": run})["tokens"] == counted
+    assert server.stop() == 0
+
+    client = launch().client()
+    assert client.call("run_state", {"run_id": run})["run"] == run
+    assert client.hook(stop).status_code == 200
+    assert client.call("usage", {"run_id": run})["tokens"] == counted
+    with transcript.open("a") as f:
+        f.write(NEW_MESSAGE)
+    assert client.hook(stop).status_code == 200
+    after = client.call("usage", {"run_id": run})["tokens"]["coordinator"]
+    assert (after["input"], after["output"]) == (counted["coordinator"]["input"] + 3,
+                                                 counted["coordinator"]["output"] + 2)
+    records = client.call("query", {"kind": "Usage", "fields": ["message_ids", "transcript"],
+                                    "filters": {"run_id": run}})
+    assert [r["message_ids"] for r in records][-1] == ["m9"]
+    assert {r["transcript"] for r in records} == {str(transcript)}
+
+
 def test_stop_exits_cleanly(server, data_dir):
     assert (data_dir / "server.pid").is_file()
     assert server.stop() == 0

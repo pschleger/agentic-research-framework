@@ -810,11 +810,21 @@ class LedgerService:
                 "content_sha256": digest}, SERVICE)
 
     def record_usage(self, run_id: str, agent_id: str, role: str, tokens: dict,
-                     wall_clock_s: float, attempt_id: str | None = None) -> str:
+                     wall_clock_s: float, attempt_id: str | None = None,
+                     message_ids: Sequence[str] = (), transcript: str | None = None) -> str:
+        """Record usage read from a transcript: the tokens of the API messages
+        `message_ids`, which the record names so that none is counted again."""
         with self._lock:
             return self.ledger.create("Usage", {
                 "run_id": run_id, "agent_id": agent_id, "role": role, "tokens": tokens,
-                "wall_clock_s": wall_clock_s, "attempt_id": attempt_id}, SERVICE)
+                "wall_clock_s": wall_clock_s, "attempt_id": attempt_id,
+                "message_ids": list(message_ids), "transcript": transcript}, SERVICE)
+
+    def counted_messages(self, transcript: str) -> set[str]:
+        """The IDs of the transcript's messages whose usage is recorded."""
+        with self._lock:
+            return {message for usage in self.ledger.query("Usage", transcript=transcript)
+                    for message in usage.get("message_ids") or ()}
 
 
 def _summary(output: bytes) -> Any:

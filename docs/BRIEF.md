@@ -129,7 +129,7 @@ Long runs produce more attempts and artifacts than a coordinator's context can h
 | Review | id, attempt_id, attempt_revision, candidate_sha256, referee_id, assigned_check, result, evidence_artifact |
 | Defect | id, attempt_id, attempt_revision, root_cause, stage_caught, minimal_trace, failing_candidate. Filed by a referee or the ledger service, never by the attempt's author. Marked reproduced only by the ledger service. Deduplicated by root cause. |
 | Message | id, sender, recipient, content hash. Every brief to an agent and every message from the owner. |
-| Usage | agent, role, attempt, tokens by type, wall-clock time |
+| Usage | agent, role, attempt, tokens by type, wall-clock time, transcript, message_ids |
 
 | Transition | Guard |
 | --- | --- |

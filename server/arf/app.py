@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import sys
 import threading
 from pathlib import Path
@@ -40,6 +41,8 @@ REQUIRES_USER = {"anthropic/requiresUserInteraction": True}
 _SESSION = "arf.session"  # the scope key the gate puts the caller's session under
 FORWARDING_HEADERS = frozenset({b"x-forwarded-for", b"x-real-ip", b"forwarded"})
 
+log = logging.getLogger("arf.server")
+
 
 def uvicorn_config(app: Starlette, port: int, **options: Any) -> uvicorn.Config:
     """How the server process runs the application: on localhost only, and
@@ -59,8 +62,13 @@ def _tool_result(text: str, error: bool = False) -> types.CallToolResult:
 def build_app(service: LedgerService, sessions: SessionRegistry, reports: ReportStore,
               port: int, data_dir: Path) -> Starlette:
     # Message IDs already counted, per transcript path: a transcript grows
-    # across turns, and each report records only what is new.
+    # across turns, and each report records only what is new. The IDs are
+    # kept in the ledger's Usage records; a transcript's set is read from
+    # them when it is first needed, so it outlives the server process.
     counted: dict[str, set[str]] = {}
+    # One report at a time reads a given transcript. `counted_lock` guards
+    # the two tables only and is never held while a transcript is read.
+    transcript_locks: dict[str, threading.Lock] = {}
     counted_lock = threading.Lock()
 
     async def session_of(scope: Scope) -> Session | None:
@@ -143,14 +151,27 @@ def build_app(service: LedgerService, sessions: SessionRegistry, reports: Report
         if not isinstance(transcript, str):
             return
         with counted_lock:
-            seen = counted.setdefault(transcript, set())
+            reading = transcript_locks.setdefault(transcript, threading.Lock())
+        with reading:
+            with counted_lock:
+                seen = counted.get(transcript)
+            if seen is None:
+                seen = service.counted_messages(transcript)
             try:
                 tokens, seconds, new = read_usage(Path(transcript), seen)
             except (OSError, ValueError):  # unreadable, or a path open() rejects
                 return
-            seen |= new
-        if new:
-            service.record_usage(run_id, agent_id, role, tokens, seconds, attempt_id)
+            if new:
+                try:
+                    service.record_usage(run_id, agent_id, role, tokens, seconds, attempt_id,
+                                         message_ids=sorted(new), transcript=transcript)
+                except (GuardError, LedgerHalted) as exc:
+                    # Not counted: the next report on the transcript records them.
+                    log.warning("usage of %s was not recorded: %s", agent_id, exc)
+                    return
+            # Only once the record is written are its messages counted.
+            with counted_lock:
+                counted[transcript] = seen | new
 
     def take_report(session: Session, payload: dict) -> None:
         event = payload.get("hook_event_name")

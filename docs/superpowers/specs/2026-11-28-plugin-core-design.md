@@ -122,7 +122,7 @@ Setup does not configure the owner's sandbox. It prints the paths of the data di
 | Review | As in the brief. Created only by the referee it names. |
 | Defect | Created only by a referee or by the server, never by the attempt's own author. `reproduced` is set only by the server after it re-runs the replay command. |
 | Message | Every human message to the coordinator and every brief sent to a subagent, with sender, recipient and content hash. |
-| Usage | Tokens by type (input, cache read, cache creation, output) and wall-clock time per agent, with its role and the attempt it served. |
+| Usage | Tokens by type (input, cache read, cache creation, output) and wall-clock time per agent, with its role and the attempt it served, the transcript they were read from and the IDs of the API messages counted. |
 
 All run entities carry `run_id`. A fresh run is a fresh ledger scope.
 
@@ -253,7 +253,7 @@ These are properties of the plumbing. None of them is a limit, a target or somet
 - **No session-start injection.** The plugin adds nothing to context until a run command is used, and is absent from sessions the launcher did not start.
 - **Prose by instruction.** Role instructions ask for writing that is concise, accurate and understandable, and state that completeness wins over brevity. The ledger imposes no length limits.
 
-**Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks report each agent's ID, type and transcript path to the server, which reads usage from the transcripts into Usage entities by token type, counting each API message once. The server links usage to an attempt through the agent that claimed it. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
+**Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks report each agent's ID, type and transcript path to the server, which reads usage from the transcripts into Usage entities by token type, counting each API message once. Each Usage entity names the messages it counted, so a message is counted once however often its transcript is reported and whether or not the server was restarted in between. The server links usage to an attempt through the agent that claimed it. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
 
 ## 9. Layout
 
