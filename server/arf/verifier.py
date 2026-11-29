@@ -100,17 +100,18 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
     return CheckOutcome(verdict, proc.returncode, score, output, argv, digest, duration)
 
 
-def run_reproduce(pack: Pack, candidate: bytes, trace: bytes,
-                  timeout: float = 600.0) -> tuple[bool, bytes] | None:
+def run_reproduce(pack: Pack, candidate: bytes, trace: bytes, timeout: float = 600.0,
+                  checker_path: Path | None = None) -> tuple[bool, bytes] | None:
     """Run the pack's declared reproduce command on a candidate and a referee's
     trace, in a clean directory. Return whether the defect reproduced (a
     non-zero exit) and the complete output, or None when the pack declares no
     reproduce command. The trace is data: it is written to a file and never
-    becomes part of the command."""
+    becomes part of the command. `checker_path` names a checker held outside
+    the pack, for a command that uses `{checker}`."""
     with tempfile.TemporaryDirectory(prefix="arf-reproduce-") as tmp:
         workdir = Path(tmp).resolve()
         candidate_path, trace_path = workdir / "candidate", workdir / "trace"
-        argv = pack.reproduce_argv(candidate_path, trace_path)
+        argv = pack.reproduce_argv(candidate_path, trace_path, checker=checker_path)
         if argv is None:
             return None
         candidate_path.write_bytes(candidate)

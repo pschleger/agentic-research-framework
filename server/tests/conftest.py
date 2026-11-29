@@ -4,6 +4,7 @@ import shutil
 import pytest
 
 from arf.ledger import FileLedger
+from arf.registry import PackRegistry
 from arf.service import LedgerService
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
@@ -11,12 +12,22 @@ FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 
 @pytest.fixture
 def packs_root(tmp_path):
-    """A private copy of the fixture packs: freezing a checker writes into a pack."""
-    root = tmp_path / "packs"
+    """The project's packs: a private copy of the fixture packs, which tests
+    edit as an agent could. It is the source the registry copied them from."""
+    root = tmp_path / "project" / "packs"
     shutil.copytree(FIXTURES, root)
     return root
 
 
 @pytest.fixture
-def svc(tmp_path, packs_root):
-    return LedgerService(FileLedger(tmp_path / "ledger"), packs_root)
+def registry(tmp_path, packs_root):
+    """The server's registry, with every pack in `packs_root` registered."""
+    packs = PackRegistry(tmp_path / "data")
+    for source in sorted(packs_root.iterdir()):
+        packs.register(source)
+    return packs
+
+
+@pytest.fixture
+def svc(tmp_path, registry):
+    return LedgerService(FileLedger(tmp_path / "ledger"), registry)

@@ -10,8 +10,8 @@ from arf.ledger import Actor, ChainError, FileLedger, GuardError
 from arf.ledger.interface import ROLES
 from arf.service import ENTITLED, SERVICE, LedgerService
 
-from helpers import (CA1, CA2, COORD, OWNER, R1, R2, TOY_COMMAND, W1, W2, claimed, frozen_run,
-                     state, submitted, toy_checker)
+from helpers import (CA1, CA2, COORD, OWNER, R1, R2, TOY_COMMAND, W1, W2, claimed,
+                     frozen_checker_file, frozen_run, state, submitted, toy_checker)
 
 # The design's tool table: which roles each tool is for.
 TOOL_TABLE = {
@@ -36,7 +36,8 @@ def test_tool_table_matches_the_service():
     public = {name for name, member in inspect.getmembers(LedgerService, inspect.isfunction)
               if not name.startswith("_")}
     # Everything else public takes no actor: lookups and the service's own writes.
-    assert public - set(ENTITLED) == {"pack", "log_message", "record_usage"}
+    assert public - set(ENTITLED) == {"pack", "log_message", "record_usage",
+                                      "adopt_shipped_checker"}
 
 
 @pytest.fixture
@@ -225,11 +226,10 @@ def test_freeze_twice_refused(svc):
     b = svc.submit_checker(CA2, target, toy_checker(svc, "copy"), TOY_COMMAND)
     svc.freeze_checker(OWNER, target, a["draft_id"])
     before = svc.ledger.export()
-    frozen_bytes = svc.pack("toy-pack").checker_path.read_bytes()
     with pytest.raises(GuardError, match="already has a frozen checker"):
         svc.freeze_checker(OWNER, target, b["draft_id"])
     assert svc.ledger.export() == before
-    assert svc.pack("toy-pack").checker_path.read_bytes() == frozen_bytes
+    assert svc.ledger.get("Target", target)["checker_hash"] == a["sha256"]
 
 
 def test_worker_cannot_file_defect_on_own_attempt(svc):
@@ -268,7 +268,7 @@ def test_referee_cannot_mark_reproduced(svc):
 def test_check_with_altered_checker_bytes_refused(svc):
     run = frozen_run(svc)
     attempt = submitted(svc, run, b"12")
-    checker = svc.pack("toy-pack").checker_path
+    checker = frozen_checker_file(svc, run)
     checker.write_bytes(checker.read_bytes().replace(b"if n >= opts.beat:", b"if False:"))
     before = svc.ledger.export()
     with pytest.raises(GuardError, match="frozen hash"):

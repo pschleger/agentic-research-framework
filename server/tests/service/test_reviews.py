@@ -3,7 +3,7 @@ import pytest
 
 from arf.ledger import Actor, GuardError
 
-from helpers import CA1, COORD, OWNER, R1, R2, R3, W1, W2, frozen_run, state, submitted
+from helpers import CA1, COORD, OWNER, R1, R2, R3, W1, W2, frozen_run, reregister, state, submitted
 
 
 @pytest.fixture
@@ -174,6 +174,7 @@ def test_no_reproduce_command_means_unreproduced(svc, packs_root):
     manifest = packs_root / "toy-pack" / "pack.toml"
     lines = [l for l in manifest.read_text().splitlines() if not l.startswith("reproduce")]
     manifest.write_text("\n".join(lines) + "\n")
+    reregister(svc, packs_root)
     attempt, _ = in_review(svc, frozen_run(svc, tier="review"))
     svc.my_assignment(R1, attempt)
     assert svc.file_defect(R1, attempt, "matching trace", b"7")["reproduced"] is False

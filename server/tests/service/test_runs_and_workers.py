@@ -16,7 +16,7 @@ def test_start_run_records_pack_and_mode(svc):
     run = svc.ledger.get("Run", out["run_id"])
     pack = svc.pack("toy-pack")
     assert (run["pack"], run["tier"], run["mode"]) == ("toy-pack", "smoke", "checkpoint")
-    assert run["pack_hash"] == pack.content_hash()
+    assert run["pack_hash"] == pack.tree_hash()
     assert run["fixture_rev"] == pack.fixture_rev()
     assert run["required_reviews"] == 0
     assert run["budget"] == {"tokens": 10}

@@ -45,46 +45,44 @@ def test_optional_review_defect_stops_a_zero_review_run(svc):
                               "beat = 100, floor = 3 } },\n  { id = \"i2\""),
     lambda text: text.replace('score_field = "score"', 'score_field = "verdict"'),
 ], ids=["exit-code map", "instance parameter", "score field"])
-def test_check_refused_when_the_pack_changed_after_the_run_started(svc, packs_root, edit):
+def test_check_refused_when_the_pack_changed_after_the_run_started(svc, edit):
     run = frozen_run(svc)
     attempt = submitted(svc, run, b"12")  # unmet under the pack as frozen
-    manifest = packs_root / "toy-pack" / "pack.toml"
+    manifest = svc.pack("toy-pack").root / "pack.toml"  # the run's registered copy
     edited = edit(manifest.read_text())
     assert edited != manifest.read_text()
     manifest.write_text(edited)
     before = svc.ledger.export()
-    with pytest.raises(GuardError, match="pack has changed"):
+    with pytest.raises(GuardError, match="pack copy"):
         svc.request_check(COORD, attempt)
-    with pytest.raises(GuardError, match="pack has changed"):
+    with pytest.raises(GuardError, match="pack copy"):
         svc.self_check(W1, attempt, b"12")
     assert svc.ledger.export() == before
     assert state(svc, attempt) == "candidate"
 
 
-def test_reproduce_refused_when_the_pack_changed(svc, packs_root):
+def test_reproduce_refused_when_the_pack_changed(svc):
     run = frozen_run(svc, tier="review")
     attempt = submitted(svc, run, b"7", instance="r1")
     svc.assign_review(COORD, attempt, ["assumptions", "arithmetic"])
     svc.my_assignment(R1, attempt)
-    manifest = packs_root / "toy-pack" / "pack.toml"
+    manifest = svc.pack("toy-pack").root / "pack.toml"
     manifest.write_text(manifest.read_text().replace("reproduce.py", "other.py"))
     before = svc.ledger.export()
-    with pytest.raises(GuardError, match="pack has changed"):
+    with pytest.raises(GuardError, match="pack copy"):
         svc.file_defect(R1, attempt, "cause", b"7")
     assert svc.ledger.export() == before
 
 
-def test_checkrun_records_the_fixtures_as_found(svc, packs_root):
+def test_check_refused_when_the_copy_fixtures_changed(svc):
     run = frozen_run(svc)
     attempt = submitted(svc, run, b"7")
-    (packs_root / "toy-pack" / "fixtures" / "T01" / "expected.json").write_text("{}")
-    out = svc.request_check(COORD, attempt)
-    checkrun = svc.ledger.get("CheckRun", out["checkrun_id"])
-    frozen = svc.ledger.get("Run", run["run_id"])["fixture_rev"]
-    assert checkrun["fixture_rev"] == svc.pack("toy-pack").fixture_rev() != frozen
-    # The check passed, but not against the run's frozen fixtures.
-    assert (out["verdict"], out["state"]) == ("accepted", "in_review")
-    assert "no passing CheckRun" in out["pending"]
+    (svc.pack("toy-pack").fixtures_path / "T01" / "expected.json").write_text("{}")
+    before = svc.ledger.export()
+    with pytest.raises(GuardError, match="pack copy"):
+        svc.request_check(COORD, attempt)
+    assert svc.ledger.export() == before
+    assert state(svc, attempt) == "candidate"
 
 
 def test_scoring_checker_runs_under_the_manifest_command_only(svc):

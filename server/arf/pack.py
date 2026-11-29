@@ -54,6 +54,19 @@ def _fill(template: list[str], values: dict[str, Any]) -> list[str]:
     return [PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), part) for part in template]
 
 
+def tree_hash(root: Path) -> str:
+    """SHA-256 over every file under `root`: each file's relative POSIX path,
+    its size and its bytes, in path order."""
+    digest = hashlib.sha256()
+    files = sorted((p.relative_to(root).as_posix(), p) for p in Path(root).rglob("*")
+                   if p.is_file())
+    for name, path in files:
+        data = path.read_bytes()
+        digest.update(f"{name}\0{len(data)}\0".encode("utf-8"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
 def _is_argv(value: Any) -> bool:
     return isinstance(value, list) and bool(value) and all(isinstance(v, str) for v in value)
 
@@ -73,6 +86,7 @@ class Pack:
         self.command: list[str] = list(checker["command"])
         self.checker_path: Path = root / checker["path"]
         self.checker_sha256: str = checker["sha256"]
+        self.checker_authors: list[str] = list(checker.get("authors", []))
         self.score_field: str | None = checker.get("score_field")
         self.exit_codes: dict[str, str] = dict(checker["exit_codes"])
         self.fixtures_path: Path = root / manifest["self_test"]["fixtures"]
@@ -132,16 +146,24 @@ class Pack:
         end = next(i for i, part in enumerate(template) if "{checker}" in part) + 1
         return _fill(template[:end], {"checker": checker or self.checker_path, "pack": self.root})
 
-    def reproduce_argv(self, candidate: Path, trace: Path) -> list[str] | None:
+    def reproduce_argv(self, candidate: Path, trace: Path,
+                       checker: Path | None = None) -> list[str] | None:
+        """The reproduce command's argv. `checker` replaces the manifest's
+        checker file, for a checker held outside the pack."""
         if self.reproduce is None:
             return None
         return _fill(self.reproduce, {"candidate": candidate, "trace": trace,
-                                      "checker": self.checker_path, "pack": self.root})
+                                      "checker": checker or self.checker_path,
+                                      "pack": self.root})
 
     def verdict_for(self, exit_code: int) -> str:
         return self.exit_codes.get(str(exit_code), "error")
 
     # ---- revisions ----------------------------------------------------
+    def tree_hash(self) -> str:
+        """SHA-256 over every file in the pack directory."""
+        return tree_hash(self.root)
+
     def content_hash(self) -> str:
         """SHA-256 over the manifest and the specification."""
         digest = hashlib.sha256()
@@ -226,6 +248,12 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
     for key in ("sha256", "path"):
         if key in checker and not isinstance(checker[key], str):
             problems.append(f"[checker] {key} must be a string")
+    authors = checker.get("authors")
+    if authors is not None and not (isinstance(authors, list)
+                                    and all(isinstance(a, str) and a for a in authors)):
+        problems.append("[checker] authors must be a list of agent IDs")
+    elif checker.get("sha256") and not authors:
+        problems.append("[checker] a shipped checker hash needs the authors who wrote it")
     codes = checker.get("exit_codes")
     if isinstance(codes, dict):
         for code, verdict in codes.items():

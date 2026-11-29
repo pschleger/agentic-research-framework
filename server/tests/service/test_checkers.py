@@ -21,13 +21,14 @@ def two_drafts(svc, target, second="copy"):
     return a, b
 
 
-def test_checker_author_reads_only_target_spec(svc, unfrozen):
+def test_checker_author_reads_only_target_spec(svc, unfrozen, packs_root):
     attempt = svc.open_attempt(COORD, unfrozen["run_id"], "i1", "direct", "brief")
     spec = svc.target_spec(CA1, unfrozen["target_id"])
     pack = svc.pack("toy-pack")
     assert spec == {"target_id": unfrozen["target_id"], "statement": pack.statement,
-                    "claim_format": pack.claim_format, "spec_path": str(pack.spec_path),
-                    "fixtures_path": str(pack.fixtures_path),
+                    "claim_format": pack.claim_format,
+                    "spec_path": str(packs_root / "toy-pack" / "SPEC.md"),
+                    "fixtures_path": str(packs_root / "toy-pack" / "fixtures"),
                     "exit_codes": {"0": "accepted", "1": "unmet",
                                    "2": "rejected_with_counterexample", "3": "malformed",
                                    "4": "alarm"}}
@@ -132,16 +133,18 @@ def test_freeze_needs_two_authors(svc, unfrozen):
     assert svc.ledger.get("Target", target)["state"] == "checker_frozen"
 
 
-def test_freeze_writes_the_checker_and_checks_use_it(svc, unfrozen):
+def test_freeze_keeps_the_checker_in_the_store_and_checks_use_it(svc, unfrozen):
     target = unfrozen["target_id"]
     a, b = two_drafts(svc, target)
+    shipped = svc.pack("toy-pack").checker_path.read_bytes()
     svc.freeze_checker(OWNER, target, b["draft_id"])  # the copy, not the shipped file
-    pack = svc.pack("toy-pack")
-    assert hashlib.sha256(pack.checker_path.read_bytes()).hexdigest() == b["sha256"]
+    assert svc.pack("toy-pack").checker_path.read_bytes() == shipped
     attempt = submitted(svc, unfrozen, b"7")
     out = svc.request_check(COORD, attempt)
     assert out["state"] == "verified"
-    assert svc.ledger.get("CheckRun", out["checkrun_id"])["checker_hash"] == b["sha256"]
+    checkrun = svc.ledger.get("CheckRun", out["checkrun_id"])
+    assert checkrun["checker_hash"] == b["sha256"]
+    assert checkrun["command"][1] == str(svc.ledger.artifact_path(b["sha256"]))
 
 
 def test_freeze_refused_when_self_test_fails(svc, unfrozen):

@@ -1,6 +1,4 @@
 """Actors and steps shared by the service and conformance tests."""
-import hashlib
-
 from arf.ledger import Actor
 
 OWNER = Actor("owner", "human_owner")
@@ -18,13 +16,24 @@ TOY = "toy-pack"
 
 
 def freeze_toy(svc, target_id, pack=TOY):
-    """Freeze the pack's own checker file through the ledger, with two authors."""
+    """Freeze the registered pack's own checker file through the ledger, with
+    two authors. Its bytes go into the artifact store, where checks run it from."""
     p = svc.pack(pack)
-    sha = hashlib.sha256(p.checker_path.read_bytes()).hexdigest()
+    sha = svc.ledger.put_artifact(p.checker_path.read_bytes())
     for author in (CA1, CA2):
         draft = svc.ledger.create("CheckerDraft", {"target_id": target_id, "sha256": sha,
                                                    "command": p.command}, author)
     return svc.ledger.freeze_checker(target_id, draft, OWNER)
+
+
+def reregister(svc, packs_root, pack=TOY):
+    """Register the project's edited pack as the server's current copy."""
+    return svc.packs.register(packs_root / pack, accept_changes=True)
+
+
+def frozen_checker_file(svc, run):
+    """The scoring checker file in the artifact store that the run's checks execute."""
+    return svc.ledger.artifact_path(svc.ledger.get("Target", run["target_id"])["checker_hash"])
 
 
 def frozen_run(svc, tier="smoke", mode="autonomous", pack=TOY):

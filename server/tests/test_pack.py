@@ -73,6 +73,23 @@ def test_unknown_placeholder_is_a_problem(tmp_path):
     assert any("ceiling" in p for p in exc.value.problems)
 
 
+@pytest.mark.parametrize("authors", ["", "authors = []\n", 'authors = "a"\n'],
+                         ids=["missing", "empty", "not a list"])
+def test_shipped_checker_hash_needs_authors(tmp_path, authors):
+    root = edited_toy(tmp_path, lambda t: t.replace('sha256 = ""',
+                                                    f'sha256 = "{"0" * 64}"\n{authors}'))
+    with pytest.raises(PackError) as exc:
+        load_pack(root)
+    assert any("authors" in p for p in exc.value.problems), exc.value.problems
+
+
+def test_shipped_checker_authors_are_read(tmp_path):
+    root = edited_toy(tmp_path, lambda t: t.replace(
+        'sha256 = ""', f'sha256 = "{"0" * 64}"\nauthors = ["a", "b"]'))
+    assert load_pack(root).checker_authors == ["a", "b"]
+    assert load_pack(TOY).checker_authors == []
+
+
 def test_content_hash_changes_with_the_spec(tmp_path):
     root = edited_toy(tmp_path, lambda t: t)
     before = load_pack(root).content_hash()

@@ -7,7 +7,8 @@ import pytest
 from arf.ledger import GuardError
 from arf.service import SERVICE
 
-from helpers import CA1, COORD, OWNER, R1, W1, W2, claimed, frozen_run, state, submitted
+from helpers import (CA1, COORD, OWNER, R1, W1, W2, claimed, frozen_checker_file, frozen_run,
+                     reregister, state, submitted)
 
 
 def test_check_accepted_verifies_with_zero_reviews(svc):
@@ -84,11 +85,10 @@ def test_check_only_by_coordinator(svc):
     assert state(svc, attempt) == "candidate"
 
 
-def test_tampered_checker_records_nothing(svc, packs_root):
+def test_tampered_checker_records_nothing(svc):
     run = frozen_run(svc)
     attempt = submitted(svc, run, b"12")
-    checker = packs_root / "toy-pack" / "checker.py"
-    checker.write_text("import sys\nprint('{\"verdict\": \"better\", \"score\": 1}')\n")
+    frozen_checker_file(svc, run).write_text("import sys\nprint('{\"verdict\": \"better\", \"score\": 1}')\n")
     before = svc.ledger.export()
     with pytest.raises(GuardError, match="frozen hash"):
         svc.request_check(COORD, attempt)
@@ -101,6 +101,7 @@ def test_tampered_checker_records_nothing(svc, packs_root):
 def test_hanging_checker_gives_error_and_service_continues(svc, packs_root):
     checker = packs_root / "toy-pack" / "checker.py"
     checker.write_text("import time\ntime.sleep(30)\n")
+    reregister(svc, packs_root)
     run = frozen_run(svc)
     svc.check_timeout = 0.3
     attempt = submitted(svc, run)
@@ -156,14 +157,14 @@ def test_accept_refused_before_verification(svc):
         svc.accept_result(OWNER, attempt)
 
 
-def test_best_score_respects_direction(svc, packs_root):
+def test_best_score_respects_direction(svc):
     run = frozen_run(svc)
     for data, worker in ((b"8", W1), (b"5", W2)):
         svc.request_check(COORD, submitted(svc, run, data, worker=worker))
     best = svc.run_state(COORD, run["run_id"])["best"]["i1"]
     assert best["score"] == 5  # the toy pack declares better = "lower"
 
-    manifest = packs_root / "toy-pack" / "pack.toml"
+    manifest = svc.pack("toy-pack").root / "pack.toml"  # the run's registered copy
     manifest.write_text(manifest.read_text().replace('better = "lower"', 'better = "higher"'))
     assert svc.run_state(COORD, run["run_id"])["best"]["i1"]["score"] == 8
 
@@ -172,6 +173,7 @@ def test_full_output_retrievable(svc, packs_root):
     noise = "x" * 300_000
     checker = packs_root / "toy-pack" / "checker.py"
     checker.write_text(f"import sys\nprint({noise!r})\nsys.exit(2)\n")
+    reregister(svc, packs_root)
     run = frozen_run(svc)
     attempt = submitted(svc, run)
     out = svc.request_check(COORD, attempt)
