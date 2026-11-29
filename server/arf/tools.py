@@ -51,12 +51,23 @@ _JSON_TYPES = {"string": str, "number": (int, float), "boolean": bool, "object":
 
 
 @dataclass(frozen=True)
+class CallContext:
+    """What the server knows about a call beyond its arguments: the run the
+    calling session is attached to."""
+    attached_run: str | None = None
+
+
+@dataclass(frozen=True)
 class ToolSpec:
     name: str
     description: str
     input_schema: dict
     owner: bool
-    call: Callable[[LedgerService, Actor, dict], Any]
+    run: Callable[[LedgerService, Actor, dict, CallContext], Any]
+
+    def call(self, svc: LedgerService, actor: Actor, args: dict,
+             context: CallContext | None = None) -> Any:
+        return self.run(svc, actor, args, context or CallContext())
 
 
 def _schema(required: dict, optional: dict | None = None) -> dict:
@@ -126,7 +137,7 @@ def _optional(args: dict, **defaults: Any) -> dict:
     return {k: args.get(k, v) for k, v in defaults.items()}
 
 
-def _open_output(svc: LedgerService, actor: Actor, args: dict) -> dict:
+def _open_output(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
     data = svc.open_output(actor, args["sha256"])
     try:
         return {"text": data.decode("utf-8")}
@@ -139,36 +150,35 @@ def _for_the_coordinator(tool: str, actor: Actor) -> None:
         raise GuardError(f"{tool} is not a tool for role {actor.role!r}")
 
 
-def _status(svc: LedgerService, actor: Actor, args: dict) -> dict:
-    """The project, its store, the run its session works on, the runs not
-    ended, and the packs in the project with the problems of any that
-    cannot be used."""
+def _run_summary(svc: LedgerService, run_id: str | None) -> dict | None:
+    if run_id is None:
+        return None
+    try:
+        run = svc.ledger.get("Run", run_id)
+    except KeyError:
+        return None
+    return {"id": run_id, "pack": run["pack"], "tier": run["tier"], "mode": run["mode"],
+            "state": run.get("state", "open")}
+
+
+def _status(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
+    """The project, its store, the run the calling session is attached to,
+    the run last worked on in the project, the runs not ended, and the packs
+    in the project with the problems of any that cannot be used."""
     _for_the_coordinator("status", actor)
     project = Project(svc.project_dir)
-    attached = project.attached_run()
-    run = None
-    if attached is not None:
-        try:
-            record = svc.ledger.get("Run", attached)
-            run = {"id": attached, "pack": record["pack"], "tier": record["tier"],
-                   "mode": record["mode"], "state": record.get("state", "open")}
-        except KeyError:
-            pass
     return {"project": str(project.root),
             "store": "cyoda" if isinstance(svc.ledger, CyodaLedger) else "file",
-            "attached_run": run, "open_runs": svc.open_runs(), "packs": project.packs()}
+            "attached_run": _run_summary(svc, context.attached_run),
+            "last_run": _run_summary(svc, project.last_run()),
+            "open_runs": svc.open_runs(), "packs": project.packs()}
 
 
-def _export(svc: LedgerService, actor: Actor, args: dict) -> dict:
+def _export(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
     """Write the ledger's event log to `<project>/runs/<run_id>/export/`."""
     _for_the_coordinator("export", actor)
     run_id = args["run_id"]
-    with svc._lock:
-        try:
-            svc.ledger.get("Run", run_id)
-        except KeyError as exc:
-            raise GuardError(str(exc.args[0])) from exc
-        events = svc.ledger.export()
+    events = svc.events_for_export(run_id)
     directory = Path(svc.project_dir) / "runs" / run_id / "export"
     directory.mkdir(parents=True, exist_ok=True)
     partial = directory / "events.jsonl.partial"
@@ -184,34 +194,34 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
     ("start_run", "Start a run of a pack in the project at a tier and mode.",
      _schema({"pack": STRING, "tier": STRING, "mode": STRING, "decision": DECISION},
              {"budget": OBJECT, "mode_locked": BOOLEAN}),
-     lambda s, a, x: s.start_run(a, x["pack"], x["tier"], x["mode"], x["decision"],
+     lambda s, a, x, c: s.start_run(a, x["pack"], x["tier"], x["mode"], x["decision"],
                                  **_optional(x, budget=None, mode_locked=False))),
     ("freeze_checker", "Freeze a self-tested checker draft as the target's checker.",
      _schema({"target_id": STRING, "draft_id": STRING, "decision": DECISION}),
-     lambda s, a, x: s.freeze_checker(a, x["target_id"], x["draft_id"], x["decision"])),
+     lambda s, a, x, c: s.freeze_checker(a, x["target_id"], x["draft_id"], x["decision"])),
     ("approve_branch", "Approve a branch target so that attempts on it can be accepted.",
      _schema({"target_id": STRING, "decision": DECISION}),
-     lambda s, a, x: s.approve_branch(a, x["target_id"], x["decision"])),
+     lambda s, a, x, c: s.approve_branch(a, x["target_id"], x["decision"])),
     ("set_mode", "Change the mode of a run.",
      _schema({"run_id": STRING, "mode": STRING, "decision": DECISION}),
-     lambda s, a, x: s.set_mode(a, x["run_id"], x["mode"], x["decision"])),
+     lambda s, a, x, c: s.set_mode(a, x["run_id"], x["mode"], x["decision"])),
     ("accept_result", "Accept a verified attempt as a result.",
      _schema({"attempt_id": STRING, "decision": DECISION}),
-     lambda s, a, x: s.accept_result(a, x["attempt_id"], x["decision"])),
+     lambda s, a, x, c: s.accept_result(a, x["attempt_id"], x["decision"])),
     ("end_run", "End a run, which fixes its score.",
      _schema({"run_id": STRING, "decision": DECISION}),
-     lambda s, a, x: s.end_run(a, x["run_id"], x["decision"])),
+     lambda s, a, x, c: s.end_run(a, x["run_id"], x["decision"])),
     # coordinator
     ("run_state", "Show a run's state, targets, attempts, best scores and score.",
      _schema({"run_id": STRING}),
-     lambda s, a, x: s.run_state(a, x["run_id"])),
+     lambda s, a, x, c: s.run_state(a, x["run_id"])),
     ("query", "Return the named fields of the ledger records of a kind that match the filters.",
      _schema({"kind": STRING, "fields": STRINGS}, {"filters": OBJECT}),
-     lambda s, a, x: s.query(a, x["kind"], x["fields"], x.get("filters"))),
+     lambda s, a, x, c: s.query(a, x["kind"], x["fields"], x.get("filters"))),
     ("open_attempt", "Open an attempt on an instance of the run with a route and a brief.",
      _schema({"run_id": STRING, "instance": STRING, "route": STRING, "brief": STRING},
              {"target_id": STRING, "timebox_minutes": NUMBER}),
-     lambda s, a, x: s.open_attempt(a, x["run_id"], x["instance"], x["route"], x["brief"],
+     lambda s, a, x, c: s.open_attempt(a, x["run_id"], x["instance"], x["route"], x["brief"],
                                        **_optional(x, target_id=None, timebox_minutes=None))),
     ("open_branch_target", "Open a branch target related to the run's scoring target, with "
                            "its definition.",
@@ -219,72 +229,72 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
               "definition": {"type": "string",
                              "description": "A directory holding branch.toml and fixtures/; a "
                                             "relative path is taken from the project"}}),
-     lambda s, a, x: s.open_branch_target(a, x["run_id"], x["statement"], x["relation"],
+     lambda s, a, x, c: s.open_branch_target(a, x["run_id"], x["statement"], x["relation"],
                                           x["reason"], x["definition"])),
     ("compare_checkers", "Show each checker draft's self-test and where drafts by different "
                          "authors disagree.",
      _schema({"target_id": STRING}),
-     lambda s, a, x: s.compare_checkers(a, x["target_id"])),
+     lambda s, a, x, c: s.compare_checkers(a, x["target_id"])),
     ("close_attempt", "Move an open attempt to closed or known with evidence, or an attempt "
                       "in review or verified to refuted on a reproduced defect.",
      _schema({"attempt_id": STRING, "to": STRING, "evidence": OBJECT}),
-     lambda s, a, x: s.close_attempt(a, x["attempt_id"], x["to"], x["evidence"])),
+     lambda s, a, x, c: s.close_attempt(a, x["attempt_id"], x["to"], x["evidence"])),
     ("assign_revision", "Free an attempt for a new worker to revise; one in review or "
                         "verified is reopened on a reproduced defect.",
      _schema({"attempt_id": STRING}),
-     lambda s, a, x: s.assign_revision(a, x["attempt_id"])),
+     lambda s, a, x, c: s.assign_revision(a, x["attempt_id"])),
     ("usage", "Show a run's token usage and wall-clock time by role.",
      _schema({"run_id": STRING}),
-     lambda s, a, x: s.usage(a, x["run_id"])),
+     lambda s, a, x, c: s.usage(a, x["run_id"])),
     ("assign_review", "Open review slots on an attempt's candidate, one per check.",
      _schema({"attempt_id": STRING, "checks": STRINGS}),
-     lambda s, a, x: s.assign_review(a, x["attempt_id"], x["checks"])),
+     lambda s, a, x, c: s.assign_review(a, x["attempt_id"], x["checks"])),
     ("request_check", "Run the frozen checker on an attempt's candidate and record the verdict.",
      _schema({"attempt_id": STRING}),
-     lambda s, a, x: s.request_check(a, x["attempt_id"])),
+     lambda s, a, x, c: s.request_check(a, x["attempt_id"])),
     # worker
     ("my_brief", "Claim an attempt and return its brief, instance and current claim.",
      _schema({"attempt_id": STRING}),
-     lambda s, a, x: s.my_brief(a, x["attempt_id"])),
+     lambda s, a, x, c: s.my_brief(a, x["attempt_id"])),
     ("submit_candidate", "Submit a candidate for the attempt you hold, given by path or as text.",
      _schema({"attempt_id": STRING, "claim": STRING, "replay_command": STRING},
              {**CONTENT, "notes": STRING}),
-     lambda s, a, x: s.submit_candidate(a, x["attempt_id"], _content(x), x["claim"],
+     lambda s, a, x, c: s.submit_candidate(a, x["attempt_id"], _content(x), x["claim"],
                                            x["replay_command"], **_optional(x, notes=""))),
     ("close_route", "Close the attempt you hold, stating the blocker, with an optional artifact.",
      _schema({"attempt_id": STRING, "blocker": STRING}, CONTENT),
-     lambda s, a, x: s.close_route(a, x["attempt_id"], x["blocker"], x["content"])),
+     lambda s, a, x, c: s.close_route(a, x["attempt_id"], x["blocker"], x["content"])),
     ("self_check", "Run the frozen checker on a candidate, given by path or as text, without "
                    "submitting it.",
      _schema({"attempt_id": STRING}, CONTENT),
-     lambda s, a, x: s.self_check(a, x["attempt_id"], _content(x))),
+     lambda s, a, x, c: s.self_check(a, x["attempt_id"], _content(x))),
     # checker author
     ("target_spec", "Return a target's statement, claim format, specification and fixtures.",
      _schema({"target_id": STRING}),
-     lambda s, a, x: s.target_spec(a, x["target_id"])),
+     lambda s, a, x, c: s.target_spec(a, x["target_id"])),
     ("submit_checker", "Submit a checker draft, given by path or as text, with its command, "
                        "and run its self-test.",
      _schema({"target_id": STRING, "command": STRINGS}, CONTENT),
-     lambda s, a, x: s.submit_checker(a, x["target_id"], _content(x), x["command"])),
+     lambda s, a, x, c: s.submit_checker(a, x["target_id"], _content(x), x["command"])),
     # referee
     ("my_assignment", "Take a review slot on an attempt and return the check assigned to you.",
      _schema({"attempt_id": STRING}),
-     lambda s, a, x: s.my_assignment(a, x["attempt_id"])),
+     lambda s, a, x, c: s.my_assignment(a, x["attempt_id"])),
     ("submit_review", "Record your pass or fail review, with optional evidence by path or as "
                       "text.",
      _schema({"attempt_id": STRING, "result": STRING}, CONTENT),
-     lambda s, a, x: s.submit_review(a, x["attempt_id"], x["result"], x["content"])),
+     lambda s, a, x, c: s.submit_review(a, x["attempt_id"], x["result"], x["content"])),
     ("file_defect", "File a defect with its root cause and a minimal trace, given by path or "
                     "as text.",
      _schema({"attempt_id": STRING, "root_cause": STRING}, {**CONTENT, "stage": STRING}),
-     lambda s, a, x: s.file_defect(a, x["attempt_id"], x["root_cause"], _content(x),
+     lambda s, a, x, c: s.file_defect(a, x["attempt_id"], x["root_cause"], _content(x),
                                       **_optional(x, stage="review"))),
     # several roles
     ("open_output", "Return the full content of a stored output you may read.",
      _schema({"sha256": STRING}),
      _open_output),
-    ("status", "Show the project, its ledger store, the attached run, the open runs and the "
-               "project's packs.",
+    ("status", "Show the project, its ledger store, the attached and last runs, the open runs "
+               "and the project's packs.",
      _schema({}),
      _status),
     ("export", "Write a run's event log into the run's export folder in the project.",

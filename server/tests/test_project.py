@@ -41,7 +41,7 @@ def test_nothing_is_created_until_opened(project, no_cyoda):
     p = Project(project)
     assert p.exists() is False
     assert p.store == "file"
-    assert p.attached_run() is None
+    assert p.last_run() is None
     assert not (project / ".arf").exists()
 
 
@@ -223,20 +223,21 @@ def test_second_opener_is_told_the_project_is_busy(project, no_cyoda):
         p.close()
 
 
-READ_ATTACHED = """import sys
+READ_LAST_RUN = """import sys
 from arf.project import Project
-print(Project(sys.argv[1]).attached_run())
+print(Project(sys.argv[1]).last_run())
 """
 
 
-def test_attached_run_survives_a_new_process(project, no_cyoda):
+def test_last_run_survives_a_new_process(project, no_cyoda):
     p = Project(project)
+    assert p.last_run() is None
     try:
         run = p.open().start_run(OWNER, "toy-pack", "smoke", "autonomous", decided())
-        p.attach(run["run_id"])
+        p.remember_run(run["run_id"])
     finally:
         p.close()
-    reader = in_process(READ_ATTACHED, project, no_cyoda)
+    reader = in_process(READ_LAST_RUN, project, no_cyoda)
     out, _ = reader.communicate("")
     assert out.strip() == run["run_id"]
 

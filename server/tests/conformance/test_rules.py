@@ -38,7 +38,8 @@ def test_tool_table_matches_the_service():
               if not name.startswith("_")}
     # Everything else public takes no actor: lookups and the service's own writes.
     assert public - set(ENTITLED) == {"pack", "log_message", "record_usage",
-                                      "counted_messages", "open_runs", "expire_due"}
+                                      "counted_messages", "open_runs", "expire_due",
+                                      "run_is_open", "events_for_export"}
 
 
 @pytest.fixture

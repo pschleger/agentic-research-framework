@@ -119,6 +119,6 @@ def test_a_tool_call_reads_its_content_from_the_project(svc, tmp_path):
     assert (result["verdict"], result["score"]) == ("accepted", 7)
     status = TOOLS["status"].call(svc, COORD, {})
     assert status == {"project": str(svc.project_dir), "store": "file", "attached_run": None,
-                      "open_runs": [{"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                      "last_run": None, "open_runs": [{"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
                                      "mode": "autonomous"}],
                       "packs": [{"name": "toy-pack"}]}

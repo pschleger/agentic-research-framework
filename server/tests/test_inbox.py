@@ -1,5 +1,5 @@
 """The inbox: the owner's messages and agents' usage, handed over by the
-plugin's hooks and recorded for the attached run."""
+plugin's hooks and recorded for the run their session is attached to."""
 import json
 import shutil
 from pathlib import Path
@@ -10,7 +10,7 @@ from arf import inbox
 from arf.ledger import Actor
 from arf.project import Project
 
-from helpers import COORD, OWNER, decided, path_without_cyoda
+from helpers import COORD, OWNER, SESSION, decided, path_without_cyoda
 
 TRANSCRIPTS = Path(__file__).parent / "fixtures" / "transcripts"
 
@@ -26,9 +26,22 @@ def project(packs_root, tmp_path, monkeypatch):
 @pytest.fixture
 def run_id(project):
     svc = project.open()
-    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided())
-    project.attach(run["run_id"])
-    return run["run_id"]
+    return svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided())["run_id"]
+
+
+def attached(run_id):
+    """This session attached to `run_id`."""
+    return {SESSION: run_id}
+
+
+def prompt(text, session_id=SESSION):
+    return {"kind": "prompt", "session_id": session_id, "prompt": text}
+
+
+def usage_record(transcript, agent_id="agent-a1", agent_type="arf:worker",
+                 session_id=SESSION):
+    return {"kind": "usage", "session_id": session_id, "agent_id": agent_id,
+            "agent_type": agent_type, "transcript": str(transcript)}
 
 
 def messages(svc, run_id):
@@ -36,50 +49,77 @@ def messages(svc, run_id):
             for m in svc.ledger.query("Message", run_id=run_id)]
 
 
+def copied(tmp_path, name):
+    transcript = tmp_path / name
+    shutil.copy(TRANSCRIPTS / name, transcript)
+    return transcript
+
+
 def test_append_does_nothing_without_a_record(project):
-    inbox.append(project.root, {"kind": "prompt", "prompt": "hello"})
+    inbox.append(project.root, prompt("hello"))
     assert not project.exists()
     assert not (project.root / ".arf").exists()
 
 
 def test_prompt_is_logged_for_the_attached_run(project, run_id):
     svc = project.open()
-    inbox.append(project.root, {"kind": "prompt", "prompt": "Try the small cells first.\nThen"})
-    assert inbox.drain(project, svc) == 1
+    inbox.append(project.root, prompt("Try the small cells first.\nThen"))
+    assert inbox.drain(project, svc, attached(run_id)) == 1
     assert messages(svc, run_id) == [("owner", "coordinator",
                                       "Try the small cells first.\nThen".encode())]
-    assert inbox.drain(project, svc) == 0
+    assert inbox.drain(project, svc, attached(run_id)) == 0
     assert len(messages(svc, run_id)) == 1
 
 
-def test_records_with_no_attached_run_are_consumed_not_logged(project, tmp_path):
+def test_records_with_no_attached_run_are_consumed_not_logged(project, run_id, tmp_path):
     svc = project.open()
-    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided())
-    transcript = tmp_path / "main.jsonl"
-    shutil.copy(TRANSCRIPTS / "main.jsonl", transcript)
-    inbox.append(project.root, {"kind": "prompt", "prompt": "hello"})
-    inbox.append(project.root, {"kind": "usage", "agent_id": None, "agent_type": None,
-                                "transcript": str(transcript)})
-    assert inbox.drain(project, svc) == 0
-    project.attach(run["run_id"])
-    assert inbox.drain(project, svc) == 0
+    inbox.append(project.root, prompt("hello"))
+    inbox.append(project.root, usage_record(copied(tmp_path, "main.jsonl"), None, None))
+    assert inbox.drain(project, svc, {}) == 0
+    assert inbox.drain(project, svc, attached(run_id)) == 0
     assert svc.ledger.query("Message") == [] and svc.ledger.query("Usage") == []
 
 
-def usage_record(transcript, agent_id="agent-a1", agent_type="arf:worker"):
-    return {"kind": "usage", "agent_id": agent_id, "agent_type": agent_type,
-            "transcript": str(transcript)}
+def test_records_of_another_session_are_consumed_not_logged(project, run_id, tmp_path):
+    """A later session, or another window, in the same project leaves its
+    prompts and usage out of this session's run."""
+    svc = project.open()
+    inbox.append(project.root, prompt("unrelated work", session_id="session-2"))
+    inbox.append(project.root, usage_record(copied(tmp_path, "main.jsonl"), None, None,
+                                            session_id="session-2"))
+    inbox.append(project.root, {"kind": "prompt", "prompt": "no session"})
+    inbox.append(project.root, prompt("this session's"))
+    assert inbox.drain(project, svc, attached(run_id)) == 1
+    assert messages(svc, run_id) == [("owner", "coordinator", b"this session's")]
+    assert svc.ledger.query("Usage") == []
+
+
+def test_an_ended_run_keeps_only_its_last_turns_usage(project, run_id, tmp_path):
+    svc = project.open()
+    main = copied(tmp_path, "main.jsonl")
+    inbox.append(project.root, usage_record(main, None, None))
+    assert inbox.drain(project, svc, attached(run_id)) == 1
+    svc.end_run(OWNER, run_id, decided("end the run"))
+    with main.open("a") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:09:00Z",
+                            "message": {"id": "m9", "usage": {"output_tokens": 3}}}) + "\n")
+    inbox.append(project.root, usage_record(main, None, None))
+    inbox.append(project.root, usage_record(copied(tmp_path, "agent.jsonl")))
+    inbox.append(project.root, prompt("thanks"))
+    assert inbox.drain(project, svc, attached(run_id)) == 1
+    assert messages(svc, run_id) == []
+    first, last = svc.ledger.query("Usage", run_id=run_id)
+    assert last["transcript"] == str(main) and last["message_ids"] == ["m9"]
 
 
 def test_usage_is_counted_once_across_drains(project, run_id, tmp_path):
     svc = project.open()
     attempt = svc.open_attempt(COORD, run_id, "i1", "direct", "Try small numbers.")
     svc.my_brief(Actor("agent-a1", "worker"), attempt)
-    transcript = tmp_path / "agent.jsonl"
-    shutil.copy(TRANSCRIPTS / "agent.jsonl", transcript)
+    transcript = copied(tmp_path, "agent.jsonl")
     inbox.append(project.root, usage_record(transcript))
     inbox.append(project.root, usage_record(transcript))
-    assert inbox.drain(project, svc) == 2
+    assert inbox.drain(project, svc, attached(run_id)) == 2
     (usage,) = svc.ledger.query("Usage")
     assert (usage["agent_id"], usage["role"], usage["attempt_id"]) == (
         "agent-a1", "worker", attempt)
@@ -96,7 +136,7 @@ def test_usage_is_counted_once_across_drains(project, run_id, tmp_path):
                                 "message": {"id": "n3", "usage": {"input_tokens": 2,
                                                                   "output_tokens": 3}}}) + "\n")
         inbox.append(project.root, usage_record(transcript))
-        assert inbox.drain(again, svc) == 2
+        assert inbox.drain(again, svc, attached(run_id)) == 2
         first, second = svc.ledger.query("Usage")
         assert first == usage
         assert second["tokens"] == {"input": 2, "cache_read": 0, "cache_creation": 0,
@@ -108,11 +148,9 @@ def test_usage_is_counted_once_across_drains(project, run_id, tmp_path):
 
 def test_usage_of_the_main_session_and_of_other_agents(project, run_id, tmp_path):
     svc = project.open()
-    transcript = tmp_path / "main.jsonl"
-    shutil.copy(TRANSCRIPTS / "main.jsonl", transcript)
-    inbox.append(project.root, usage_record(transcript, None, None))
+    inbox.append(project.root, usage_record(copied(tmp_path, "main.jsonl"), None, None))
     inbox.append(project.root, usage_record(TRANSCRIPTS / "agent.jsonl", "x1", "general"))
-    assert inbox.drain(project, svc) == 2
+    assert inbox.drain(project, svc, attached(run_id)) == 2
     main, other = svc.ledger.query("Usage")
     assert (main["agent_id"], main["role"], main["attempt_id"]) == (
         "coordinator", "coordinator", None)
@@ -125,23 +163,39 @@ def test_malformed_line_is_skipped(project, run_id, tmp_path):
     with path.open("ab") as f:
         f.write(b'{"kind": "prompt", "prompt": \n')
         f.write(b'["not", "a", "record"]\n')
-        f.write(b'{"kind": "prompt", "prompt": 7}\n')
-        f.write(b'{"kind": "usage", "agent_id": 1, "agent_type": null, "transcript": "t"}\n')
+        f.write(f'{{"kind": "prompt", "session_id": "{SESSION}", "prompt": 7}}\n'.encode())
+        f.write(f'{{"kind": "usage", "session_id": "{SESSION}", "agent_id": 1, '
+                f'"agent_type": null, "transcript": "t"}}\n'.encode())
     inbox.append(project.root, usage_record(tmp_path / "missing.jsonl"))
-    inbox.append(project.root, {"kind": "prompt", "prompt": "still read"})
-    assert inbox.drain(project, svc) == 1
+    inbox.append(project.root, prompt("still read"))
+    assert inbox.drain(project, svc, attached(run_id)) == 1
     assert messages(svc, run_id) == [("owner", "coordinator", b"still read")]
     assert svc.ledger.query("Usage") == []
-    assert inbox.drain(project, svc) == 0
+    assert inbox.drain(project, svc, attached(run_id)) == 0
 
 
 def test_a_line_still_being_written_waits(project, run_id):
     svc = project.open()
     path = project.root / ".arf" / "inbox.jsonl"
-    line = json.dumps({"kind": "prompt", "prompt": "whole"}).encode()
+    line = json.dumps(prompt("whole")).encode()
     path.write_bytes(line[:10])
-    assert inbox.drain(project, svc) == 0
+    assert inbox.drain(project, svc, attached(run_id)) == 0
     with path.open("ab") as f:
         f.write(line[10:] + b"\n")
-    assert inbox.drain(project, svc) == 1
+    assert inbox.drain(project, svc, attached(run_id)) == 1
     assert messages(svc, run_id) == [("owner", "coordinator", b"whole")]
+
+
+def test_a_store_failure_leaves_the_line_for_the_next_drain(project, run_id, monkeypatch):
+    svc = project.open()
+    inbox.append(project.root, prompt("first"))
+    inbox.append(project.root, prompt("second"))
+    log_message = svc.log_message
+
+    def full_disk(*args):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(svc, "log_message", full_disk)
+    assert inbox.drain(project, svc, attached(run_id)) == 0
+    monkeypatch.setattr(svc, "log_message", log_message)
+    assert inbox.drain(project, svc, attached(run_id)) == 2
+    assert [m[2] for m in messages(svc, run_id)] == [b"first", b"second"]

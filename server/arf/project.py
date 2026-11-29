@@ -6,7 +6,7 @@ Nothing is created until the record is first opened. Then `.arf/` holds:
     lock            held by the process that has the record open
     store           `cyoda` or `file`: the store the record was created on, written
                     once the record first opens on it
-    session.json    the run the project's session works on
+    session.json    the run last worked on, a hint for the next session
     inbox.jsonl     what the plugin's hooks hand over (see arf.inbox)
     inbox.offset    how much of the inbox has been read
     packs/          the service's copies of the packs runs started with
@@ -208,18 +208,19 @@ class Project:
                 fcntl.flock(fd, fcntl.LOCK_UN)
                 os.close(fd)
 
-    # ---- the session's run ---------------------------------------------
-    def attached_run(self) -> str | None:
-        """The run the project's session works on, if one is attached."""
+    # ---- the last run worked on -----------------------------------------
+    def last_run(self) -> str | None:
+        """The run a session in the project last worked on, if any: a hint
+        for a new session, which is attached to no run until it says which."""
         try:
-            run_id = json.loads((self.arf / "session.json").read_text(encoding="utf-8"))
+            recorded = json.loads((self.arf / "session.json").read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             return None
-        run_id = run_id.get("run_id") if isinstance(run_id, dict) else None
+        run_id = recorded.get("run_id") if isinstance(recorded, dict) else None
         return run_id if isinstance(run_id, str) else None
 
-    def attach(self, run_id: str) -> None:
-        """Make `run_id` the run the project's session works on."""
+    def remember_run(self, run_id: str) -> None:
+        """Note `run_id` as the run last worked on."""
         _write(self.arf / "session.json", json.dumps({"run_id": run_id}) + "\n")
 
     # ---- packs ----------------------------------------------------------

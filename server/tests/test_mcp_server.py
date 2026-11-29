@@ -2,16 +2,20 @@
 SDK's stdio client as Claude Code talks to it, with calls stamped as the
 plugin's hook stamps them."""
 import json
+import os
 import signal
 import subprocess
 import sys
 
 import pytest
 
+from pathlib import Path
+
+from arf.cyoda.process import process_info
 from arf.project import Project
 from arf.tools import TOOLS
 
-from helpers import MAIN, arf_mcp, decided, path_without_cyoda, stamp
+from helpers import MAIN, arf_mcp, decided, needs_cyoda, path_without_cyoda, stamp
 
 pytestmark = pytest.mark.anyio
 
@@ -62,7 +66,7 @@ async def test_first_tool_call_creates_the_record(project, path):
         status = await ledger.ok("status")
         assert (project / ".arf" / "store").read_text().strip() == "file"
     assert status == {"project": str(project), "store": "file", "attached_run": None,
-                      "open_runs": [], "packs": [{"name": "toy-pack"}]}
+                      "last_run": None, "open_runs": [], "packs": [{"name": "toy-pack"}]}
 
 
 async def test_status_names_a_pack_with_problems(project, path):
@@ -79,8 +83,9 @@ async def test_status_names_a_pack_with_problems(project, path):
 async def test_call_without_a_stamp_is_a_tool_error(project, path):
     async with arf_mcp(project, path) as ledger:
         text = await ledger.refused("status", actor=None)
-    assert "not stamped" in text and "hooks are not loaded" in text
-    assert "--plugin-dir" in text
+        assert "PreToolUse hook" in text and "/hooks" in text
+        text = await ledger.refused("status", actor={"agent_id": None, "agent_type": None})
+        assert "session_id" in text and "/hooks" in text
     assert not (project / ".arf").exists()
 
 
@@ -89,7 +94,9 @@ async def test_unknown_agent_type_is_a_tool_error(project, path):
         for actor in (stamp("general-purpose", "agent-x"), stamp("arf:worker", None),
                       stamp(None, "agent-x")):
             text = await ledger.refused("my_brief", actor=actor, attempt_id="attempt-000001")
-            assert "arf:worker, arf:referee and arf:checker-author" in text
+            assert text.startswith("Only the main session and the plugin's agents (arf:worker, "
+                                   "arf:referee, arf:checker-author) can call the ledger")
+            assert "dispatch one of those" in text
 
 
 async def test_roles_come_from_the_stamp(project, path):
@@ -154,15 +161,61 @@ async def test_full_run_over_stdio(project, path):
 
 
 async def test_a_new_server_resumes_the_run(project, path):
+    """A new session is attached to no run. It is told the last run worked
+    on, and run_state attaches it."""
     async with arf_mcp(project, path) as ledger:
         run, attempt = await full_run(ledger, project)
+    later = stamp(None, None, session_id="session-2")
     async with arf_mcp(project, path) as ledger:
-        status = await ledger.ok("status")
-        assert status["attached_run"]["id"] == run["run_id"]
+        status = await ledger.ok("status", actor=later)
+        assert status["attached_run"] is None
+        assert status["last_run"] == {"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                      "mode": "autonomous", "state": "open"}
         assert status["open_runs"] == [{"id": run["run_id"], "pack": "toy-pack",
                                         "tier": "smoke", "mode": "autonomous"}]
-        state = await ledger.ok("run_state", run_id=run["run_id"])
+        state = await ledger.ok("run_state", actor=later, run_id=run["run_id"])
+        assert (await ledger.ok("status", actor=later))["attached_run"]["id"] == run["run_id"]
     assert [(a["id"], a["state"]) for a in state["attempts"]] == [(attempt, "candidate")]
+
+
+def inbox_line(project, record):
+    with (project / ".arf" / "inbox.jsonl").open("a") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+async def test_a_later_session_is_not_recorded_into_the_last_run(project, path):
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+    later = stamp(None, None, session_id="session-2")
+    async with arf_mcp(project, path) as ledger:
+        inbox_line(project, {"kind": "prompt", "session_id": "session-2",
+                             "prompt": "Fix the typo in the README."})
+        await ledger.ok("status", actor=later)
+        assert await ledger.ok("query", actor=later, kind="Message", fields=["id"]) == []
+        # Once this session attaches the run, its prompts are recorded there.
+        await ledger.ok("run_state", actor=later, run_id=run["run_id"])
+        inbox_line(project, {"kind": "prompt", "session_id": "session-2",
+                             "prompt": "Carry on with the run."})
+        (message,) = await ledger.ok("query", actor=later, kind="Message",
+                                     fields=["run_id", "sender"])
+    assert (message["run_id"], message["sender"]) == (run["run_id"], "owner")
+
+
+async def test_the_last_turns_usage_is_recorded_as_the_server_ends(project, path, tmp_path):
+    transcript = tmp_path / "main.jsonl"
+    transcript.write_text((Path(__file__).parent / "fixtures" / "transcripts" /
+                           "main.jsonl").read_text())
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+        inbox_line(project, {"kind": "usage", "session_id": MAIN["session_id"],
+                             "agent_id": None, "agent_type": None,
+                             "transcript": str(transcript)})
+    p = Project(project)
+    try:
+        (usage,) = p.open().ledger.query("Usage")
+    finally:
+        p.close()
+    assert (usage["run_id"], usage["role"]) == (run["run_id"], "coordinator")
 
 
 def raw_server(project, path):
@@ -202,7 +255,7 @@ async def test_a_server_that_ended_abruptly_is_recovered_from(project, path):
         killed.communicate()
     async with arf_mcp(project, path) as ledger:
         status = await ledger.ok("status")
-    assert status["attached_run"]["id"] == run_id
+    assert status["last_run"]["id"] == run_id
 
 
 async def test_a_server_asked_to_terminate_closes_the_project(project, path):
@@ -251,3 +304,23 @@ def test_help_starts_no_server(project):
     out = subprocess.run([sys.executable, "-m", "arf.mcp_server", "--help"], text=True,
                          capture_output=True, timeout=30)
     assert out.returncode == 0 and "arf-mcp" in out.stdout
+
+
+@needs_cyoda
+async def test_a_store_that_stops_is_reopened_by_the_next_call(project):
+    """Cyoda stops mid-session. The call that meets it says so and what to
+    check; the next call reopens the ledger, with the run."""
+    async with arf_mcp(project, os.environ["PATH"]) as ledger:
+        run = await started(ledger)
+        pid = json.loads((project / ".arf" / "cyoda" / "cyoda.pid").read_text())["pid"]
+        os.kill(pid, signal.SIGKILL)
+        text = await ledger.refused("open_attempt", run_id=run["run_id"], instance="i1",
+                                    route="direct", brief="Try small numbers.")
+        assert "next call reopens" in text and "run_state" in text
+        state = await ledger.ok("run_state", run_id=run["run_id"])
+        assert state["state"] == "open"
+        attempt = await ledger.ok("open_attempt", run_id=run["run_id"], instance="i1",
+                                  route="direct", brief="Try small numbers.")
+        assert attempt
+        again = json.loads((project / ".arf" / "cyoda" / "cyoda.pid").read_text())["pid"]
+    assert again != pid and process_info(again) is None

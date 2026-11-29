@@ -352,13 +352,15 @@ def path_without_cyoda(directory) -> str:
     return os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"])
 
 
-# The stamps the plugin's PreToolUse hook writes into a ledger call's input.
-MAIN = {"agent_id": None, "agent_type": None}
+# The stamps the plugin's PreToolUse hook writes into a ledger call's input:
+# the Claude Code session, and the subagent, if a subagent calls.
+SESSION = "session-1"
+MAIN = {"session_id": SESSION, "agent_id": None, "agent_type": None}
 
 
-def stamp(agent_type, agent_id):
+def stamp(agent_type, agent_id, session_id=SESSION):
     """The stamp of a subagent's call."""
-    return {"agent_id": agent_id, "agent_type": agent_type}
+    return {"session_id": session_id, "agent_id": agent_id, "agent_type": agent_type}
 
 
 class LedgerCalls:

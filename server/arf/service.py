@@ -1041,8 +1041,26 @@ class LedgerService:
                 "wall_clock_s": wall_clock_s, "attempt_id": attempt_id,
                 "message_ids": list(message_ids), "transcript": transcript}, SERVICE)
 
-    def counted_messages(self, transcript: str) -> set[str]:
-        """The IDs of the transcript's messages whose usage is recorded."""
+    def counted_messages(self, transcript: str, run_id: str | None = None) -> set[str]:
+        """The IDs of the transcript's messages whose usage is recorded: in
+        any run, or in `run_id` when it is given."""
+        filters = {"transcript": transcript} if run_id is None else {
+            "transcript": transcript, "run_id": run_id}
         with self._lock:
-            return {message for usage in self.ledger.query("Usage", transcript=transcript)
+            return {message for usage in self.ledger.query("Usage", **filters)
                     for message in usage.get("message_ids") or ()}
+
+    def run_is_open(self, run_id: str) -> bool:
+        """Whether `run_id` names a run the owner has not ended. Not a tool."""
+        with self._lock:
+            try:
+                return self.ledger.get("Run", run_id).get("state", "open") == "open"
+            except KeyError:
+                return False
+
+    def events_for_export(self, run_id: str) -> list[dict]:
+        """The ledger's whole event log, which an export of run `run_id`
+        carries so that its hash chain is whole. Not a tool."""
+        with self._lock:
+            self._get("Run", run_id)
+            return self.ledger.export()
