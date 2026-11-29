@@ -280,3 +280,64 @@ def test_cyoda_store_is_refused_at_start_up(launch):
     server = launch(store="cyoda", wait=False)
     assert server.process.wait(timeout=30) != 0
     assert "cyoda" in server.errors()
+
+
+def test_session_and_pack_registration_do_not_wait_for_a_check(tmp_path, packs_root):
+    """While a check holds the service, and a control operation that needs the
+    service waits for it, sessions still register and a pack that ships no
+    checker still registers."""
+    import contextlib
+    import threading
+
+    from arf.identity import SessionRegistry
+    from arf.registry import PackRegistry
+    from arf.serverd import control_handler
+    from arf.service import LedgerService
+
+    data = tmp_path / "data"
+    packs = PackRegistry(data)
+    service = LedgerService(FileLedger(data / "ledger"), packs)
+    handle = control_handler(data, 47615, service, SessionRegistry(data / "sessions.json"),
+                             packs, lambda: None)
+    held, waiting, release = threading.Event(), threading.Event(), threading.Event()
+    real_quiesced = service.quiesced
+
+    @contextlib.contextmanager
+    def quiesced():
+        waiting.set()
+        with real_quiesced():
+            yield
+    service.quiesced = quiesced
+
+    def check():  # a check in progress holds the service
+        with real_quiesced():
+            held.set()
+            release.wait(30)
+
+    def prompt(message: dict) -> dict:
+        replies = []
+        caller = threading.Thread(target=lambda: replies.append(handle(message)), daemon=True)
+        caller.start()
+        caller.join(5)
+        assert replies, f"{message['op']} waited for the check"
+        return replies[0]
+
+    threads = [threading.Thread(target=check, daemon=True)]
+    try:
+        threads[0].start()
+        assert held.wait(5)
+        assert prompt({"op": "register_pack", "source": str(packs_root / TOY),
+                       "accept_changes": False})["adopted_checker"] is None
+        export = {"op": "export", "run": "run-1"}  # no such run: refused once it gets the lock
+        threads.append(threading.Thread(target=lambda: pytest.raises(KeyError, handle, export),
+                                        daemon=True))
+        threads[1].start()
+        assert waiting.wait(5)  # the export holds the control socket's lock, waiting
+        session = prompt({"op": "register_session", "root_pid": os.getpid(),
+                          "project": str(packs_root.parent)})["session"]
+        assert [s["session"] for s in prompt({"op": "status"})["sessions"]] == [session]
+        assert prompt({"op": "unregister_session", "session": session}) == {}
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(10)

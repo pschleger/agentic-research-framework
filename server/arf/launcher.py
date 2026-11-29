@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import urllib.request
@@ -40,7 +41,27 @@ from .serverd import SOCKET, running_server
 PLUGIN_ADDRESS = f"127.0.0.1:{config.DEFAULT_PORT}"
 START_TIMEOUT = 30.0
 STOP_TIMEOUT = 30.0
+# Seconds a control request may take before the launcher says it is waiting.
+# The server answers some requests only once a running check is done.
+WAIT_NOTICE = 2.0
 DEFAULT_SESSION_COMMAND = ["claude"]
+
+# Started in place of the session command, the gate waits for one byte on the
+# pipe named by its first argument, then execs the command, which keeps the
+# gate's PID and start time: the process the server has registered. It runs
+# isolated (-I -S), so it imports nothing from the project or site-packages.
+GATE = """\
+import os, sys
+wait = int(sys.argv[1])
+if os.read(wait, 1) != b"g":
+    os._exit(1)
+os.close(wait)
+try:
+    os.execvp(sys.argv[2], sys.argv[2:])
+except OSError as exc:
+    sys.stderr.write(f"arf: cannot run the session command {sys.argv[2]!r}: {exc}\\n")
+    os._exit(127)
+"""
 
 
 class LaunchError(Exception):
@@ -128,11 +149,20 @@ def ensure_server(settings: config.Config) -> None:
 
 
 def _control(settings: config.Config, message: dict) -> dict:
+    """The server's reply to `message`, however long it takes; after
+    WAIT_NOTICE seconds the owner is told the launcher is waiting."""
+    notice = threading.Timer(WAIT_NOTICE, lambda: print(
+        f"arf: waiting for the ledger server to answer {message.get('op')} "
+        f"(it waits for a running check to finish)", file=sys.stderr, flush=True))
+    notice.daemon = True
+    notice.start()
     try:
-        return control.request(settings.data_dir / SOCKET, message)
+        return control.request(settings.data_dir / SOCKET, message, timeout=None)
     except (OSError, ValueError) as exc:
         raise LaunchError(f"cannot reach the ledger server's control socket "
                           f"{settings.data_dir / SOCKET}: {exc}") from None
+    finally:
+        notice.cancel()
 
 
 def _answer(settings: config.Config, message: dict) -> dict:
@@ -208,30 +238,56 @@ def launch(extra: list[str]) -> int:
     with session_plugin_dir(settings.port) as plugin:
         argv = settings.session_command + ["--plugin-dir", str(plugin)] + extra
         sys.stdout.flush()  # what the launcher printed comes before the session's output
-        try:
-            child = subprocess.Popen(argv, cwd=project)
-        except OSError as exc:
-            raise LaunchError(f"cannot run the session command {argv[0]!r}: {exc}") from None
-        previous = {signum: signal.signal(signum, lambda signum, _: child.send_signal(signum))
+        go, gate = _gated(argv, project)
+        previous = {signum: signal.signal(signum, lambda signum, _: gate.send_signal(signum))
                     for signum in (signal.SIGINT, signal.SIGTERM)}
-        session = None
         try:
             try:
-                session = _answer(settings, {"op": "register_session", "root_pid": child.pid,
+                session = _answer(settings, {"op": "register_session", "root_pid": gate.pid,
                                              "project": str(project)})["session"]
-            except LaunchError as exc:
-                print(f"arf: the session is not registered, so the server will refuse it: "
-                      f"{exc}", file=sys.stderr)
-            returncode = child.wait()
+            except BaseException:
+                os.close(go)
+                gate.kill()
+                gate.wait()
+                raise
+            try:
+                os.write(go, b"g")
+            except BrokenPipeError:  # a forwarded signal ended the gate first
+                pass
+            os.close(go)
+            returncode = gate.wait()
         finally:
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
-    if session is not None:
-        try:
-            _answer(settings, {"op": "unregister_session", "session": session})
-        except LaunchError as exc:
-            print(f"arf: the session was not unregistered: {exc}", file=sys.stderr)
+    try:
+        _answer(settings, {"op": "unregister_session", "session": session})
+    except LaunchError as exc:
+        print(f"arf: the session was not unregistered: {exc}", file=sys.stderr)
     return _exit_status(returncode)
+
+
+def _gated(argv: list[str], cwd: Path) -> tuple[int, subprocess.Popen]:
+    """Start the gate for `argv` in `cwd`; return the pipe's write end, on
+    which one byte lets the command run, and the gate's process."""
+    wait, go = os.pipe()
+    try:
+        gate = subprocess.Popen([sys.executable, "-I", "-S", "-c", GATE, str(wait), *argv],
+                                cwd=cwd, pass_fds=(wait,))
+    except BaseException:
+        os.close(go)
+        raise
+    finally:
+        os.close(wait)
+    return go, gate
+
+
+def installed_code() -> list[Path]:
+    """What the server and the launcher run: the Python environment they are
+    installed in (interpreter, dependencies and, when installed, the `arf`
+    package with its plugin), and the `arf` package where it lies outside it."""
+    environment = Path(sys.prefix).resolve()
+    package = Path(__file__).resolve().parent
+    return [environment] if package.is_relative_to(environment) else [environment, package]
 
 
 def setup(command: list[str] | None) -> int:
@@ -250,11 +306,11 @@ def setup(command: list[str] | None) -> int:
         raise LaunchError("--session-command needs a command", 2)
     config.save(config.Config(settings.data_dir, settings.port, command, settings.store))
     data_dir = settings.data_dir
-    installed = Path(__file__).resolve().parent
     print(f"Data directory:  {data_dir}")
     print(f"Configuration:   {data_dir / config.FILE_NAME}")
     print(f"Session command: {shlex.join(command)}")
-    print(f"Installed code:  {installed} (holds the plugin, {installed / 'plugin'})")
+    print("Installed code:  " + "\n                 ".join(str(p) for p in installed_code()))
+    print(f"Plugin:          {plugin_dir()}")
     print("A session's sandbox must not grant access to the data directory, and must grant "
           "read but not write access to the installed code.")
     return 0
@@ -357,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
     except LaunchError as exc:
         print(f"arf: {exc}", file=sys.stderr)
         return exc.status
+    except KeyboardInterrupt:
+        return 128 + signal.SIGINT
 
 
 if __name__ == "__main__":

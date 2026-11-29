@@ -196,16 +196,18 @@ class LedgerService:
         the checker's hash and authors, the file has that hash, and the pack's
         scoring target has no frozen checker. Return the Checker ID, or None
         when there is nothing to adopt."""
+        # A registered copy never changes, so what it ships is read before
+        # waiting for the lock, which a running check holds.
+        pack = self.pack(name)
+        if not pack.checker_sha256 or not pack.checker_authors:
+            return None
+        try:
+            data = pack.checker_path.read_bytes()
+        except OSError:
+            return None
+        if hashlib.sha256(data).hexdigest() != pack.checker_sha256:
+            return None
         with self._lock:
-            pack = self.pack(name)
-            if not pack.checker_sha256 or not pack.checker_authors:
-                return None
-            try:
-                data = pack.checker_path.read_bytes()
-            except OSError:
-                return None
-            if hashlib.sha256(data).hexdigest() != pack.checker_sha256:
-                return None
             targets = self.ledger.query("Target", pack=pack.name, version=pack.target_version,
                                         role="scoring")
             if targets and targets[0]["checker_hash"]:

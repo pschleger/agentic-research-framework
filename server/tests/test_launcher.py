@@ -7,9 +7,12 @@ import json
 import os
 import pty
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -72,25 +75,21 @@ def recording(path: Path) -> str:
         from arf import control
         status = control.request(os.path.join(os.environ["ARF_DATA_DIR"], "control.sock"),
                                  {{"op": "status"}})
+        plugin_json = os.path.join(sys.argv[2], ".claude-plugin", "plugin.json")
         with open({str(path)!r}, "w") as f:
-            json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "status": status}}, f)
+            json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "status": status,
+                        "plugin_json": os.path.isfile(plugin_json)}}, f)
     """)
 
 
 # A stand-in that posts a hook report and calls the `status` tool as the
-# session would, and prints the result; the launcher registers it just after
-# starting it, so it waits up to ARF_TEST_WAIT seconds to be let in.
+# session would, once and at once, and prints the result.
 SESSION = textwrap.dedent(f"""
-    import json, os, sys, time
+    import json, os, sys
     sys.path.insert(0, {str(TESTS)!r})
     from ledger_client import Client
     client = Client(sys.argv[1] if not sys.argv[1].startswith("--") else os.environ["ARF_TEST_URL"])
-    deadline = time.monotonic() + float(os.environ.get("ARF_TEST_WAIT", "20"))
-    while True:
-        code = client.report("status", {{}}, "toolu_probe").status_code
-        if code != 403 or time.monotonic() > deadline:
-            break
-        time.sleep(0.05)
+    code = client.report("status", {{}}, "toolu_first").status_code
     if code != 200:
         print(code)
         sys.exit(3)
@@ -106,10 +105,14 @@ def test_setup_writes_config_and_prints_paths(data_dir):
     assert done.returncode == 0, done.stderr
     assert data_dir.stat().st_mode & 0o777 == 0o700
     assert config.load(data_dir) == config.Config(data_dir, 47615, ["wrap", "claude", "--flag"])
-    installed = launcher.plugin_dir().parent
-    assert (installed / "plugin" / ".claude-plugin" / "plugin.json").is_file()
+    package = launcher.plugin_dir().parent
+    assert (package / "plugin" / ".claude-plugin" / "plugin.json").is_file()
     out = " ".join(done.stdout.split())
-    assert str(data_dir.resolve()) in out and str(installed) in out
+    assert str(data_dir.resolve()) in out
+    # The environment the server runs from: its interpreter and dependencies, and
+    # the package itself, which lies outside it in an editable install.
+    assert f"Installed code: {Path(sys.prefix).resolve()}" in out
+    assert str(package) in out
     assert ("must not grant access to the data directory, and must grant read but not write "
             "access to the installed code") in out
 
@@ -150,8 +153,7 @@ def test_launched_command_is_the_registered_session(arf, data_dir, project):
     assert done.returncode == 0, done.stdout + done.stderr
     assert json.loads(done.stdout.splitlines()[-1])["session"]
     direct = subprocess.run([sys.executable, "-c", SESSION, url], cwd=project,
-                            capture_output=True, text=True, timeout=60,
-                            env={**os.environ, "ARF_TEST_WAIT": "0"})
+                            capture_output=True, text=True, timeout=60)
     assert (direct.returncode, direct.stdout.strip()) == (3, "403")
 
 
@@ -169,6 +171,7 @@ def test_plugin_is_loaded_through_plugin_dir(arf, project):
     assert done.returncode == 0, done.stderr
     seen = json.loads(record.read_text())
     assert seen["argv"][0] == "--plugin-dir"
+    assert seen["plugin_json"]  # the directory held .claude-plugin/plugin.json meanwhile
     assert seen["cwd"] == str(project.resolve())
     plugin = Path(seen["argv"][1])
     # A port other than the default: the copy is removed when the session ends.
@@ -315,6 +318,90 @@ def test_missing_session_command_is_reported(arf, data_dir):
     assert done.returncode == 2
     assert "arf setup" in done.stderr
     assert running_server(data_dir) is None
+
+
+def test_a_session_command_that_cannot_run_exits_127(arf, data_dir):
+    config.save(config.Config(data_dir, free_port(), ["/nonexistent/session-command"]))
+    done = arf()
+    assert done.returncode == 127
+    assert "/nonexistent/session-command" in done.stderr
+    assert control_status(data_dir)["sessions"] == []
+
+
+def test_no_session_starts_when_registration_fails(monkeypatch, data_dir, tmp_path):
+    marker = tmp_path / "marker"
+    config.save(config.Config(data_dir, free_port(),
+                              [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]))
+    monkeypatch.setenv("ARF_DATA_DIR", str(data_dir))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(launcher, "ensure_server", lambda settings: None)
+
+    def refuse(settings, message):
+        raise launcher.LaunchError(f"{message['op']} refused")
+    monkeypatch.setattr(launcher, "_answer", refuse)
+    with pytest.raises(launcher.LaunchError, match="register_session refused"):
+        launcher.launch([])
+    time.sleep(0.5)
+    assert not marker.exists()
+
+
+def test_the_command_runs_only_once_registered(monkeypatch, data_dir, tmp_path):
+    marker = tmp_path / "marker"
+    config.save(config.Config(data_dir, free_port(),
+                              [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]))
+    monkeypatch.setenv("ARF_DATA_DIR", str(data_dir))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(launcher, "ensure_server", lambda settings: None)
+    seen = []
+
+    def slow_registration(settings, message):
+        if message["op"] == "register_session":
+            time.sleep(1.0)  # longer than the command takes to start and run
+            seen.append(marker.exists())
+            return {"session": "s1"}
+        return {}
+    monkeypatch.setattr(launcher, "_answer", slow_registration)
+    assert launcher.launch([]) == 0
+    assert seen == [False] and marker.exists()
+
+
+def test_a_gate_ended_before_registration_completes_is_unregistered(monkeypatch, data_dir,
+                                                                    tmp_path):
+    config.save(config.Config(data_dir, free_port(), [sys.executable, "-c", "pass"]))
+    monkeypatch.setenv("ARF_DATA_DIR", str(data_dir))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(launcher, "ensure_server", lambda settings: None)
+    sent = []
+
+    def answer(settings, message):
+        sent.append(message["op"])
+        if message["op"] == "register_session":
+            os.kill(message["root_pid"], signal.SIGKILL)  # as a forwarded signal might
+            time.sleep(0.5)
+            return {"session": "s1"}
+        return {}
+    monkeypatch.setattr(launcher, "_answer", answer)
+    assert launcher.launch([]) == 128 + signal.SIGKILL
+    assert sent == ["register_session", "unregister_session"]
+
+
+def test_a_slow_control_reply_is_waited_for(monkeypatch, capsys):
+    path = Path(tempfile.mkdtemp(dir="/tmp"))
+    try:
+        released = threading.Event()
+
+        def slow(message):
+            released.wait(30)
+            return {"ok": message["op"]}
+        control.serve(path / "control.sock", slow)
+        threading.Timer(1.0, released.set).start()
+        monkeypatch.setattr(launcher, "WAIT_NOTICE", 0.2)
+        settings = config.Config(path)
+        assert launcher._answer(settings, {"op": "register_pack"}) == {"ok": "register_pack"}
+        assert "waiting for the ledger server" in capsys.readouterr().err
+    finally:
+        released.set()
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def test_owner_commands_reach_the_server(arf, data_dir, project):

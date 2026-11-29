@@ -201,17 +201,23 @@ def control_handler(data_dir: Path, port: int, service: LedgerService,
         stop()
         return {}
 
-    operations = {"register_session": register_session, "unregister_session": unregister_session,
-                  "register_pack": register_pack, "import_heldout": import_heldout,
-                  "export": export, "status": status, "stop": stop_server}
+    # Operations on packs, held-out data and exports take turns, and may wait
+    # for a running check. Session operations, status and stop never wait for
+    # them: the session registry has its own lock.
+    serial = {"register_pack": register_pack, "import_heldout": import_heldout,
+              "export": export}
+    immediate = {"register_session": register_session, "unregister_session": unregister_session,
+                 "status": status, "stop": stop_server}
     lock = threading.Lock()
 
     def handle(message: dict) -> dict:
-        operation = operations.get(message.get("op"))
-        if operation is None:
-            raise ValueError(f"unknown operation {message.get('op')!r}")
+        op = message.get("op")
+        if op in immediate:
+            return immediate[op](message)
+        if op not in serial:
+            raise ValueError(f"unknown operation {op!r}")
         with lock:
-            return operation(message)
+            return serial[op](message)
     return handle
 
 
