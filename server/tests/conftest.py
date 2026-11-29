@@ -21,10 +21,12 @@ def packs_root(tmp_path):
 
 @pytest.fixture
 def registry(tmp_path, packs_root):
-    """The server's registry, with every pack in `packs_root` registered."""
+    """The server's registry, with every pack in `packs_root` registered (other
+    fixture directories, such as transcripts, are not packs)."""
     packs = PackRegistry(tmp_path / "data")
     for source in sorted(packs_root.iterdir()):
-        packs.register(source)
+        if (source / "pack.toml").is_file():
+            packs.register(source)
     return packs
 
 

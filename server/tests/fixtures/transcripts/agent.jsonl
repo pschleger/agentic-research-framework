@@ -1,0 +1,3 @@
+{"type":"user","timestamp":"2026-01-01T10:01:00Z","agentId":"a1","message":{"role":"user","content":"task"}}
+{"type":"assistant","timestamp":"2026-01-01T10:01:02Z","agentId":"a1","requestId":"q1","message":{"id":"n1","model":"x","content":[{"type":"text"}],"usage":{"input_tokens":3,"cache_read_input_tokens":50,"cache_creation_input_tokens":0,"output_tokens":4}}}
+{"type":"assistant","timestamp":"2026-01-01T10:01:06Z","agentId":"a1","requestId":"q2","message":{"id":"n2","model":"x","content":[{"type":"text"}],"usage":{"input_tokens":1,"cache_read_input_tokens":60,"cache_creation_input_tokens":5,"output_tokens":6}}}
