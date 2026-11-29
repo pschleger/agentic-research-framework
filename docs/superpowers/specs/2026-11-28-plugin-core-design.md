@@ -86,7 +86,7 @@ This keeps honest agents in their lanes. It is not a barrier: a field in a tool 
 
 | Entity | Key fields and rules |
 | --- | --- |
-| Run | Scoring target and version, baseline and fixture revisions, required reviews, pack name and hash, `mode`, `mode_locked`, optional budget. Frozen at the start of the run. |
+| Run | Scoring target and version, baseline and fixture revisions, required reviews, pack name and hash, `mode`, `mode_locked`, optional budget. Frozen at the start of the run. A run is open until the owner ends it; its score is fixed at that point. |
 | Target | As in the brief, with the workflow proposed, specified, checker_frozen, active, retired. |
 | Checker | Pack-scoped, outside any run: target version, hash, command template, authors. |
 | Attempt | As in the brief, plus the instance it addresses. Each revision records its author. |
@@ -131,12 +131,12 @@ Each role sees only its own tools, with short descriptions, because tool definit
 | Role | Tools |
 | --- | --- |
 | Coordinator | `status`, `run_state`, `query`, `open_attempt`, `open_branch_target`, `compare_checkers`, `assign_review`, `request_check`, `close_attempt`, `assign_revision`, `usage`, `open_output`, `export` |
-| Coordinator, on the owner's decision | `start_run`, `freeze_checker`, `accept_result`, `approve_branch`, `set_mode` |
+| Coordinator, on the owner's decision | `start_run`, `freeze_checker`, `accept_result`, `approve_branch`, `set_mode`, `end_run` |
 | Worker | `my_brief`, `submit_candidate`, `self_check`, `close_route`, `open_output` |
 | Referee | `my_assignment`, `submit_review`, `file_defect`, `query`, `open_output` |
 | Checker author | `target_spec`, `submit_checker` |
 
-The five tools that carry out an owner's decision take a `decision` argument: the question that was put to the owner and the owner's answer, in their words. The service stores it as a Decision record with the action. A call without one is refused with a message saying to ask the owner first.
+The six tools that carry out an owner's decision take a `decision` argument: the question that was put to the owner and the owner's answer, in their words. The service stores it as a Decision record with the action. A call without one is refused with a message saying to ask the owner first.
 
 `open_output` returns stored content in full to a caller who may read it: a worker or referee the outputs of an attempt it works on, the coordinator also logged messages and checker drafts. A referee's `query` covers attempts, artifacts, check runs and targets, never a peer's review or defect, so that reviews stay independent.
 
@@ -175,9 +175,19 @@ The design fixes a small number of things and leaves the rest to the coordinator
 
 Everything else is the coordinator's judgement, shaped by the owner's steering: which routes to try and how many at once, how unconventional they are, when to drop a route, when to reframe an obstruction as a different question, when to open a branch target, whether to ask for a review the pack does not require, and when to stop. The coordinator's skill presents what the August run did well, such as independent routes to the same goal, reframing a dead end and keeping failures on record, as craft to draw on, not steps to follow. It encourages bold routes alongside safe ones. There is no mandatory opening move, no prescribed wave structure and no stall rule.
 
+### Branch targets
+
+When the work shows that a different question is the one worth answering, the coordinator opens a branch target: a special case, a weaker claim, a generalisation or a related question, with the reason. A branch is its own small problem, so it carries its own definition, which the coordinator writes into the run's folder under `branches/<target id>/` and puts to the owner with the branch for approval:
+
+- a short specification: the statement, and the format of a claim;
+- the checker's command template and its exit codes, with their verdicts;
+- a few fixtures, cases with their expected outcome, including one that must fail.
+
+Checker authors for a branch work from that definition alone, and their drafts are tested on the branch's fixtures, not the pack's. A branch's checker belongs to the run that opened it. Branch results are recorded and verified like any other and are reported beside the run's score, never in it.
+
 ### The owner's decisions
 
-Five decisions are the owner's: starting a run, freezing a checker, accepting a result, approving a branch target, and changing the collaboration mode. The coordinator brings each to the owner as a question in plain language, and for each it gives what a person needs to decide:
+Six decisions are the owner's: starting a run, freezing a checker, accepting a result, approving a branch target, changing the collaboration mode, and ending the run. The coordinator brings each to the owner as a question in plain language, and for each it gives what a person needs to decide:
 
 - **what is being decided**, in a sentence, and what follows from each answer;
 - **what each option is**: for a checker draft, its language and length, the approach it takes, and how to read it in full; for a result, the claim, the instance, the score and how it compares with what was known;
@@ -202,9 +212,11 @@ The shared part of every agent's instructions, and of the coordinator's skill, c
 | --- | --- |
 | Hands-on | Often: shows what was learned, proposes what to try next, and decides together. |
 | Checkpoint | At moments it judges worth a conversation, such as a pivot or a result ready to accept. |
-| Autonomous | Only for the owner's five decisions. |
+| Autonomous | Only for the owner's decisions. |
 
 The mode never changes what counts as verified. A mode switch is recorded. Runs in a preregistered comparison set `mode_locked`.
+
+**Starting, resuming and ending.** A project can hold several runs; a session works on one at a time. When the project has an open run, `/arf:run` offers to resume it before starting another. A run ends when the owner decides it has: `end_run` records the decision and fixes the run's score as the best verified results at that moment. An ended run can still be reported on, exported and replayed.
 
 **Budget.** The owner may set a budget when starting a run. It is information for the coordinator and the owner, visible through `usage`. The coordinator is expected to respect it. Nothing enforces it.
 
@@ -263,7 +275,7 @@ docs/
 
 **Tests.** pytest, with no model, in CI on every push, on Linux and macOS:
 
-- the ledger rules and the binding rule, on both stores, with replay parity between them;
+- the ledger rules and the binding rule, on both stores, with replay parity between them: a later revision cannot be promoted on an earlier revision's pass, a check counts only with the frozen checker and the run's pack copy, and a result with a reproduced defect is not accepted;
 - packs, the verifier, cross-checking and the service's tools, including that an owner's action without a recorded decision is refused;
 - the role stamp and the inbox, with synthetic hook payloads;
 - whole runs through the MCP tools on the toy pack, then export, replay and `arf-replay` reproducing every check;
@@ -273,7 +285,7 @@ docs/
 
 ## 11. After this piece
 
-1. **Pilot B calibration.** Pin the baseline, choose the no-model solver, and write the preregistration with the mode locked to autonomous in both agent arms.
+1. **Pilot B calibration.** Pin the baseline, choose the no-model solver, and write the preregistration with the mode locked to autonomous in both agent arms. The single-agent arm, where one agent does the work a coordinator would hand to workers, needs a setting on the run that this piece does not build.
 2. **A second pack of a different shape,** chosen once the first shows what the core has not been exercised on, and run with no change to the core. `packs/event-totals` is a candidate.
 
 ## 12. Left to the builder
