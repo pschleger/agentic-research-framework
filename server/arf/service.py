@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from . import sandbox
 from .ledger.interface import KINDS, MODES, Actor, GuardError
@@ -333,7 +333,15 @@ class LedgerService:
         return best
 
     @tool("coordinator", "referee")
-    def query(self, actor: Actor, kind: str, fields: list[str], **filters: Any) -> list[dict]:
+    def query(self, actor: Actor, kind: str, fields: list[str],
+              filters: Mapping[str, Any] | None = None) -> list[dict]:
+        """The named fields of the records of `kind` whose fields equal every
+        value in `filters`. A filter may name any field of the records, one
+        called `kind` or `fields` included."""
+        filters = {} if filters is None else filters
+        _require(isinstance(filters, Mapping)
+                 and all(isinstance(name, str) for name in filters),
+                 "query takes its filters as an object of field names and values")
         _require(kind in KINDS, f"unknown kind {kind!r}; one of {', '.join(KINDS)}")
         hidden: set[str] = set()
         if actor.role == "referee":

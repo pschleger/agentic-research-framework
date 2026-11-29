@@ -182,7 +182,7 @@ def test_long_fields_stored_in_full(svc):
     assert svc.my_brief(W1, attempt)["brief"] == long_brief
     svc.submit_candidate(W1, attempt, b"7", long_claim, "cat candidate", notes=long_claim)
     assert svc.ledger.get("Attempt", attempt)["claim"] == long_claim
-    (row,) = svc.query(COORD, "Attempt", ["claim", "notes"], id=attempt)
+    (row,) = svc.query(COORD, "Attempt", ["claim", "notes"], {"id": attempt})
     assert row["claim"] == long_claim and row["notes"] == long_claim
 
 
@@ -209,10 +209,17 @@ def test_query_returns_only_requested_fields(svc):
     run = frozen_run(svc)
     a1 = submitted(svc, run)
     a2 = claimed(svc, run, worker=W2)
-    rows = svc.query(COORD, "Attempt", ["state", "route"], run_id=run["run_id"])
+    rows = svc.query(COORD, "Attempt", ["state", "route"], {"run_id": run["run_id"]})
     assert rows == [{"id": a1, "state": "candidate", "route": "direct"},
                     {"id": a2, "state": "open", "route": "direct"}]
-    assert svc.query(COORD, "Attempt", [], state="open") == [{"id": a2}]
+    assert svc.query(COORD, "Attempt", [], {"state": "open"}) == [{"id": a2}]
+    # A record's own field named `kind`, `fields` or `actor` filters like any other.
+    svc.submit_candidate(W2, a2, b"7", "the integer", "cat candidate")
+    kinds = svc.query(COORD, "Artifact", ["kind"], {"attempt_id": a2, "kind": "candidate"})
+    assert [row["kind"] for row in kinds] == ["candidate"]
+    assert svc.query(COORD, "Artifact", ["kind"], {"attempt_id": a2, "kind": "blocker"}) == []
+    with pytest.raises(GuardError, match="filters"):
+        svc.query(COORD, "Attempt", [], ["state"])
     with pytest.raises(GuardError):
         svc.query(COORD, "Secrets", ["x"])
     with pytest.raises(GuardError):

@@ -66,9 +66,9 @@ def test_referee_sees_no_peer_verdict(svc, review_run):
     for kind in ("Review", "Defect", "Message", "Usage"):
         with pytest.raises(GuardError):
             svc.query(R2, kind, ["result", "referee_id", "root_cause"])
-    rows = svc.query(R2, "Attempt", ["review_slots", "state"], id=attempt)
+    rows = svc.query(R2, "Attempt", ["review_slots", "state"], {"id": attempt})
     assert rows == [{"id": attempt, "review_slots": None, "state": "in_review"}]
-    kinds = {row["kind"] for row in svc.query(R2, "Artifact", ["kind"], attempt_id=attempt)}
+    kinds = {row["kind"] for row in svc.query(R2, "Artifact", ["kind"], {"attempt_id": attempt})}
     assert kinds == {"candidate"}
     with pytest.raises(GuardError):
         svc.open_output(R2, evidence_sha)

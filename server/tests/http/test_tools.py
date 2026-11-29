@@ -168,3 +168,21 @@ def test_long_text_round_trips(client, server):
     (row,) = client.call("query", {"kind": "Attempt", "fields": ["claim"],
                                    "filters": {"id": attempt}})
     assert row["claim"] == claim
+
+
+def test_query_filters_artifacts_by_their_kind(client, server):
+    """A filter names a field of the records, and `kind` is one of an
+    Artifact's fields as well as the name of the tool's own argument."""
+    _, attempt = claimed_attempt(client, server)
+    client.call("submit_candidate", {"attempt_id": attempt, "text": "7", "claim": "seven",
+                                     "replay_command": "cat"}, agent=WORKER)
+    client.call("request_check", {"attempt_id": attempt})
+    every = client.call("query", {"kind": "Artifact", "fields": ["kind"],
+                                  "filters": {"attempt_id": attempt}})
+    assert sorted(row["kind"] for row in every) == ["candidate", "check_output"]
+    for kind in ("candidate", "check_output"):
+        rows = client.call("query", {"kind": "Artifact", "fields": ["kind"],
+                                     "filters": {"attempt_id": attempt, "kind": kind}})
+        assert [row["kind"] for row in rows] == [kind]
+    with pytest.raises(client.ToolError, match="must be a JSON object"):
+        client.call("query", {"kind": "Artifact", "fields": [], "filters": ["kind"]})

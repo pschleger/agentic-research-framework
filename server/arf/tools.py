@@ -199,14 +199,6 @@ def _optional(args: dict, **defaults: Any) -> dict:
     return {k: args.get(k, v) for k, v in defaults.items()}
 
 
-def _query(svc: LedgerService, actor: Actor, args: dict) -> list:
-    filters = args.get("filters", {})
-    clash = sorted({"actor", "kind", "fields"} & set(filters))
-    if clash:
-        raise GuardError(f"query cannot filter on {', '.join(clash)}")
-    return svc.query(actor, args["kind"], args["fields"], **filters)
-
-
 def _open_output(svc: LedgerService, actor: Actor, args: dict, _: Session) -> dict:
     data = svc.open_output(actor, args["sha256"])
     try:
@@ -248,7 +240,7 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
      lambda s, a, x, _: s.run_state(a, x["run_id"])),
     ("query", "Return the named fields of the ledger records of a kind that match the filters.",
      _schema({"kind": STRING, "fields": STRINGS}, {"filters": OBJECT}),
-     lambda s, a, x, _: _query(s, a, x)),
+     lambda s, a, x, _: s.query(a, x["kind"], x["fields"], x.get("filters"))),
     ("open_attempt", "Open an attempt on an instance of the run with a route and a brief.",
      _schema({"run_id": STRING, "instance": STRING, "route": STRING, "brief": STRING},
              {"target_id": STRING, "timebox_minutes": NUMBER}),
