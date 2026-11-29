@@ -1,0 +1,367 @@
+"""`arf`, the launcher the owner runs outside any session, and `bin/arf-setup`.
+
+Each test runs the launcher as the owner does, as a separate process with a
+temporary data directory, and a stand-in session command: a `python -c`
+script. A server the launcher starts outlives it, so each test stops it."""
+import json
+import os
+import pty
+import shutil
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+from arf import config, control, launcher
+from arf.serverd import running_server
+
+from helpers import TOY
+from ledger_client import free_port
+from test_serverd import base, data_dir  # noqa: F401  (fixtures)
+
+TESTS = Path(__file__).resolve().parent
+REPO = TESTS.parent.parent
+
+
+@pytest.fixture
+def stop_server(data_dir):
+    """Stop, at teardown, any server a test caused to start on `data_dir`."""
+    yield
+    if running_server(data_dir) is None:
+        return
+    control.request(data_dir / "control.sock", {"op": "stop"})
+    deadline = time.monotonic() + 30
+    while running_server(data_dir) is not None:
+        assert time.monotonic() < deadline, "the server did not stop"
+        time.sleep(0.05)
+
+
+@pytest.fixture
+def project(packs_root):
+    return packs_root.parent
+
+
+@pytest.fixture
+def arf(data_dir, project, stop_server):
+    """Run `arf ARGS` in the project with the stand-in session command
+    `python -c script`, on a free port unless the configuration is already
+    written. Return the finished process, its output captured."""
+
+    def run(*args, script="pass", env=None, stdin=subprocess.DEVNULL, configure=True):
+        if configure and not (data_dir / "config.toml").exists():
+            config.save(config.Config(data_dir, free_port(), [sys.executable, "-c", script]))
+        return subprocess.run(
+            [sys.executable, "-m", "arf.launcher", *args], cwd=project, stdin=stdin,
+            capture_output=True, text=True, timeout=120,
+            env={**os.environ, "ARF_DATA_DIR": str(data_dir), **(env or {})})
+    return run
+
+
+def control_status(data_dir):
+    return control.request(data_dir / "control.sock", {"op": "status"})
+
+
+def recording(path: Path) -> str:
+    """A stand-in that writes its arguments and the control status to `path`."""
+    return textwrap.dedent(f"""
+        import json, os, sys
+        sys.path.insert(0, {str(TESTS)!r})
+        from arf import control
+        status = control.request(os.path.join(os.environ["ARF_DATA_DIR"], "control.sock"),
+                                 {{"op": "status"}})
+        with open({str(path)!r}, "w") as f:
+            json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "status": status}}, f)
+    """)
+
+
+# A stand-in that posts a hook report and calls the `status` tool as the
+# session would, and prints the result; the launcher registers it just after
+# starting it, so it waits up to ARF_TEST_WAIT seconds to be let in.
+SESSION = textwrap.dedent(f"""
+    import json, os, sys, time
+    sys.path.insert(0, {str(TESTS)!r})
+    from ledger_client import Client
+    client = Client(sys.argv[1] if not sys.argv[1].startswith("--") else os.environ["ARF_TEST_URL"])
+    deadline = time.monotonic() + float(os.environ.get("ARF_TEST_WAIT", "20"))
+    while True:
+        code = client.report("status", {{}}, "toolu_probe").status_code
+        if code != 403 or time.monotonic() > deadline:
+            break
+        time.sleep(0.05)
+    if code != 200:
+        print(code)
+        sys.exit(3)
+    print(json.dumps(client.call("status", {{}})))
+""")
+
+
+def test_setup_writes_config_and_prints_paths(data_dir):
+    done = subprocess.run(
+        [sys.executable, "-m", "arf.launcher", "setup", "--session-command", "wrap", "claude",
+         "--flag"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        env={**os.environ, "ARF_DATA_DIR": str(data_dir)})
+    assert done.returncode == 0, done.stderr
+    assert data_dir.stat().st_mode & 0o777 == 0o700
+    assert config.load(data_dir) == config.Config(data_dir, 47615, ["wrap", "claude", "--flag"])
+    installed = launcher.plugin_dir().parent
+    assert (installed / "plugin" / ".claude-plugin" / "plugin.json").is_file()
+    out = " ".join(done.stdout.split())
+    assert str(data_dir.resolve()) in out and str(installed) in out
+    assert ("must not grant access to the data directory, and must grant read but not write "
+            "access to the installed code") in out
+
+
+def test_setup_without_a_terminal_records_claude(data_dir):
+    done = subprocess.run([sys.executable, "-m", "arf.launcher", "setup"],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "ARF_DATA_DIR": str(data_dir)})
+    assert done.returncode == 0, done.stderr
+    assert config.load(data_dir).session_command == ["claude"]
+
+
+def test_launcher_starts_the_server_and_runs_the_command(arf, data_dir, project):
+    marker = project / "marker"
+    assert running_server(data_dir) is None
+    done = arf(script=f"open({str(marker)!r}, 'w').write('ran'); raise SystemExit(7)")
+    assert done.returncode == 7, done.stderr
+    assert marker.read_text() == "ran"
+    assert running_server(data_dir) is not None  # the server outlives the launcher
+
+
+def test_a_relative_data_directory_is_the_same_for_the_server(data_dir, stop_server):
+    marker = data_dir.parent / "marker"
+    config.save(config.Config(data_dir, free_port(),
+                              [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]))
+    done = subprocess.run([sys.executable, "-m", "arf.launcher"], cwd=data_dir.parent,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "ARF_DATA_DIR": data_dir.name})
+    assert done.returncode == 0, done.stderr
+    assert marker.exists() and running_server(data_dir) is not None
+
+
+def test_launched_command_is_the_registered_session(arf, data_dir, project):
+    port = free_port()
+    config.save(config.Config(data_dir, port, [sys.executable, "-c", SESSION]))
+    url = f"http://127.0.0.1:{port}"
+    done = arf(env={"ARF_TEST_URL": url})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(done.stdout.splitlines()[-1])["session"]
+    direct = subprocess.run([sys.executable, "-c", SESSION, url], cwd=project,
+                            capture_output=True, text=True, timeout=60,
+                            env={**os.environ, "ARF_TEST_WAIT": "0"})
+    assert (direct.returncode, direct.stdout.strip()) == (3, "403")
+
+
+def test_extra_arguments_reach_the_command(arf, project):
+    record = project / "record.json"
+    done = arf("--", "--resume", "two words", script=recording(record))
+    assert done.returncode == 0, done.stderr
+    argv = json.loads(record.read_text())["argv"]
+    assert argv[0] == "--plugin-dir" and argv[2:] == ["--resume", "two words"]
+
+
+def test_plugin_is_loaded_through_plugin_dir(arf, project):
+    record = project / "record.json"
+    done = arf(script=recording(record))
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(record.read_text())
+    assert seen["argv"][0] == "--plugin-dir"
+    assert seen["cwd"] == str(project.resolve())
+    plugin = Path(seen["argv"][1])
+    # A port other than the default: the copy is removed when the session ends.
+    assert not plugin.exists()
+
+
+def test_plugin_dir_is_the_installed_plugin_unless_overridden(monkeypatch, tmp_path):
+    monkeypatch.delenv("ARF_PLUGIN_DIR", raising=False)
+    installed = launcher.plugin_dir()
+    assert installed == Path(launcher.__file__).resolve().parent / "plugin"
+    assert json.loads((installed / ".claude-plugin" / "plugin.json").read_text())["name"] == "arf"
+    monkeypatch.setenv("ARF_PLUGIN_DIR", str(tmp_path))
+    assert launcher.plugin_dir() == tmp_path
+
+
+def fake_plugin(root: Path) -> Path:
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text('{"name": "arf"}')
+    (root / ".mcp.json").write_text('{"url": "http://127.0.0.1:47615/mcp"}')
+    (root / "hooks").mkdir()
+    (root / "hooks" / "hooks.json").write_text('["http://127.0.0.1:47615/hook", "47615"]')
+    return root
+
+
+def test_the_default_port_uses_the_installed_plugin(monkeypatch, tmp_path):
+    plugin = fake_plugin(tmp_path / "plugin")
+    monkeypatch.setenv("ARF_PLUGIN_DIR", str(plugin))
+    with launcher.session_plugin_dir(47615) as given:
+        assert given == plugin
+
+
+def test_another_port_uses_a_rewritten_copy(monkeypatch, tmp_path):
+    plugin = fake_plugin(tmp_path / "plugin")
+    monkeypatch.setenv("ARF_PLUGIN_DIR", str(plugin))
+    with launcher.session_plugin_dir(50123) as given:
+        assert given != plugin
+        assert (given / ".claude-plugin" / "plugin.json").read_text() == '{"name": "arf"}'
+        assert (given / ".mcp.json").read_text() == '{"url": "http://127.0.0.1:50123/mcp"}'
+        assert ((given / "hooks" / "hooks.json").read_text()
+                == '["http://127.0.0.1:50123/hook", "47615"]')
+    assert not given.exists()
+    assert (plugin / ".mcp.json").read_text() == '{"url": "http://127.0.0.1:47615/mcp"}'
+
+
+def test_launched_plugin_copy_names_the_configured_port(arf, data_dir, project, tmp_path):
+    plugin = fake_plugin(tmp_path / "plugin")
+    port = free_port()
+    copied = project / "copied"
+    script = (f"import shutil, sys; shutil.copytree(sys.argv[2], {str(copied)!r})")
+    config.save(config.Config(data_dir, port, [sys.executable, "-c", script]))
+    done = arf(env={"ARF_PLUGIN_DIR": str(plugin)})
+    assert done.returncode == 0, done.stderr
+    assert (copied / ".mcp.json").read_text() == f'{{"url": "http://127.0.0.1:{port}/mcp"}}'
+
+
+def test_packs_in_the_project_are_registered(arf, data_dir, project):
+    done = arf()
+    assert done.returncode == 0, done.stderr
+    assert TOY in done.stdout
+    assert control_status(data_dir)["packs"] == [TOY]  # transcripts/ holds no pack.toml
+
+
+def test_a_pack_that_does_not_validate_is_reported_and_skipped(arf, data_dir, project):
+    (project / "packs" / "broken").mkdir()
+    (project / "packs" / "broken" / "pack.toml").write_text("[pack]\nname = \"broken\"\n")
+    marker = project / "marker"
+    done = arf(script=f"open({str(marker)!r}, 'w').write('ran')")
+    assert done.returncode == 0, done.stderr
+    assert "broken" in done.stderr and "skipped" in done.stderr
+    assert marker.exists()
+    assert control_status(data_dir)["packs"] == [TOY]
+
+
+def registered_hash(data_dir, name=TOY):
+    return json.loads((data_dir / "packs" / name / "current.json").read_text())["tree_hash"]
+
+
+def test_changed_pack_is_kept_when_not_a_terminal(arf, data_dir, project):
+    assert arf().returncode == 0
+    before = registered_hash(data_dir)
+    (project / "packs" / TOY / "SPEC.md").write_text("A different specification.\n")
+    done = arf()
+    assert done.returncode == 0, done.stderr
+    assert TOY in done.stdout and "modified: SPEC.md" in done.stdout
+    assert f"keeping the registered copy of {TOY}" in done.stdout
+    assert registered_hash(data_dir) == before
+
+
+@pytest.mark.parametrize("answer, kept", [("y", False), ("", True)])
+def test_changed_pack_is_registered_when_the_owner_agrees(arf, data_dir, project, answer, kept):
+    assert arf().returncode == 0
+    before = registered_hash(data_dir)
+    (project / "packs" / TOY / "SPEC.md").write_text("A different specification.\n")
+    primary, secondary = pty.openpty()
+    try:
+        os.write(primary, (answer + "\n").encode())
+        done = arf(stdin=secondary)
+    finally:
+        os.close(primary)
+        os.close(secondary)
+    assert done.returncode == 0, done.stderr
+    assert f"Register the changed pack {TOY}? [y/N]" in done.stdout
+    assert (registered_hash(data_dir) == before) is kept
+
+
+def test_session_is_unregistered_on_exit(arf, data_dir, project):
+    record = project / "record.json"
+    assert arf(script=recording(record)).returncode == 0
+    during = json.loads(record.read_text())["status"]["sessions"]
+    assert [s["project"] for s in during] == [str(project.resolve())]
+    assert control_status(data_dir)["sessions"] == []
+
+
+def test_session_is_unregistered_when_the_launcher_is_terminated(arf, data_dir, project):
+    started = project / "started"
+    script = textwrap.dedent(f"""
+        import signal, sys, time
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(5))
+        open({str(started)!r}, "w").close()
+        time.sleep(60)
+    """)
+    config.save(config.Config(data_dir, free_port(), [sys.executable, "-c", script]))
+    process = subprocess.Popen([sys.executable, "-m", "arf.launcher"], cwd=project,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True,
+                               env={**os.environ, "ARF_DATA_DIR": str(data_dir)})
+    try:
+        deadline = time.monotonic() + 60
+        while not (started.exists() and control_status(data_dir)["sessions"]):
+            assert process.poll() is None and time.monotonic() < deadline, process.stderr.read()
+            time.sleep(0.05)
+        process.terminate()
+        assert process.wait(timeout=30) == 5
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    assert control_status(data_dir)["sessions"] == []
+
+
+def test_missing_session_command_is_reported(arf, data_dir):
+    config.save(config.Config(data_dir, free_port(), []))
+    done = arf()
+    assert done.returncode == 2
+    assert "arf setup" in done.stderr
+    assert running_server(data_dir) is None
+
+
+def test_owner_commands_reach_the_server(arf, data_dir, project):
+    config.save(config.Config(data_dir, free_port(), ["unused"]))
+    assert "not running" in arf("status").stdout
+    added = arf("pack", "add", str(project / "packs" / TOY))
+    assert added.returncode == 0, added.stderr
+    assert TOY in added.stdout
+    (project / "packs" / TOY / "SPEC.md").write_text("A different specification.\n")
+    before = registered_hash(data_dir)
+    assert arf("pack", "add", str(project / "packs" / TOY), "--accept-changes").returncode == 0
+    assert registered_hash(data_dir) != before
+    heldout = project / "heldout-source"
+    heldout.mkdir()
+    (heldout / "h1.txt").write_text("42\n")
+    imported = arf("heldout", "import", TOY, str(heldout))
+    assert imported.returncode == 0, imported.stderr
+    assert (data_dir / "heldout" / TOY / "h1.txt").read_text() == "42\n"
+    refused = arf("export", "run-999999")
+    assert refused.returncode == 1 and "run-999999" in refused.stderr
+    status = arf("status")
+    assert status.returncode == 0 and TOY in status.stdout
+    stopped = arf("stop")
+    assert stopped.returncode == 0, stopped.stderr
+    assert running_server(data_dir) is None
+
+
+def test_setup_script_is_posix_and_installs_from_its_own_root(tmp_path):
+    script = REPO / "bin" / "arf-setup"
+    assert subprocess.run(["sh", "-n", str(script)]).returncode == 0
+    stubs, tools, log = tmp_path / "stubs", tmp_path / "tools", tmp_path / "calls"
+    stubs.mkdir()
+    tools.mkdir()
+    (stubs / "uv").write_text(textwrap.dedent(f"""\
+        #!/bin/sh
+        echo "uv $*" >> {log}
+        if [ "$1 $2 $3" = "tool dir --bin" ]; then echo {tools}; fi
+    """))
+    (tools / "arf").write_text(f'#!/bin/sh\necho "arf $*" >> {log}\n')
+    for stub in (stubs / "uv", tools / "arf"):
+        stub.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    done = subprocess.run(["sh", str(script), "--session-command", "claude"], cwd=tmp_path,
+                          capture_output=True, text=True, timeout=60,
+                          env={"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(home)})
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text().splitlines()
+    assert calls[0] == f"uv tool install --force {REPO.resolve() / 'server'}"
+    assert calls[-1] == "arf setup --session-command claude"

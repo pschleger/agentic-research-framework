@@ -1,0 +1,13 @@
+#!/bin/sh
+# Install the ledger server, the launcher and the plugin from this repository
+# with `uv tool install`, then run `arf setup` with the given arguments.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+uv tool install --force "$root/server"
+bin_dir=$(uv tool dir --bin)
+case ":$PATH:" in
+    *":$bin_dir:"*) ;;
+    *) echo "arf is installed in $bin_dir, which is not on PATH; 'uv tool update-shell' adds it." ;;
+esac
+exec "$bin_dir/arf" setup "$@"
