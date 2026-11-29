@@ -1,0 +1,178 @@
+# Using the framework
+
+This guide is for someone who wants to run research with the framework. It covers installing it, starting a session, writing a problem pack, a first run, and what the framework can and cannot protect.
+
+In short: you start Claude Code through a launcher called `arf`. Your session becomes the coordinator of a research run. It hands work to subagents and records every attempt in a ledger. The ledger is kept by a server that runs on your machine, outside the session, where the agents cannot change it. A result counts only when the server's own check passes it and you approve it.
+
+## What you need
+
+- macOS or Linux.
+- Python 3.11 or later, and [uv](https://docs.astral.sh/uv/).
+- Claude Code, signed in with a Claude subscription.
+- A checkout of this repository.
+- Recommended: a sandbox for Claude Code that you can configure, such as [Agent Safehouse](https://agent-safehouse.dev/) on macOS. See [What a session sandbox adds](#what-a-session-sandbox-adds).
+
+## Install
+
+From the repository root, outside any sandbox:
+
+```
+bin/arf-setup
+```
+
+This installs the framework with `uv tool install` and then runs `arf setup`, which:
+
+1. asks for your session command, the command you normally use to start Claude: plain `claude`, or a sandbox wrapper around it with your usual flags;
+2. creates the data directory, `~/.local/share/arf`, readable only by you;
+3. writes the configuration file, `config.toml`, in the data directory;
+4. prints the data directory, the location of the installed code, and the plugin's location.
+
+To give the session command without being asked, put it last:
+
+```
+bin/arf-setup --session-command my-sandbox claude --model opus
+```
+
+If the installer says that its directory is not on your `PATH`, run `uv tool update-shell` and open a new terminal.
+
+The installed copy is the code that runs, not your checkout. A checkout is writable from inside a session that works on it, so running it would let an agent change the server. Run `bin/arf-setup` again to install a new version.
+
+Two settings are worth knowing:
+
+- `ARF_DATA_DIR` in the environment moves the data directory.
+- `port` in `config.toml` changes the server's port, `47615` by default. The server listens on `127.0.0.1` only.
+
+## The plugin loads only through `arf`
+
+The framework's Claude Code plugin is loaded only into sessions started with `arf`. Do not enable it in Claude Code's settings or install it from a marketplace. A session that has it loaded reports every prompt to the ledger server, so it belongs only in research sessions. A session you start the usual way, with `claude`, has no `arf` skills, agents or tools, and is untouched.
+
+## Starting a session
+
+In your project directory, outside any sandbox:
+
+```
+arf
+```
+
+The launcher:
+
+1. starts the ledger server if it is not already running;
+2. registers each pack in the project's `packs/` directory with the server;
+3. runs your session command with the plugin loaded;
+4. tells the server which process it started, so that the server accepts calls from that session and from nothing else.
+
+If a pack's files differ from the copy the server registered earlier, the launcher lists the changes and asks before registering the new version.
+
+Anything after `--` goes to your session command, for example `arf -- --model opus`.
+
+Inside the session, `/arf:status` shows the session, the server's execution sandbox and the registered packs. When you exit the session, the launcher unregisters it. The server keeps running for the next session.
+
+Other launcher commands, all run outside the session:
+
+| Command | What it does |
+| --- | --- |
+| `arf status` | Shows the server, its packs and its registered sessions |
+| `arf stop` | Stops the server |
+| `arf pack add PATH` | Registers a pack without starting a session |
+| `arf heldout import PACK PATH` | Copies a pack's held-out data into the data directory |
+| `arf export RUN` | Writes a run's full event log to the data directory |
+
+## Writing a pack
+
+A problem pack describes one research problem: the question, its instances, how a candidate is checked and how results score. In a session started with `arf`, run:
+
+```
+/arf:pack my-problem
+```
+
+The skill works through the pack with you and writes it to `packs/my-problem/`. It ends by running the validator, which you can also run yourself:
+
+```
+arf-pack-validate packs/my-problem
+```
+
+The checker is not written at this stage. It comes from the first run on the pack: two agents write a checker each from the specification alone, the server compares them, and you choose one to freeze.
+
+The server registers the new pack the next time you run `arf` in the project, or straight away with `arf pack add packs/my-problem`.
+
+If the pack has held-out data, keep it outside the project and import it with `arf heldout import my-problem PATH`.
+
+## A first run on the toy pack
+
+The repository includes a toy pack. Its claim is a text file holding one integer, which must be at or above a floor and below a number to beat. It is small enough to see the whole process in a few minutes.
+
+1. Make a project and copy the toy pack into it:
+
+   ```
+   mkdir -p ~/arf-try/packs
+   cp -R <repository>/server/tests/fixtures/toy-pack ~/arf-try/packs/
+   cd ~/arf-try
+   arf
+   ```
+
+2. In the session, start a run:
+
+   ```
+   /arf:run toy-pack --tier smoke
+   ```
+
+3. The coordinator asks how involved you want to be (see [Collaboration modes](#collaboration-modes)) and whether to set a budget. It then calls `start_run`, and Claude Code asks you to approve it.
+4. The toy pack has no frozen checker yet, so two checker-author agents each write one. The coordinator shows you how they did on the pack's test cases and where they disagree. You approve `freeze_checker` for the one you choose.
+5. Workers try routes to the target, and the coordinator asks the server to check each candidate. A candidate that passes becomes verified.
+6. The coordinator asks you to approve `accept_result` for a verified result.
+
+The toy pack also holds a reference `checker.py`, which the framework's own tests use. The agents can read it, so a run on the toy pack shows how the process works, not how independent its checkers are.
+
+Run `/arf:status` at any time to see the run. After the run, `arf export <run id>` writes its event log.
+
+## Approving owner actions
+
+Five actions are yours alone: starting a run, freezing a checker, accepting a result, approving a branch result for reporting, and changing the collaboration mode. Claude Code asks you to approve each of these calls, in every permission mode, and each approval covers one call. Read what the prompt shows before you approve. In a session with no person present, such as `claude -p`, these calls are denied.
+
+## Collaboration modes
+
+At the start of each run you choose how often the coordinator stops for you:
+
+| Mode | The coordinator stops |
+| --- | --- |
+| Hands-on | Often: it shows what it learned, proposes what to try next, and decides with you |
+| Checkpoint | At moments it judges worth a conversation, such as a change of direction or a result ready to accept |
+| Autonomous | Only for the actions that need your approval |
+
+The mode never changes what counts as verified. You can change it during the run; the change is logged. Your messages to the coordinator are logged with the run too.
+
+## What a session sandbox adds
+
+The session, and everything an agent in it runs, shares one set of file permissions. Whatever the session can read or write, an agent's shell command can too. The server runs outside the session for that reason, and keeps everything the acceptance rules depend on in its data directory: the ledger, the frozen checkers, its copies of the packs, and held-out data.
+
+If your session command starts Claude in a sandbox that denies access to the data directory, the operating system keeps agents away from all of it. Configure your sandbox so that it:
+
+- grants no access to the data directory;
+- grants read access, but not write access, to the installed code.
+
+`arf setup` prints both paths. Setup does not configure your sandbox for you.
+
+### Without a session sandbox
+
+Without one, agents can read and write the data directory and the installed code. What is lost:
+
+- **Held-out data can be read.** Nothing else keeps it from agents.
+- **The ledger's files can be changed.** Every event in the ledger carries the hash of the one before it, so an exported log that was tampered with fails replay. The tampering is detected afterwards, not prevented.
+- **Frozen checkers and pack copies can be changed.** Before every check the server confirms that its copy of the checker matches the frozen hash and its copy of the pack matches the hash the run recorded, and it refuses the check when either differs. A change makes checks fail; it cannot make a candidate pass.
+- **The installed code can be changed,** so the server or launcher you run next could be altered.
+- **The session process itself is unprotected.** Everything here assumes an agent cannot inject code into the session's process, and only a sandbox stops that.
+
+Running without a session sandbox is fine for trying the framework out. Do not rely on its results.
+
+## What an agent can still do
+
+These risks remain even with a session sandbox:
+
+- **Disable the reports.** An agent can change the plugin's hook configuration. The server then receives no reports, refuses every ledger call, and the session is locked out. The agent gains nothing.
+- **Alter another caller's tool arguments.** Hook and settings files in the project and in Claude's own configuration are writable from inside the session. An agent could add a hook that changes the arguments of another agent's ledger call. It cannot change who the caller is, and an owner action still shows you what it is about to do, so read the approval prompt.
+- **Read other agents' files.** All agents share the session's file permissions, so the framework does not wall them off from each other's files. The ledger enforces what matters: a scoring target's checker is frozen before any candidate for it exists, so its authors have nothing to look at; a checker author never authored an attempt; and a referee's verdict is never shown to another referee.
+- **See candidates while writing a branch checker.** A branch target is a narrower or related question the coordinator opens during a run. Candidates may already sit in workers' directories when its checker is written, and the checker authors are blind to them by instruction only. Nothing stops an author that ignores the instruction. Weigh branch results with that in mind.
+- **Mislead other agents.** An agent can change a pack's files in the project. Other agents may then read the wrong specification, but the server checks from its own registered copy, so no verdict changes.
+- **Change usage records.** Token usage is read from transcripts the session can write. Usage is information for you; nothing in the acceptance rules depends on it.
+
+The server runs checkers and other agent-written programs in an execution sandbox: `sandbox-exec` on macOS, and `bubblewrap` on Linux when it is installed. It denies them the network, writes outside their temporary directory, and reads of the data directory beyond the files each run is given. Where neither is available, programs run in a clean directory with a minimal environment and a timeout only. Each check records which form ran it, and `/arf:status` and `arf status` show it. The execution sandbox is aimed at programs written by agents; it is not a guarantee against a determined hostile program.
