@@ -121,15 +121,6 @@ class CyodaInstance:
             return self._process.poll() is None
         return self._adopted is not None and self._is_alive(self._adopted)
 
-    @property
-    def pid(self) -> int | None:
-        """The process ID of the instance this object runs, or None."""
-        if self._process is not None:
-            return self._process.pid if self._process.poll() is None else None
-        if self._adopted is not None and self._is_alive(self._adopted):
-            return self._adopted["pid"]
-        return None
-
     # The record of the running process.
     def _ports(self) -> list[int]:
         return [self.http_port, self.grpc_port, self.admin_port]

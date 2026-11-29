@@ -68,6 +68,18 @@ def test_hanging_checker_is_error(tmp_path):
     assert outcome.exit_code is None
 
 
+def test_summary_of_a_check_that_timed_out_says_so(tmp_path):
+    """A checker that prints its JSON and then hangs is an error whose summary
+    is the whole output, timeout message included."""
+    pack, frozen = pack_with_checker(
+        tmp_path, "import time\nprint('{\"verdict\": \"better\", \"score\": 7}', flush=True)\n"
+                  "time.sleep(30)\n")
+    outcome = run_check(pack, "i1", b"7", frozen, timeout=1)
+    assert outcome.verdict == "error"
+    assert outcome.summary == ('{"verdict": "better", "score": 7}\n'
+                               "\nchecker timed out after 1s\n")
+
+
 def test_non_json_output_is_error_and_kept(tmp_path):
     noise = "x" * 100_000
     pack, frozen = pack_with_checker(

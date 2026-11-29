@@ -38,7 +38,9 @@ class CheckOutcome:
     command: list[str]
     environment_digest: str
     duration_s: float
-    summary_source: bytes  # standard output alone, which the summary is parsed from
+    # Standard output alone, which the summary is parsed from; empty when the
+    # checker timed out or could not start, so the summary is the whole output.
+    summary_source: bytes
 
     @property
     def summary(self) -> dict | str:
@@ -90,7 +92,7 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
             output = (_as_bytes(exc.stdout) + _as_bytes(exc.stderr)
                       + f"\nchecker timed out after {timeout:g}s\n".encode())
             return CheckOutcome("error", None, None, output, argv, digest,
-                                time.monotonic() - started, _as_bytes(exc.stdout))
+                                time.monotonic() - started, b"")
         except OSError as exc:
             return CheckOutcome("error", None, None,
                                 f"could not start the checker: {exc}\n".encode(),

@@ -1,4 +1,7 @@
 """The tool table: argument checks and content given by path or as text."""
+import base64
+import re
+
 import pytest
 
 from arf.ledger import GuardError
@@ -11,6 +14,26 @@ from helpers import COORD, W1, claimed, frozen_run
 def test_every_service_tool_has_a_tool_spec():
     assert set(ENTITLED) <= set(TOOLS)
     assert {name for name, spec in TOOLS.items() if spec.owner} == OWNER_TOOLS
+
+
+def test_every_tool_has_a_schema_and_a_short_description():
+    for name, spec in TOOLS.items():
+        schema = spec.input_schema
+        assert schema["type"] == "object" and schema["additionalProperties"] is False
+        assert set(schema["required"]) <= set(schema["properties"])
+        assert re.fullmatch(r"[A-Z][^.!?]*\.", spec.description), name
+        assert len(spec.description) <= 200, name
+
+
+def test_open_output_returns_text_or_base64(svc):
+    run = frozen_run(svc)
+    open_output = TOOLS["open_output"].call
+    text = svc.submit_candidate(W1, claimed(svc, run), b"7", "seven", "cat candidate")["sha256"]
+    assert open_output(svc, COORD, {"sha256": text}) == {"text": "7"}
+    other = claimed(svc, run, instance="i2")
+    binary = svc.submit_candidate(W1, other, b"\xff\xfe", "bytes", "cat candidate")["sha256"]
+    assert open_output(svc, W1, {"sha256": binary}) == {
+        "base64": base64.b64encode(b"\xff\xfe").decode()}
 
 
 def test_text_is_taken_as_utf8():
