@@ -1,0 +1,6 @@
+{
+  "ledger_id": "target-000001",
+  "kind": "Target",
+  "state": "proposed",
+  "record": "{\"id\": \"target-000001\"}"
+}

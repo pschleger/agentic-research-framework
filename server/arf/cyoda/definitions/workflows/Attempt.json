@@ -1,0 +1,113 @@
+{
+  "version": "1.5",
+  "name": "attempt",
+  "desc": "Attempt states and the transitions the ledger's guards allow",
+  "initialState": "open",
+  "active": true,
+  "criterion": null,
+  "states": {
+    "open": {
+      "transitions": [
+        {
+          "name": "to_candidate",
+          "next": "candidate",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        },
+        {
+          "name": "to_known",
+          "next": "known",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        },
+        {
+          "name": "to_closed",
+          "next": "closed",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        },
+        {
+          "name": "to_expired",
+          "next": "expired",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        }
+      ]
+    },
+    "candidate": {
+      "transitions": [
+        {
+          "name": "to_in_review",
+          "next": "in_review",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        }
+      ]
+    },
+    "in_review": {
+      "transitions": [
+        {
+          "name": "to_open",
+          "next": "open",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        },
+        {
+          "name": "to_refuted",
+          "next": "refuted",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        },
+        {
+          "name": "to_verified",
+          "next": "verified",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        }
+      ]
+    },
+    "verified": {
+      "transitions": [
+        {
+          "name": "to_accepted",
+          "next": "accepted",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        }
+      ]
+    },
+    "accepted": {
+      "transitions": []
+    },
+    "refuted": {
+      "transitions": []
+    },
+    "known": {
+      "transitions": []
+    },
+    "closed": {
+      "transitions": []
+    },
+    "expired": {
+      "transitions": []
+    }
+  }
+}

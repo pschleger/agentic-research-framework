@@ -1,5 +1,12 @@
 """Actors and steps shared by the service and conformance tests."""
+import shutil
+
+import pytest
+
 from arf.ledger import Actor
+
+# (C): tests that run a local cyoda-go instance.
+needs_cyoda = pytest.mark.skipif(shutil.which("cyoda") is None, reason="cyoda is not on PATH")
 
 OWNER = Actor("owner", "human_owner")
 COORD = Actor("main-session", "coordinator")

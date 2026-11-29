@@ -26,6 +26,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["arf"]
+# The cyoda-go entity models and workflows the setup imports.
+artifacts = ["arf/cyoda/definitions/**/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

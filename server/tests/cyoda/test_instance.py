@@ -1,0 +1,217 @@
+"""(C) A local cyoda-go instance under JWT auth, and the client the ledger uses."""
+import base64
+import json
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+from arf.cyoda.client import CyodaClient, CyodaError
+from arf.cyoda.instance import DEFINITIONS, MODELS, CyodaInstance
+from arf.ledger import guards
+from arf.ledger.interface import ATTEMPT_STATES, KINDS, TARGET_STATES
+from helpers import needs_cyoda
+
+pytestmark = needs_cyoda
+
+
+def attempt(ledger_id="attempt-000001", state="open", **record):
+    return {"ledger_id": ledger_id, "kind": "Attempt", "state": state,
+            "record": json.dumps({"id": ledger_id, **record}, sort_keys=True)}
+
+
+def unauthenticated(method, url, body=None):
+    request = urllib.request.Request(url, method=method, data=body,
+                                     headers={"Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def expired_copy(token: str, signing_key) -> str:
+    """The same token, expired an hour ago and signed again with the
+    instance's own key, so the only thing wrong with it is its age."""
+    header, payload, _ = token.split(".")
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    claims.update(iat=int(time.time()) - 3900, exp=int(time.time()) - 3600)
+    signed = f"{header}.{b64url(json.dumps(claims).encode())}"
+    signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(signing_key)],
+                               input=signed.encode(), capture_output=True, check=True).stdout
+    return f"{signed}.{b64url(signature)}"
+
+
+def pairs(workflow):
+    return {(state, t["next"]) for state, definition in workflow["states"].items()
+            for t in definition.get("transitions", [])}
+
+
+def test_provision_is_idempotent(cyoda):
+    stored = cyoda.client_path.read_bytes()
+    cyoda.provision()
+    assert cyoda.client_path.read_bytes() == stored
+    client = cyoda.client()
+    run = client.create("Run", {"ledger_id": "run-000001", "kind": "Run", "record": "{}"})
+    assert client.get(run)["data"]["ledger_id"] == "run-000001"
+    # Again after a restart, on the same database.
+    cyoda.stop()
+    assert not cyoda.running()
+    cyoda.provision()
+    assert cyoda.client_path.read_bytes() == stored
+    assert cyoda.client().get(run)["data"]["ledger_id"] == "run-000001"
+
+
+def test_provision_without_stored_secret_resets_it(cyoda):
+    old = json.loads(cyoda.client_path.read_text())
+    cyoda.client_path.unlink()
+    cyoda.provision()
+    new = json.loads(cyoda.client_path.read_text())
+    assert new["client_id"] == old["client_id"] and new["client_secret"] != old["client_secret"]
+    assert cyoda.client().list("Checker") is not None
+    stale = CyodaClient(cyoda.base_url, cyoda.tenant, old["client_id"], old["client_secret"])
+    with pytest.raises(CyodaError) as refused:
+        stale.list("Checker")
+    assert refused.value.status == 401
+
+
+def test_unauthenticated_request_is_refused(cyoda):
+    assert unauthenticated("GET", f"{cyoda.base_url}/entity/Attempt/1") == 401
+    assert unauthenticated("POST", f"{cyoda.base_url}/entity/JSON/Attempt/1",
+                           json.dumps(attempt()).encode()) == 401
+
+
+def test_create_get_update_and_transition(cyoda):
+    client = cyoda.client()
+    entity = client.create("Attempt", attempt())
+    found = client.get(entity)
+    assert found["meta"]["state"] == "open" and found["data"] == attempt()
+    client.update(entity, attempt(claim="revised"))
+    found = client.get(entity)
+    assert found["meta"]["state"] == "open" and found["data"] == attempt(claim="revised")
+    client.update(entity, attempt(state="candidate"), transition="to_candidate")
+    found = client.get(entity)
+    assert found["meta"]["state"] == "candidate" and found["data"] == attempt(state="candidate")
+    made = [e["data"]["transition"] for e in client.audit(entity)
+            if e.get("eventType") == "TRANSITION_MAKE"]
+    assert made == ["to_candidate"]
+
+
+def test_transition_outside_the_graph_is_refused(cyoda):
+    client = cyoda.client()
+    entity = client.create("Attempt", attempt())
+    with pytest.raises(CyodaError) as refused:
+        client.update(entity, attempt(state="verified"), transition="to_verified")
+    assert refused.value.status == 400
+    assert client.get(entity)["meta"]["state"] == "open"
+
+
+def test_workflow_graph_matches_the_guards(cyoda):
+    workflow = json.loads((DEFINITIONS / "workflows" / "Attempt.json").read_text())
+    assert pairs(workflow) == set(guards.TRANSITIONS)
+    assert list(workflow["states"]) == list(ATTEMPT_STATES)
+    assert workflow["initialState"] == "open"
+    for definition in workflow["states"].values():
+        for t in definition["transitions"]:
+            assert t["name"] == f"to_{t['next']}" and t["manual"] is True
+            assert t["criterion"] is None and t["processors"] == []
+    stored = cyoda.client().request("GET", "/model/Attempt/1/workflow/export")
+    assert [pairs(w) for w in stored["workflows"]] == [set(guards.TRANSITIONS)]
+
+
+def test_target_workflow_moves_forward_only(cyoda):
+    workflow = json.loads((DEFINITIONS / "workflows" / "Target.json").read_text())
+    forward = {(a, b) for i, a in enumerate(TARGET_STATES) for b in TARGET_STATES[i + 1:]}
+    assert pairs(workflow) == forward
+    assert list(workflow["states"]) == list(TARGET_STATES)
+    assert workflow["initialState"] == "proposed"
+    client = cyoda.client()
+    target = client.create("Target", {"ledger_id": "target-000001", "kind": "Target",
+                                      "state": "proposed", "record": "{}"})
+    assert client.get(target)["meta"]["state"] == "proposed"
+    client.update(target, {"ledger_id": "target-000001", "kind": "Target",
+                           "state": "active", "record": "{}"}, transition="to_active")
+    assert client.get(target)["meta"]["state"] == "active"
+    with pytest.raises(CyodaError):
+        client.update(target, {"ledger_id": "target-000001", "kind": "Target",
+                               "state": "specified", "record": "{}"}, transition="to_specified")
+
+
+def test_every_kind_and_the_event_log_have_a_locked_model(cyoda):
+    assert sorted(MODELS) == sorted(KINDS + ("Event",))
+    stored = {m["modelName"]: m for m in cyoda.client().request("GET", "/model/")}
+    for model in MODELS:
+        assert stored[model]["currentState"] == "LOCKED" and stored[model]["modelVersion"] == 1
+
+
+def test_record_round_trips_through_its_string_field(cyoda):
+    record = {"id": "attempt-000002", "claim": "x" * 200_000,
+              "notes": "quotes \" ' \\ newline\n tab\t nul \u0000 é 中文 🎉 lone \ud800",
+              "nested": {"list": [1, 2.5, None, True, {"deeper": ["a", {"b": []}]}],
+                         "key with spaces. $@": {}}}
+    data = {"ledger_id": "attempt-000002", "kind": "Attempt", "state": "open",
+            "record": json.dumps(record, sort_keys=True)}
+    client = cyoda.client()
+    entity = client.create("Attempt", data)
+    stored = client.get(entity)["data"]
+    assert stored == data
+    assert json.loads(stored["record"]) == record
+    event = {"seq": 7, "prev": "ab" * 32, "kind": "Attempt", "ledger_id": "attempt-000002",
+             "record": json.dumps({"seq": 7, "data": record}, sort_keys=True)}
+    assert client.get(client.create("Event", event))["data"] == event
+
+
+def test_token_is_renewed(cyoda):
+    client = cyoda.client()
+    entity = client.create("Message", {"ledger_id": "message-000001", "kind": "Message",
+                                       "record": "{}"})
+    expired = expired_copy(client._token, cyoda.signing_key_path)
+    request = urllib.request.Request(f"{cyoda.base_url}/entity/{entity}",
+                                     headers={"Authorization": f"Bearer {expired}"})
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request)
+    assert refused.value.code == 401
+    # A token the client still believes in is renewed on the 401.
+    client._token, client._expires_at = expired, time.monotonic() + 3600
+    assert client.get(entity)["data"]["ledger_id"] == "message-000001"
+    assert client._token != expired
+    # A token close to its expiry is renewed before it is used.
+    current = client._token
+    client._expires_at = time.monotonic() + 10
+    client.get(entity)
+    assert client._token != current
+
+
+def test_list_returns_every_entity(cyoda):
+    client = cyoda.client()
+    assert CyodaClient.PAGE_SIZE < 250  # so the list spans several pages
+    before = {e["meta"]["id"] for e in client.list("Usage")}
+    created = {client.create("Usage", {"ledger_id": f"usage-{n:06d}", "kind": "Usage",
+                                       "record": "{}"}) for n in range(250)}
+    listed = [e["meta"]["id"] for e in client.list("Usage")]
+    assert len(listed) == len(set(listed))
+    assert set(listed) == before | created
+
+
+def test_secret_files_are_private(cyoda):
+    assert cyoda.signing_key_path.stat().st_mode & 0o777 == 0o600
+    assert cyoda.client_path.stat().st_mode & 0o777 == 0o600
+    assert cyoda.cyoda_dir.stat().st_mode & 0o777 == 0o700
+    assert cyoda.log_path.is_file()
+
+
+def test_instance_runs_on_its_own_ports(tmp_path, cyoda):
+    """A second instance pointed at ports already in use refuses to start
+    rather than talking to the instance that holds them."""
+    other = CyodaInstance(tmp_path, http_port=cyoda.http_port, grpc_port=cyoda.grpc_port,
+                          admin_port=cyoda.admin_port)
+    with pytest.raises(RuntimeError, match="in use"):
+        other.provision()
+    other.stop()
