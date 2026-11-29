@@ -28,9 +28,11 @@ needs_bubblewrap = pytest.mark.skipif(sandbox.kind() != "bubblewrap",
 TOY_PACK = Path(__file__).resolve().parent / "fixtures" / TOY
 
 
-def run_wrapped(workdir, readable, hidden, source):
-    """Run a Python program in the sandbox; return the completed process."""
-    argv = sandbox.wrap([sys.executable, "-c", source], workdir, readable, hidden)
+def run_wrapped(workdir, readable, hidden, source, **options):
+    """Run a Python program in the sandbox, with the tests' interpreter among
+    the programs it may run; return the completed process."""
+    argv = sandbox.wrap([sys.executable, "-c", source], workdir, readable, hidden,
+                        exec_path=EXEC_PATH, **options)
     return subprocess.run(argv, cwd=workdir, capture_output=True, stdin=subprocess.DEVNULL,
                           timeout=60)
 
@@ -142,6 +144,118 @@ def test_seatbelt_profile_rules_in_order(tmp_path):
     assert lines.index(f'(allow file-read* (subpath "{work}"))') > deny
 
 
+def stand_in_home(tmp_path):
+    """A home directory holding a private file, a toolchain installed under
+    it whose `bin` is a link, as a version manager's is, and a second one."""
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id").write_text("private key")
+    (home / ".tools" / "versions" / "3.12" / "bin").mkdir(parents=True)
+    (home / ".tools" / "versions" / "3.12" / "lib").mkdir()
+    (home / ".tools" / "versions" / "3.12" / "lib" / "module").write_text("library")
+    (home / ".tools" / "current").symlink_to(home / ".tools" / "versions" / "3.12")
+    (home / "venv" / "bin").mkdir(parents=True)
+    return home
+
+
+def test_seatbelt_profile_denies_the_home_directory_except_what_a_run_needs(tmp_path):
+    home = stand_in_home(tmp_path)
+    work, data = tmp_path / "work", home / ".local" / "share" / "arf"
+    given = data / "packs" / "toy"
+    for d in (work, given):
+        d.mkdir(parents=True)
+    exec_path = [str(home / ".tools" / "current" / "bin"), str(home / "venv" / "bin"),
+                 "/usr/bin"]
+    lines = sandbox.seatbelt_profile(work, [given], [data], exec_path, home).splitlines()
+
+    def at(line):
+        return lines.index(line)
+
+    deny_home = at(f'(deny file-read* (subpath "{home}"))')
+    deny_data = at(f'(deny file-read* (subpath "{data}"))')
+    # A toolchain on exec_path is readable whole: the directory as named, the
+    # one it really is, and the installation each `bin` belongs to.
+    toolchain = home / ".tools" / "versions" / "3.12"
+    for readable in (home / ".tools" / "current" / "bin", toolchain / "bin", toolchain,
+                     home / "venv" / "bin", home / "venv"):
+        assert at(f'(allow file-read* (subpath "{readable}"))') > deny_home
+    # The given paths stay readable though they lie under both denials.
+    assert at(f'(allow file-read* (subpath "{given}"))') > max(deny_home, deny_data)
+    # The directories on the way to a readable path may be looked up, not listed.
+    for lookup in (home, home / ".tools", home / ".tools" / "versions", home / ".local",
+                   data, data / "packs"):
+        assert at(f'(allow file-read-metadata (literal "{lookup}"))') > deny_home
+    # Nothing else under the home directory is readable, and a directory of
+    # exec_path outside it needs no rule.
+    allowed = [line for line in lines if line.startswith("(allow file-read* ")]
+    assert not any(".ssh" in line for line in lines)
+    assert not any('"/usr/bin"' in line for line in allowed)
+    assert len(allowed) == 7  # the five above, the given path and the working directory
+
+
+def test_seatbelt_profile_without_a_home_directory_denies_only_the_hidden_paths(tmp_path):
+    lines = sandbox.seatbelt_profile(tmp_path, [], [tmp_path / "data"], [], Path("/"))
+    assert [line for line in lines.splitlines() if line.startswith("(deny file-read*")] == [
+        f'(deny file-read* (subpath "{(tmp_path / "data").resolve()}"))']
+
+
+def test_only_the_working_directory_is_writable(monkeypatch, tmp_path):
+    """The pack copy, the checker and held-out data are given to a run to
+    read: nothing but the working directory takes a write."""
+    work, data = tmp_path / "work", tmp_path / "data"
+    pack, checker = data / "packs" / "toy" / "abc", data / "ledger" / "artifacts" / "checker"
+    for d in (work, pack, checker.parent):
+        d.mkdir(parents=True)
+    checker.write_text("x")
+    profile = sandbox.seatbelt_profile(work, [pack, checker], [data]).splitlines()
+    assert "(deny file-write*)" in profile
+    assert [line for line in profile if line.startswith("(allow file-write*")] == [
+        f'(allow file-write* (subpath "{work}"))',
+        '(allow file-write* (literal "/dev/null") (subpath "/dev/fd"))']
+    options = sandbox.bubblewrap_options(work, [pack, checker], [data])
+    writable = [options[i + 1] for i, option in enumerate(options) if option == "--bind"]
+    assert writable == [str(work)]
+    for given in (pack, checker):
+        assert options[options.index(str(given)) - 1] == "--ro-bind-try"
+
+
+def test_bubblewrap_hides_the_home_directory_except_what_a_run_needs(tmp_path):
+    home = stand_in_home(tmp_path)
+    work, data = tmp_path / "work", home / ".local" / "share" / "arf"
+    given = data / "packs" / "toy"
+    for d in (work, given):
+        d.mkdir(parents=True)
+    exec_path = [str(home / ".tools" / "current" / "bin"), "/usr/bin"]
+    opts = sandbox.bubblewrap_options(work, [given], [data], exec_path, home)
+
+    def at(*option):
+        n = len(option)
+        return next(i for i in range(len(opts)) if tuple(opts[i:i + n]) == option)
+
+    hide_home = at("--tmpfs", str(home))
+    toolchain = home / ".tools" / "versions" / "3.12"
+    for readable in (home / ".tools" / "current" / "bin", toolchain / "bin", toolchain, given):
+        assert at("--ro-bind-try", str(readable), str(readable)) > hide_home
+    assert at("--ro-bind", "/", "/") < hide_home < at("--bind", str(work), str(work))
+    assert not any(".ssh" in option for option in opts) and "/usr/bin" not in opts
+
+
+def test_wrap_passes_exec_path_and_home_to_the_mechanism(monkeypatch, tmp_path):
+    home = stand_in_home(tmp_path)
+    exec_path = [str(home / "venv" / "bin")]
+    monkeypatch.setattr(sandbox, "kind", lambda: "seatbelt")
+    wrapped = sandbox.wrap(["x"], tmp_path, [], [], exec_path=exec_path, home=home)
+    assert wrapped[2] == sandbox.seatbelt_profile(tmp_path, [], [], exec_path, home)
+    monkeypatch.setattr(sandbox, "kind", lambda: "bubblewrap")
+    wrapped = sandbox.wrap(["x"], tmp_path, [], [], exec_path=exec_path, home=home)
+    assert wrapped[1:-2] == sandbox.bubblewrap_options(tmp_path, [], [], exec_path, home)
+
+
+def test_run_environment_names_the_configured_directories_and_the_working_directory(tmp_path):
+    assert sandbox.environment(["/opt/tools/bin", "/usr/bin"], tmp_path) == {
+        "PATH": "/opt/tools/bin:/usr/bin", "TMPDIR": str(tmp_path)}
+
+
 def test_seatbelt_profile_quotes_paths(tmp_path):
     odd = tmp_path / 'a "quoted" \\ name'
     odd.mkdir()
@@ -209,12 +323,61 @@ def test_network_is_denied(tmp_path):
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         port = listener.getsockname()[1]
+        # The program first does something allowed, so its failure is the
+        # connection's and not the program's failing to start.
         proc = run_wrapped(tmp_path, [], [], "import socket\n"
+                           "open('ran', 'w').write('in the sandbox')\n"
+                           "print('ran', flush=True)\n"
                            f"socket.create_connection(('127.0.0.1', {port}), timeout=5)\n")
+        assert proc.stdout == b"ran\n" and (tmp_path / "ran").read_text() == "in the sandbox"
         assert proc.returncode != 0
         listener.setblocking(False)
         with pytest.raises(BlockingIOError):
             listener.accept()
+
+
+@needs_sandbox
+def test_home_directory_is_unreadable_and_the_program_still_runs(tmp_path):
+    home = stand_in_home(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    source = f"""import sys
+print("ran", flush=True)
+try:
+    print(open({str(home / '.ssh' / 'id')!r}).read())
+except OSError as exc:
+    print("denied", type(exc).__name__, flush=True)
+"""
+    proc = run_wrapped(work, [], [], source, home=home)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith(b"ran\ndenied ") and b"private key" not in proc.stdout
+    outside = run_wrapped(work, [], [], source, home=tmp_path / "another-home")
+    assert outside.stdout == b"ran\nprivate key\n"
+
+
+@needs_sandbox
+def test_toolchain_under_the_home_directory_is_readable_when_on_exec_path(tmp_path):
+    home = stand_in_home(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    library = home / ".tools" / "current" / "lib" / "module"
+    source = f"print(open({str(library)!r}).read())"
+    argv = sandbox.wrap([sys.executable, "-c", source], work, [], [], home=home,
+                        exec_path=[str(home / ".tools" / "current" / "bin"), *EXEC_PATH])
+    proc = subprocess.run(argv, cwd=work, capture_output=True, stdin=subprocess.DEVNULL,
+                          timeout=60)
+    assert (proc.returncode, proc.stdout) == (0, b"library\n"), proc.stderr
+    assert run_wrapped(work, [], [], source, home=home).returncode != 0
+
+
+@needs_sandbox
+def test_temporary_files_go_to_the_working_directory(tmp_path):
+    source = "import tempfile\nprint(tempfile.gettempdir())\ntempfile.mkstemp()\n"
+    argv = sandbox.wrap([sys.executable, "-c", source], tmp_path, [], [], exec_path=EXEC_PATH)
+    proc = subprocess.run(argv, cwd=tmp_path, capture_output=True, stdin=subprocess.DEVNULL,
+                          env=sandbox.environment(EXEC_PATH, tmp_path), timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert Path(proc.stdout.decode().strip()).resolve() == tmp_path.resolve()
 
 
 @needs_sandbox
@@ -271,11 +434,18 @@ def test_checker_cannot_read_the_ledger(tmp_path, packs_root):
     run = svc.start_run(OWNER, TOY, "smoke", "autonomous")
     events = data / "ledger" / "events.jsonl"
     assert events.is_file()
+    # The checker first reads the candidate it was given, so its failure is
+    # the ledger's being out of reach and not the checker's failing to run.
     freeze_source(svc, run["target_id"],
+                  "import sys\n"
+                  "given = open(sys.argv[sys.argv.index('--candidate') + 1]).read()\n"
+                  "print('read the candidate:', given, file=sys.stderr, flush=True)\n"
                   f"open({str(events)!r}).read()\n"
                   "print('{\"verdict\": \"better\", \"score\": 1}')\n")
     out = svc.request_check(COORD, submitted(svc, run, b"7"))
     assert out["verdict"] == "error"
+    output = svc.open_output(COORD, out["output_sha256"])
+    assert b"read the candidate: 7" in output and b"events.jsonl" in output
     assert svc.ledger.get("CheckRun", out["checkrun_id"])["sandbox"] == sandbox.kind()
 
 

@@ -498,7 +498,13 @@ def test_checker_draft_cannot_read_or_change_the_data_directory(own_ledger):
         drafted = session.call("submit_checker", {"target_id": run["target_id"],
                                                   "command": TOY_COMMAND, "text": probe},
                                AUTHOR_1)
+        # The same checker without the probe passes in the same session, so
+        # the probe's failures are the sandbox's denials.
+        plain = session.call("submit_checker", {"target_id": run["target_id"],
+                                                "command": TOY_COMMAND,
+                                                "text": TOY_CHECKER.decode()}, AUTHOR_2)
     fixtures = sorted(p.name for p in (FIXTURES / TOY / "fixtures").iterdir())
+    assert plain["self_test"] == {"passed": len(fixtures), "failed": []}
     assert drafted["self_test"] == {"passed": 0, "failed": fixtures}
     assert "forged" not in events.read_text()
     assert own_ledger.events()  # the log on disk replays, its chain intact

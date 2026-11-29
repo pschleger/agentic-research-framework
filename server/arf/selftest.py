@@ -62,7 +62,8 @@ def run_program(case_dir: Path, command: list[str], timeout: float,
         if isolated:
             with tempfile.TemporaryDirectory(prefix="arf-selftest-") as tmp:
                 workdir = Path(tmp).resolve()
-                argv = sandbox.wrap(command + args, workdir, [case_dir, *readable], hidden)
+                argv = sandbox.wrap(command + args, workdir, [case_dir, *readable], hidden,
+                                    exec_path)
                 proc = subprocess.run(argv, capture_output=True, timeout=timeout,
                                       cwd=workdir,
                                       env=sandbox.environment(exec_path, workdir),

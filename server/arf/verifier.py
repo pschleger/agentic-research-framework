@@ -79,8 +79,8 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
                                heldout=heldout)
         started = time.monotonic()
         try:
-            proc = subprocess.run(sandbox.wrap(argv, workdir, readable, hidden), cwd=workdir,
-                                  env=sandbox.environment(exec_path, workdir),
+            proc = subprocess.run(sandbox.wrap(argv, workdir, readable, hidden, exec_path),
+                                  cwd=workdir, env=sandbox.environment(exec_path, workdir),
                                   capture_output=True, stdin=subprocess.DEVNULL,
                                   timeout=timeout)
         except subprocess.TimeoutExpired as exc:
@@ -133,8 +133,8 @@ def run_reproduce(pack: Pack, candidate: bytes, trace: bytes, timeout: float = 6
         trace_path.write_bytes(trace)
         readable = [checker_path or pack.checker_path, pack.root]
         try:
-            proc = subprocess.run(sandbox.wrap(argv, workdir, readable, hidden), cwd=workdir,
-                                  env=sandbox.environment(exec_path, workdir),
+            proc = subprocess.run(sandbox.wrap(argv, workdir, readable, hidden, exec_path),
+                                  cwd=workdir, env=sandbox.environment(exec_path, workdir),
                                   capture_output=True, stdin=subprocess.DEVNULL,
                                   timeout=timeout)
         except subprocess.TimeoutExpired as exc:

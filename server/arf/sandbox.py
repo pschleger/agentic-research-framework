@@ -4,10 +4,12 @@ A program written by an agent must not be able to change or read what the
 acceptance rules depend on. Wrapped in the sandbox, a program cannot use the
 network, cannot signal a process outside the sandbox (the server and Cyoda
 among them), can write only inside its working directory, and cannot read under
-the hidden paths (the server's data directory) except the paths it was given:
-the candidate, the checker, the pack copy and held-out data. It may read
-everything else, so system, runtime and toolchain paths keep working. This is
-not a guarantee against a determined hostile program.
+the owner's home directory or the hidden paths (the server's data directory)
+except the paths it was given (the candidate, the checker, the pack copy and
+held-out data), its working directory, and the toolchains that the
+directories of `exec_path` name. It may read everything else, which is the
+system and what is installed outside the home directory. This is not a
+guarantee against a determined hostile program.
 
 On macOS the mechanism is `sandbox-exec` with a profile generated for each
 call; on Linux it is `bubblewrap`. Where neither can start a sandbox, for
@@ -100,16 +102,47 @@ def _under(path: Path, roots: Sequence[Path]) -> bool:
     return any(path == root or root in path.parents for root in roots)
 
 
-def seatbelt_profile(workdir: Path, readable: Sequence[Path], hidden: Sequence[Path]) -> str:
+def _private(home: Path | None) -> list[Path]:
+    """The owner's home directory, which a program may not read: `home`, or
+    the home directory of the user the server runs as. None where there is no
+    home directory apart from the filesystem's root."""
+    found = Path(home if home is not None else os.path.expanduser("~")).resolve()
+    return [found] if found.is_absolute() and found != Path(found.anchor) else []
+
+
+def _toolchains(exec_path: Sequence[str], private: Sequence[Path]) -> list[Path]:
+    """What the directories of `exec_path` make readable under the home
+    directory: each directory as named and as it really is, and, for a
+    directory named `bin`, the installation it belongs to, since an
+    interpreter there needs the libraries beside it."""
+    found: list[Path] = []
+    for directory in exec_path:
+        named, real = Path(os.path.abspath(directory)), Path(directory).resolve()
+        for path in (named, real, *([real.parent] if real.name == "bin" else [])):
+            if _under(path, private) and path not in private and path not in found:
+                found.append(path)
+    return found
+
+
+def _lookups(readable: Sequence[Path], denied: Sequence[Path]) -> list[Path]:
+    """The directories on the way to a readable path under a denied one: a
+    program may look them up (stat) but not list or read them."""
+    return sorted({parent for path in readable for parent in path.parents
+                   if _under(parent, denied)})
+
+
+def seatbelt_profile(workdir: Path, readable: Sequence[Path], hidden: Sequence[Path],
+                     exec_path: Sequence[str] = (), home: Path | None = None) -> str:
     """The `sandbox-exec` profile for one execution. Later rules take
     precedence over earlier ones, so each allowance follows the denial it
-    makes an exception to."""
+    makes an exception to. Reads are denied under the home directory and the
+    hidden paths, except the working directory, the paths given as readable
+    and the toolchains of `exec_path`; everything else stays readable, which
+    is the system and whatever is installed outside the home directory."""
     work = Path(workdir).resolve()
-    given, secret = _resolved(readable), _resolved(hidden)
-    # The directories on the way to a given path under a hidden one: a program
-    # may look them up (stat) but not list or read them.
-    lookups = sorted({parent for path in given for parent in path.parents
-                      if _under(parent, secret)})
+    private = _private(home)
+    denied = [*private, *_resolved(hidden)]
+    allowed = [*_toolchains(exec_path, private), *_resolved(readable), work]
     rules = ["(version 1)",
              "(allow default)",
              "(deny network*)",
@@ -117,40 +150,46 @@ def seatbelt_profile(workdir: Path, readable: Sequence[Path], hidden: Sequence[P
              "(deny file-write*)",
              f"(allow file-write* (subpath {_quote(work)}))",
              '(allow file-write* (literal "/dev/null") (subpath "/dev/fd"))']
-    rules += [f"(deny file-read* (subpath {_quote(path)}))" for path in secret]
-    rules += [f"(allow file-read-metadata (literal {_quote(path)}))" for path in lookups]
-    rules += [f"(allow file-read* (subpath {_quote(path)}))" for path in [*given, work]]
+    rules += [f"(deny file-read* (subpath {_quote(path)}))" for path in denied]
+    rules += [f"(allow file-read-metadata (literal {_quote(path)}))"
+              for path in _lookups(allowed, denied)]
+    rules += [f"(allow file-read* (subpath {_quote(path)}))" for path in allowed]
     return "\n".join(rules) + "\n"
 
 
-def bubblewrap_options(workdir: Path, readable: Sequence[Path],
-                       hidden: Sequence[Path]) -> list[str]:
+def bubblewrap_options(workdir: Path, readable: Sequence[Path], hidden: Sequence[Path],
+                       exec_path: Sequence[str] = (), home: Path | None = None) -> list[str]:
     """The `bwrap` options for one execution: the filesystem read-only, new
-    namespaces with a fresh /proc and no network, an empty tmpfs over each
-    hidden directory, the given paths under them bound back read-only, and
-    the working directory writable."""
+    namespaces with a fresh /proc and no network, an empty tmpfs over the
+    home directory and over each hidden directory, the toolchains of
+    `exec_path` and the given paths under them bound back read-only, and the
+    working directory writable."""
     work = Path(workdir).resolve()
-    secret = [p for p in _resolved(hidden) if p.is_dir()]
+    private = _private(home)
+    denied = [p for p in [*private, *_resolved(hidden)] if p.is_dir()]
     options = list(_BWRAP_BASE)
-    for path in secret:
+    for path in denied:
         options += ["--tmpfs", str(path)]
-    for path in _resolved(readable):
-        if _under(path, secret):
+    for path in [*_toolchains(exec_path, private), *_resolved(readable)]:
+        if _under(path, denied):
             options += ["--ro-bind-try", str(path), str(path)]
     options += ["--bind", str(work), str(work), "--chdir", str(work),
                 "--die-with-parent", "--new-session"]
     return options
 
 
-def wrap(argv: list[str], workdir: Path, readable: Sequence[Path],
-         hidden: Sequence[Path]) -> list[str]:
+def wrap(argv: list[str], workdir: Path, readable: Sequence[Path], hidden: Sequence[Path],
+         exec_path: Sequence[str] = DEFAULT_EXEC_PATH, home: Path | None = None) -> list[str]:
     """`argv` prefixed to run in the sandbox, or unchanged when there is none.
-    `--` ends the mechanism's options, so nothing in `argv` is read as one."""
+    `--` ends the mechanism's options, so nothing in `argv` is read as one.
+    `exec_path` names the directories the program finds programs on, whose
+    toolchains stay readable under the home directory; `home` stands in for
+    the home directory of the user the server runs as."""
     mechanism = kind()
     if mechanism == "seatbelt":
-        return [_executable(mechanism), "-p", seatbelt_profile(workdir, readable, hidden),
-                "--", *argv]
+        return [_executable(mechanism), "-p",
+                seatbelt_profile(workdir, readable, hidden, exec_path, home), "--", *argv]
     if mechanism == "bubblewrap":
-        return [_executable(mechanism), *bubblewrap_options(workdir, readable, hidden),
-                "--", *argv]
+        return [_executable(mechanism),
+                *bubblewrap_options(workdir, readable, hidden, exec_path, home), "--", *argv]
     return list(argv)
