@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from .cyoda.ledger import CyodaLedger
 from .ledger import Actor, GuardError
-from .service import LedgerService
+from .service import LedgerService, ask_the_owner
 
 # The prefix of the ledger's tool names as Claude Code's hooks see them.
 TOOL_PREFIX = "mcp__plugin_arf_ledger__"
@@ -92,6 +92,9 @@ def arguments(spec: ToolSpec, args: dict, project: Path) -> dict:
     unknown = sorted(set(args) - set(schema["properties"]))
     if unknown:
         raise GuardError(f"{spec.name} takes no argument {', '.join(unknown)}")
+    # The coordinator reads this refusal: the action is the owner's to decide.
+    if spec.owner and not isinstance(args.get("decision"), dict):
+        raise GuardError(ask_the_owner(spec.name))
     missing = [name for name in schema["required"] if name not in args]
     if missing:
         raise GuardError(f"{spec.name} needs {', '.join(missing)}")

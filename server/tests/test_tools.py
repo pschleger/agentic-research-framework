@@ -27,8 +27,24 @@ def test_owner_tools_take_the_owner_decision(svc, tmp_path):
                                                  "decision": decision}, tmp_path))
     record = svc.ledger.get("Decision", out["decision_id"])
     assert {k: record[k] for k in decision} == decision
-    with pytest.raises(GuardError, match="decision must be a JSON object"):
-        arguments(spec, {"run_id": run["run_id"], "decision": "yes"}, tmp_path)
+
+
+@pytest.mark.parametrize("given", [{}, {"decision": "yes"}, {"decision": None}],
+                         ids=["missing", "a string", "null"])
+@pytest.mark.parametrize("name", sorted(OWNER_TOOLS))
+def test_an_owner_tool_without_a_decision_says_to_ask_the_owner(name, given, tmp_path):
+    """On the tool path the refusal is the one that steers the coordinator:
+    the action is the owner's, so the question goes to the owner and their
+    answer, in their own words, goes in `decision`."""
+    spec = TOOLS[name]
+    others = {arg: [] if prop["type"] == "array" else {} if prop["type"] == "object" else "x"
+              for arg, prop in spec.input_schema["properties"].items()
+              if arg in spec.input_schema["required"] and arg != "decision"}
+    with pytest.raises(GuardError, match="ask the owner") as refused:
+        arguments(spec, {**others, **given}, tmp_path)
+    message = str(refused.value)
+    assert f"{name} is the owner's to decide" in message
+    assert "plain language" in message and "in their own words" in message
 
 
 def test_every_tool_has_a_schema_and_a_short_description():

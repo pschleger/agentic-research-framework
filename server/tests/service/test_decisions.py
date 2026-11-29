@@ -5,8 +5,9 @@ import pytest
 
 from arf.ledger import FileLedger, GuardError
 
-from helpers import (CA1, CA2, COORD, OWNER, TOY, TOY_COMMAND, W1, W2, claimed, decided,
-                     even_drafts, frozen_run, open_branch, submitted, toy_checker, toy_run)
+from helpers import (CA1, CA2, COORD, EVEN, EVEN_CHECKER, OWNER, R1, R2, R3, TOY, TOY_COMMAND,
+                     W1, W2, claimed, decided, even_drafts, frozen_run, open_branch, submitted,
+                     toy_checker, toy_run)
 
 ACCEPT_ALL = "import sys\nprint('{\"verdict\": \"better\", \"score\": 1}')\n"
 
@@ -113,10 +114,11 @@ def test_end_run_fixes_the_score(svc):
 
     out = svc.end_run(OWNER, run["run_id"], decided("end the run"))
     best = {"i1": {"attempt_id": first, "score": 7}, "i3": {"attempt_id": second, "score": 12}}
-    assert out == {"run_id": run["run_id"], "final_score": 19, "final_best": best,
-                   "decision_id": out["decision_id"]}
+    assert out == {"run_id": run["run_id"], "final_score": 19, "covered": 2, "instances": 2,
+                   "final_best": best, "decision_id": out["decision_id"]}
     record = svc.ledger.get("Run", run["run_id"])
     assert (record["state"], record["final_score"], record["final_best"]) == ("ended", 19, best)
+    assert (record["covered"], record["instances"]) == (2, 2)
     decision = svc.ledger.get("Decision", out["decision_id"])
     assert (decision["action"], decision["subject"]) == ("end_run", run["run_id"])
 
@@ -130,26 +132,90 @@ def test_end_run_fixes_the_score(svc):
 
     view = svc.run_state(COORD, run["run_id"])
     assert (view["state"], view["score"], view["best"]) == ("ended", 19, best)
+    assert (view["covered"], view["instances"]) == (2, 2)
     assert svc.usage(COORD, run["run_id"]) == {"tokens": {}, "wall_clock_s": {}}
     assert svc.query(COORD, "Decision", ["action"], {"run_id": run["run_id"]})[-1] == {
         "id": out["decision_id"], "action": "end_run"}
 
 
-def test_a_worker_cannot_submit_to_an_ended_run(svc):
-    run = frozen_run(svc)
-    attempt = claimed(svc, run)
+@pytest.fixture
+def ended(svc):
+    """An ended review-tier run: an attempt in review with its slots taken,
+    one claimed and open, one verified, and a branch target with drafts."""
+    run = frozen_run(svc, tier="review")
+    reviewed = submitted(svc, run, b"7", instance="r1")
+    svc.assign_review(COORD, reviewed, ["assumptions", "arithmetic"])
+    svc.my_assignment(R1, reviewed)
+    svc.submit_review(R1, reviewed, "pass")
+    svc.my_assignment(R2, reviewed)
+    held = claimed(svc, run, instance="r1", worker=W2)
+    branch = open_branch(svc, run)
+    draft, _ = even_drafts(svc, branch)
     svc.end_run(OWNER, run["run_id"], decided("end the run"))
-    with pytest.raises(GuardError, match="has ended"):
-        svc.submit_candidate(W1, attempt, b"7", "claim", "cat candidate")
+    return {"run": run["run_id"], "reviewed": reviewed, "held": held, "branch": branch,
+            "draft": draft["draft_id"]}
+
+
+# Every tool that would change an ended run's attempts, reviews, defects,
+# targets or mode, with plausible arguments.
+CHANGES = {
+    "set_mode": lambda s: (OWNER, s["run"], "hands_on", decided("change the mode")),
+    "end_run": lambda s: (OWNER, s["run"], decided("end the run")),
+    "accept_result": lambda s: (OWNER, s["reviewed"], decided("accept it")),
+    "approve_branch": lambda s: (OWNER, s["branch"], decided("approve the branch")),
+    "freeze_checker": lambda s: (OWNER, s["branch"], s["draft"], decided("freeze it")),
+    "open_attempt": lambda s: (COORD, s["run"], "r1", "late", "brief"),
+    "open_branch_target": lambda s: (COORD, s["run"], "s", "special_case", "why",
+                                     "branches/even"),
+    "assign_review": lambda s: (COORD, s["reviewed"], ["another check"]),
+    "request_check": lambda s: (COORD, s["reviewed"]),
+    "close_attempt": lambda s: (COORD, s["held"], "known", {"source_ref": "doi"}),
+    "assign_revision": lambda s: (COORD, s["held"]),
+    "my_brief": lambda s: (W1, s["held"]),
+    "submit_candidate": lambda s: (W2, s["held"], b"6", "claim", "cat candidate"),
+    "self_check": lambda s: (W2, s["held"], b"6"),
+    "close_route": lambda s: (W2, s["held"], "blocked"),
+    "submit_checker": lambda s: (CA1, s["branch"], EVEN_CHECKER, TOY_COMMAND),
+    "my_assignment": lambda s: (R3, s["reviewed"]),
+    "submit_review": lambda s: (R2, s["reviewed"], "pass"),
+    "file_defect": lambda s: (R2, s["reviewed"], "cause", b"7"),
+}
+
+
+@pytest.mark.parametrize("tool", CHANGES)
+def test_an_ended_run_does_not_change(svc, ended, tool):
+    before = svc.ledger.export()
+    with pytest.raises(GuardError, match=f"run {ended['run']} has ended"):
+        getattr(svc, tool)(*CHANGES[tool](ended))
+    assert svc.ledger.export() == before
+
+
+def test_an_ended_run_can_still_be_read(svc, ended):
+    before = svc.ledger.export()
+    assert svc.run_state(COORD, ended["run"])["state"] == "ended"
+    assert svc.query(COORD, "Attempt", ["state"], {"run_id": ended["run"]})
+    assert svc.usage(COORD, ended["run"]) == {"tokens": {}, "wall_clock_s": {}}
+    assert svc.target_spec(CA1, ended["branch"])["statement"] == EVEN
+    assert len(svc.compare_checkers(COORD, ended["branch"])["drafts"]) == 2
+    (candidate,) = svc.ledger.query("Artifact", attempt_id=ended["reviewed"], kind="candidate")
+    assert svc.open_output(COORD, candidate["sha256"]) == b"7"
+    assert svc.ledger.export() == before
 
 
 def test_run_state_scores_the_run(svc):
     run = frozen_run(svc)
     view = svc.run_state(COORD, run["run_id"])
-    assert (view["state"], view["score"]) == ("open", None)
+    assert (view["state"], view["score"], view["covered"], view["instances"]) == (
+        "open", None, 0, 2)
     verified(svc, run, b"7", instance="i1")
+    view = svc.run_state(COORD, run["run_id"])
+    # A sum over fewer instances reads better under `lower`; the coverage says so.
+    assert (view["score"], view["covered"], view["instances"]) == (7, 1, 2)
     verified(svc, run, b"12", instance="i3", worker=W2)
-    assert svc.run_state(COORD, run["run_id"])["score"] == 19
+    view = svc.run_state(COORD, run["run_id"])
+    assert (view["score"], view["covered"], view["instances"]) == (19, 2, 2)
+    out = svc.end_run(OWNER, run["run_id"], decided("end the run"))
+    assert (out["final_score"], out["covered"], out["instances"]) == (19, 2, 2)
 
 
 def test_open_runs_lists_only_open_runs(svc):
@@ -180,6 +246,9 @@ def test_start_run_adopts_a_shipped_checker_whose_fixtures_pass(svc, packs_root)
     assert (run["checker_frozen"], run["shipped_checker_adopted"]) == (True, True)
     (checker,) = svc.ledger.query("Checker")
     assert (checker["sha256"], checker["authors"]) == (sha, ["shipper-1", "shipper-2"])
+    # The record says which decision led to the freeze.
+    decision = svc.ledger.get("Decision", run["decision_id"])
+    assert decision["shipped_checker_adopted"] == checker["id"]
     # The run uses the copy just registered from the project.
     assert svc.ledger.get("Run", run["run_id"])["pack_hash"] == svc.pack(TOY).tree_hash()
     assert svc.pack(TOY).checker_sha256 == sha
@@ -195,6 +264,7 @@ def test_start_run_does_not_adopt_one_that_fails_a_fixture(svc, packs_root):
     assert (run["checker_frozen"], run["shipped_checker_adopted"]) == (False, False)
     assert "T02" in run["shipped_checker_problem"]
     assert svc.ledger.query("CheckerDraft") == [] and svc.ledger.query("Checker") == []
+    assert "shipped_checker_adopted" not in svc.ledger.get("Decision", run["decision_id"])
 
 
 def test_start_run_refused_when_the_frozen_meaning_changed(svc, packs_root):
