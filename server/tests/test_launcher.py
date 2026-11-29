@@ -216,6 +216,35 @@ def test_setup_says_when_a_server_is_still_running(arf, data_dir, project):
     assert "`arf stop`" in out and running_server(data_dir) == pid
 
 
+def fake_cyoda(tmp_path, output, status=0):
+    binary = tmp_path / "cyoda"
+    binary.write_text(f"#!/bin/sh\necho '{output}'\nexit {status}\n")
+    binary.chmod(0o755)
+    return str(binary)
+
+
+@pytest.mark.parametrize("output, warned", [
+    ("cyoda version 0.9.1 (abc1234)", None),
+    ("cyoda 0.9.1", None),
+    ("cyoda version 0.10.0 (abc1234)", "is version 0.10.0"),
+    ("cyoda version 0.9.10", "is version 0.9.10"),
+    ("no version here", "did not say its version"),
+])
+def test_cyoda_version_other_than_the_tested_one_is_warned_about(tmp_path, output, warned):
+    warning = launcher.cyoda_version_warning(fake_cyoda(tmp_path, output))
+    if warned is None:
+        assert warning is None
+    else:
+        assert warned in warning and "0.9.1" in warning
+
+
+def test_cyoda_that_cannot_report_its_version_is_warned_about(tmp_path):
+    assert "did not say its version" in launcher.cyoda_version_warning(
+        fake_cyoda(tmp_path, "", status=3))
+    assert "did not say its version" in launcher.cyoda_version_warning(
+        str(tmp_path / "missing"))
+
+
 def test_setup_without_a_terminal_records_claude(data_dir):
     done = setup(data_dir, "--store", "file")
     assert done.returncode == 0, done.stderr
@@ -238,6 +267,7 @@ def test_setup_provisions_cyoda_and_names_its_binary(data_dir, stop_server):
     assert done.returncode == 0, done.stderr
     binary = os.path.abspath(shutil.which("cyoda"))
     assert config.load(data_dir).cyoda_path == binary
+    assert "warning" not in done.stderr  # the cyoda the tests run with is the tested version
     out = " ".join(done.stdout.split())
     assert f"Ledger store: cyoda Cyoda binary: {binary}" in out
     assert f"Cyoda data: {data_dir / 'cyoda'} (provisioned)" in out

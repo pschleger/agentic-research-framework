@@ -24,6 +24,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -49,6 +50,8 @@ STOP_TIMEOUT = 30.0
 # The server answers some requests only once a running check is done.
 WAIT_NOTICE = 2.0
 DEFAULT_SESSION_COMMAND = ["claude"]
+# The cyoda-go release the ledger's store is written and tested against.
+CYODA_VERSION = "0.9.1"
 # The pinned install of the `cyoda` binary, as `cyoda help install` gives it.
 CYODA_INSTALL = ("curl -fsSL https://github.com/cyoda/cyoda-go/releases/download/v0.9.1/"
                  "install.sh | CYODA_VERSION=v0.9.1 CYODA_COSIGN_VERIFY=required sh")
@@ -354,6 +357,24 @@ def _find_cyoda() -> str:
     return os.path.abspath(found)
 
 
+def cyoda_version_warning(binary: str) -> str | None:
+    """What to tell the owner when the `cyoda` at `binary` is not the tested
+    version, or None when it is."""
+    try:
+        said = subprocess.run([binary, "--version"], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        said = ""
+    found = re.search(r"\d+\.\d+\.\d+", said)
+    if found is None:
+        return (f"{binary} did not say its version; the framework is tested with cyoda "
+                f"{CYODA_VERSION}")
+    if found.group() != CYODA_VERSION:
+        return (f"{binary} is version {found.group()}; the framework is tested with cyoda "
+                f"{CYODA_VERSION}, which this installs:\n\n    {CYODA_INSTALL}\n")
+    return None
+
+
 def _instance(settings: config.Config) -> CyodaInstance:
     return CyodaInstance(settings.data_dir, settings.cyoda_http_port, settings.cyoda_grpc_port,
                          settings.cyoda_admin_port, binary=settings.cyoda_path)
@@ -430,6 +451,10 @@ def setup(command: list[str] | None, store: str | None = None,
     exec_path = _exec_path(exec_path, settings.exec_path)
     session_executable = _session_executable(session_executable, settings.session_executable)
     cyoda = _find_cyoda() if store == "cyoda" else settings.cyoda_path
+    if store == "cyoda":
+        warning = cyoda_version_warning(cyoda)
+        if warning is not None:
+            print(f"arf: warning: {warning}", file=sys.stderr)
     if command is None:
         default = settings.session_command or DEFAULT_SESSION_COMMAND
         command = default
