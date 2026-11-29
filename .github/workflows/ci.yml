@@ -19,6 +19,15 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+      - name: Report whether bubblewrap can start a sandbox
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          kind=$(uv run --project server python -c "import arf.sandbox as s; print(s.kind())")
+          echo "execution sandbox: $kind"
+          if [ "$kind" != "bubblewrap" ]; then
+            echo "::warning::the execution sandbox is '$kind', not bubblewrap: tests that need a sandbox are skipped"
+          fi
       - name: Seatbelt sandbox is available
         if: runner.os == 'macOS'
         run: uv run --project server python -c "import arf.sandbox as s; assert s.kind() == 'seatbelt'"
