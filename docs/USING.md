@@ -113,6 +113,14 @@ The launcher:
 
 If a pack's files differ from the copy the server registered earlier, the launcher lists the changes and asks before registering the new version.
 
+If a pack ships a frozen checker, which is a checker file whose hash and authors its `pack.toml` records, the launcher asks before freezing it:
+
+```
+Freeze the checker shipped with pack my-problem (sha256 3f2a9c81d0b7, authors agent-a, agent-b)? [y/N]
+```
+
+Answer `y` only for a pack you trust: a frozen checker decides what counts as verified. The server runs the pack's fixtures against the checker first and refuses one that fails any. Without a yes, and whenever there is no terminal to ask on, nothing is frozen, and the first run on the pack has its checker written by two agents as usual.
+
 Anything after `--` goes to your session command, for example `arf -- --model opus`.
 
 Inside the session, `/arf:status` shows the session, the server's execution sandbox, the ledger store and the registered packs. When you exit the session, the launcher unregisters it. The server keeps running for the next session.
@@ -124,7 +132,7 @@ Other launcher commands, all run outside the session:
 | `arf status` | Shows the server, its execution sandbox, the ledger store (with Cyoda's process ID and how many of its records are behind the event log), whether the ledger has halted, its packs and its registered sessions |
 | `arf stop` | Stops the server, and Cyoda with it |
 | `arf reopen` | Opens the ledger again from its store, once no ledger call is running; see [When the ledger halts](#when-the-ledger-halts) |
-| `arf pack add PATH` | Registers a pack without starting a session |
+| `arf pack add PATH` | Registers a pack without starting a session. `--accept-changes` replaces a registered copy whose files differ, and `--adopt-checker` freezes the checker the pack ships, each without being asked |
 | `arf heldout import PACK PATH` | Copies a pack's held-out data into the data directory |
 | `arf export RUN` | Writes a run's full event log to the data directory, whichever the store |
 

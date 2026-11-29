@@ -5,7 +5,7 @@ session and to manage the ledger server.
     arf setup [--store cyoda|file] [--exec-path DIR]... [--session-executable PATH]...
               [--session-command CMD...]
     arf status | arf stop | arf reopen
-    arf pack add PATH [--accept-changes]
+    arf pack add PATH [--accept-changes] [--adopt-checker]
     arf heldout import PACK PATH
     arf export RUN
 
@@ -200,11 +200,14 @@ def _pack_name(source: Path) -> str:
         return source.name
 
 
-def offer_pack(settings: config.Config, source: Path, accept_changes: bool = False) -> bool:
+def offer_pack(settings: config.Config, source: Path, accept_changes: bool = False,
+               adopt_checker: bool = False) -> bool:
     """Register the pack at `source` with the server and say what happened.
     A pack whose files differ from its registered copy is registered only when
-    `accept_changes` is set or the owner agrees at the terminal. Return False
-    when the server refused the pack."""
+    `accept_changes` is set or the owner agrees at the terminal, and a checker
+    the pack ships is frozen only when `adopt_checker` is set or the owner
+    agrees there. Return False when the server refused the pack or the
+    freeze."""
     # The path as given, made absolute: the server refuses a pack directory
     # that is a symbolic link, which resolving here would hide from it.
     message = {"op": "register_pack", "source": os.path.abspath(source),
@@ -226,8 +229,27 @@ def offer_pack(settings: config.Config, source: Path, accept_changes: bool = Fal
         print(f"arf: pack {source} skipped: {reply['error']}", file=sys.stderr)
         return False
     print(f"registered pack {reply['name']} ({reply['hash'][:12]})")
-    if reply.get("adopted_checker"):
-        print(f"  its shipped checker is frozen as {reply['adopted_checker']}")
+    shipped = reply.get("shipped_checker")
+    if shipped is None:
+        return True
+    name = reply["name"]
+    described = (f"the checker shipped with pack {name} (sha256 {shipped['sha256'][:12]}, "
+                 f"authors {', '.join(shipped['authors'])})")
+    if not adopt_checker:
+        if not sys.stdin.isatty():
+            print(f"  {described} is not frozen (no terminal to ask on); "
+                  f"`arf pack add {shlex.quote(str(source))} --adopt-checker` freezes it")
+            return True
+        answer = _ask(f"Freeze {described}? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            print(f"  the checker shipped with pack {name} is not frozen")
+            return True
+    adopted = _control(settings, {"op": "adopt_checker", "pack": name})
+    if "error" in adopted:
+        print(f"arf: the checker shipped with pack {name} was not frozen: {adopted['error']}",
+              file=sys.stderr)
+        return False
+    print(f"  its shipped checker is frozen as {adopted['checker_id']}")
     return True
 
 
@@ -503,7 +525,8 @@ def _reopen(args: argparse.Namespace) -> int:
 def _pack_add(args: argparse.Namespace) -> int:
     settings = _settings()
     ensure_server(settings)
-    return 0 if offer_pack(settings, Path(args.path), args.accept_changes) else 1
+    return 0 if offer_pack(settings, Path(args.path), args.accept_changes,
+                           args.adopt_checker) else 1
 
 
 def _heldout_import(args: argparse.Namespace) -> int:
@@ -553,6 +576,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--accept-changes", action="store_true",
                    help="replace a registered copy whose files differ")
+    p.add_argument("--adopt-checker", action="store_true",
+                   help="freeze the checker the pack ships, without being asked")
     p.set_defaults(handler=_pack_add)
     heldout = commands.add_parser("heldout", help="manage held-out data").add_subparsers(
         dest="action", required=True, metavar="ACTION")

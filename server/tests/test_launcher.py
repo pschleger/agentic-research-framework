@@ -503,6 +503,81 @@ def test_a_packs_directory_that_is_a_link_registers_nothing(arf, data_dir, proje
     assert control_status(data_dir)["packs"] == []
 
 
+def ship_checker(project):
+    """Make the project's toy pack ship its checker: the manifest records the
+    file's hash and two authors. Return the hash."""
+    from test_serverd import shipped
+    return shipped(project / "packs")[1]
+
+
+def frozen_checkers(data_dir):
+    """The Checker records of the server's file ledger, read once it stopped."""
+    control.request(data_dir / "control.sock", {"op": "stop"})
+    deadline = time.monotonic() + 30
+    while running_server(data_dir) is not None:
+        assert time.monotonic() < deadline, "the server did not stop"
+        time.sleep(0.05)
+    from arf.ledger import FileLedger
+    ledger = FileLedger(data_dir / "ledger")
+    return ledger.query("Checker"), ledger.query("CheckerDraft")
+
+
+def test_a_shipped_checker_is_not_frozen_without_the_owners_answer(arf, data_dir, project):
+    sha = ship_checker(project)
+    done = arf()  # no terminal to ask on
+    assert done.returncode == 0, done.stderr
+    assert f"registered pack {TOY}" in done.stdout
+    assert f"the checker shipped with pack {TOY} (sha256 {sha[:12]}" in done.stdout
+    assert "is not frozen (no terminal to ask on)" in done.stdout
+    assert "--adopt-checker" in done.stdout
+    assert frozen_checkers(data_dir) == ([], [])
+
+
+@pytest.mark.parametrize("answer, frozen", [("y", True), ("n", False), ("", False)])
+def test_a_shipped_checker_is_frozen_when_the_owner_agrees(arf, data_dir, project, answer,
+                                                           frozen):
+    sha = ship_checker(project)
+    primary, secondary = pty.openpty()
+    try:
+        os.write(primary, (answer + "\n").encode())
+        done = arf(stdin=secondary)
+    finally:
+        os.close(primary)
+        os.close(secondary)
+    assert done.returncode == 0, done.stderr
+    assert (f"Freeze the checker shipped with pack {TOY} (sha256 {sha[:12]}, authors "
+            "author-a, author-b)? [y/N]") in done.stdout
+    checkers, drafts = frozen_checkers(data_dir)
+    assert ([c["sha256"] for c in checkers] == [sha]) is frozen
+    assert len(drafts) == (2 if frozen else 0)
+
+
+def test_pack_add_freezes_a_shipped_checker_only_with_its_option(arf, data_dir, project):
+    sha = ship_checker(project)
+    pack = str(project / "packs" / TOY)
+    file_config(data_dir, ["unused"])
+    plain = arf("pack", "add", pack)
+    assert plain.returncode == 0 and "is not frozen" in plain.stdout
+    adopted = arf("pack", "add", pack, "--adopt-checker")
+    assert adopted.returncode == 0, adopted.stderr
+    assert "its shipped checker is frozen as checker-" in adopted.stdout
+    again = arf("pack", "add", pack, "--adopt-checker")  # nothing left to adopt
+    assert again.returncode == 0 and "frozen" not in again.stdout
+    checkers, _ = frozen_checkers(data_dir)
+    assert [c["sha256"] for c in checkers] == [sha]
+
+
+def test_a_shipped_checker_that_fails_its_fixtures_is_reported(arf, data_dir, project):
+    checker = project / "packs" / TOY / "checker.py"
+    checker.write_text("print('{\"verdict\": \"better\", \"score\": 1}')\n")
+    ship_checker(project)
+    file_config(data_dir, ["unused"])
+    done = arf("pack", "add", str(project / "packs" / TOY), "--adopt-checker")
+    assert done.returncode == 1
+    assert "was not frozen" in done.stderr and "fails the pack's fixtures" in done.stderr
+    assert frozen_checkers(data_dir) == ([], [])
+
+
 def registered_hash(data_dir, name=TOY):
     return json.loads((data_dir / "packs" / name / "current.json").read_text())["tree_hash"]
 

@@ -238,7 +238,7 @@ def test_register_pack_and_changed_pack(server, packs_root):
     source = str(packs_root / TOY)
     first = server.control("register_pack", source=source, accept_changes=False)
     assert first["name"] == TOY and len(first["hash"]) == 64
-    assert first["adopted_checker"] is None
+    assert first["shipped_checker"] is None
     (packs_root / TOY / "SPEC.md").write_text("A different specification.\n")
     changed = server.control("register_pack", source=source, accept_changes=False)
     assert changed == {"changes": ["modified: SPEC.md"]}
@@ -246,16 +246,24 @@ def test_register_pack_and_changed_pack(server, packs_root):
     assert accepted["name"] == TOY and accepted["hash"] not in (first["hash"], None)
 
 
-def test_register_pack_adopts_a_shipped_checker(server, packs_root, data_dir):
+def test_a_shipped_checker_is_frozen_only_by_adopt_checker(server, packs_root, data_dir):
     source, sha = shipped(packs_root)
     reply = server.control("register_pack", source=str(source), accept_changes=False)
-    checker_id = reply["adopted_checker"]
-    assert checker_id is not None
+    assert reply["shipped_checker"] == {"sha256": sha, "authors": ["author-a", "author-b"]}
     again = server.control("register_pack", source=str(source), accept_changes=False)
-    assert again["adopted_checker"] is None
+    assert again["shipped_checker"] == reply["shipped_checker"]  # registering froze nothing
+    assert "needs pack" in server.control("adopt_checker")["error"]
+    assert "no pack named" in server.control("adopt_checker", pack="other")["error"]
+    adopted = server.control("adopt_checker", pack=TOY)
+    assert adopted["sha256"] == sha
+    after = server.control("register_pack", source=str(source), accept_changes=False)
+    assert after["shipped_checker"] is None
+    assert "already has a frozen checker" in server.control("adopt_checker", pack=TOY)["error"]
     assert server.stop() == 0
-    checker = FileLedger(data_dir / "ledger").get("Checker", checker_id)
+    ledger = FileLedger(data_dir / "ledger")
+    checker = ledger.get("Checker", adopted["checker_id"])
     assert (checker["sha256"], checker["authors"]) == (sha, ["author-a", "author-b"])
+    assert len(ledger.query("Checker")) == 1 and len(ledger.query("CheckerDraft")) == 2
 
 
 def test_registration_survives_a_restart(launch, packs_root):
@@ -328,6 +336,7 @@ def test_import_heldout_copies_outside_the_project(server, packs_root, data_dir)
 def test_export_writes_a_replayable_file(server, packs_root, data_dir, tmp_path):
     source, _ = shipped(packs_root)
     server.control("register_pack", source=str(source), accept_changes=False)
+    assert "checker_id" in server.control("adopt_checker", pack=TOY)
     server.control("register_session", root_pid=os.getpid(), project=str(packs_root.parent))
     run = server.client().call("start_run", {"pack": TOY, "tier": "smoke",
                                              "mode": "autonomous"})["run_id"]
@@ -369,8 +378,8 @@ def test_checks_find_programs_on_the_configured_directories(launch, data_dir, pa
                               exec_path=[configured, *EXEC_PATH]))
     server = launch(port=port, env={"PATH": f"{forging}{os.pathsep}{path_without_cyoda()}"})
     source, _ = shipped(packs_root)
-    assert server.control("register_pack", source=str(source),
-                          accept_changes=False)["adopted_checker"]
+    server.control("register_pack", source=str(source), accept_changes=False)
+    assert "checker_id" in server.control("adopt_checker", pack=TOY)
     server.control("register_session", root_pid=os.getpid(), project=str(packs_root.parent))
     client, worker = server.client(), ("agent-w1", "arf:worker")
     run = client.call("start_run", {"pack": TOY, "tier": "smoke", "mode": "autonomous"})
@@ -420,6 +429,7 @@ def test_server_runs_on_cyoda_by_default(launch, data_dir, packs_root):
     assert server.client().call("status", {})["store"] == "cyoda"
     # Artifact bytes lie where the file store keeps them.
     server.control("register_pack", source=str(shipped(packs_root)[0]), accept_changes=False)
+    assert "checker_id" in server.control("adopt_checker", pack=TOY)
     sha = hashlib.sha256((packs_root / TOY / "checker.py").read_bytes()).hexdigest()
     assert (data_dir / "ledger" / "artifacts" / sha[:2] / sha).is_file()
 
@@ -543,7 +553,7 @@ def test_session_and_pack_registration_do_not_wait_for_a_check(tmp_path, packs_r
         threads[0].start()
         assert held.wait(5)
         assert prompt({"op": "register_pack", "source": str(packs_root / TOY),
-                       "accept_changes": False})["adopted_checker"] is None
+                       "accept_changes": False})["shipped_checker"] is None
         export = {"op": "export", "run": "run-1"}  # no such run: refused once it gets the lock
         threads.append(threading.Thread(target=lambda: pytest.raises(KeyError, handle, export),
                                         daemon=True))

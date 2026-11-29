@@ -90,6 +90,10 @@ class Ledger(Protocol):
         """Freeze a CheckerDraft as the target's checker (human owner, once per
         target version) and return the Checker ID."""
 
+    def check_freeze(self, target_id: str, authors: Iterable[str], actor: Actor) -> None:
+        """Raise GuardError unless `actor` may freeze, for the target, a
+        checker whose drafts are written by `authors`. Writes nothing."""
+
     def set_target_state(self, target_id: str, state: str, actor: Actor) -> None:
         """Move a Target forward through its states."""
 

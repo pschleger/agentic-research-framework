@@ -326,29 +326,13 @@ class EventLedger(abc.ABC):
         active, and checker_frozen otherwise."""
         target = self._stored("Target", target_id)
         draft = self._stored("CheckerDraft", draft_id)
-        if actor.role != "human_owner":
-            _refuse("only the human owner freezes a checker")
-        if target["state"] == "retired":
-            _refuse("a retired target cannot have its checker frozen")
-        if target["checker_hash"]:
-            _refuse("this target version already has a frozen checker")
+        drafts = self.query("CheckerDraft", target_id=target_id)
+        authors = sorted({d["author"] for d in drafts})
+        self.check_freeze(target_id, authors, actor)
         if draft["target_id"] != target_id:
             _refuse("the draft was written for a different target")
         if not draft["sha256"]:
             raise ValueError("the draft has no hash")
-        drafts = self.query("CheckerDraft", target_id=target_id)
-        authors = sorted({d["author"] for d in drafts})
-        if target["role"] == "branch":
-            attempt_authors = set()
-            for att in self._entities["Attempt"].values():
-                attempt_authors |= guards.attempt_authors(self, att)
-            if attempt_authors & set(authors):
-                _refuse("an author of a checker draft for this target also authored an attempt")
-        else:
-            for att in self.query("Attempt", target_id=target_id,
-                                  target_version=target["version"]):
-                if self.query("Artifact", attempt_id=att["id"], kind="candidate"):
-                    _refuse("a candidate already exists for this target version")
         checker_id = _checker_id or self._next_id("Checker")
         self._log("freeze_checker", "Target", target_id, actor, draft_id=draft_id,
                   checker_id=checker_id)
@@ -362,6 +346,29 @@ class EventLedger(abc.ABC):
         else:
             target["state"] = "checker_frozen"
         return checker_id
+
+    def check_freeze(self, target_id: str, authors: Iterable[str], actor: Actor) -> None:
+        """Raise GuardError unless `actor` may freeze, for the target, a
+        checker whose drafts are written by `authors`. Writes nothing, so a
+        caller can ask before it creates the drafts."""
+        target = self._stored("Target", target_id)
+        if actor.role != "human_owner":
+            _refuse("only the human owner freezes a checker")
+        if target["state"] == "retired":
+            _refuse("a retired target cannot have its checker frozen")
+        if target["checker_hash"]:
+            _refuse("this target version already has a frozen checker")
+        if target["role"] == "branch":
+            attempt_authors = set()
+            for att in self._entities["Attempt"].values():
+                attempt_authors |= guards.attempt_authors(self, att)
+            if attempt_authors & set(authors):
+                _refuse("an author of a checker draft for this target also authored an attempt")
+        else:
+            for att in self.query("Attempt", target_id=target_id,
+                                  target_version=target["version"]):
+                if self.query("Artifact", attempt_id=att["id"], kind="candidate"):
+                    _refuse("a candidate already exists for this target version")
 
     @_operation
     def set_target_state(self, target_id: str, state: str, actor: Actor) -> None:

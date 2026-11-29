@@ -195,35 +195,66 @@ class LedgerService:
             "baseline_rev": pack.baseline_rev}, actor)
         return self.ledger.get("Target", target_id)
 
-    def adopt_shipped_checker(self, name: str) -> str | None:
-        """Freeze the checker a registered pack ships, when its manifest records
-        the checker's hash and authors, the file has that hash, and the pack's
-        scoring target has no frozen checker. Return the Checker ID, or None
-        when there is nothing to adopt."""
+    def _shipped(self, pack: Pack) -> tuple[bytes | None, str | None]:
+        """The bytes of the checker the pack ships, or why it ships none that
+        can be adopted."""
+        if not pack.checker_sha256 or not pack.checker_authors:
+            return None, f"pack {pack.name} ships no checker: its manifest records no hash"
+        try:
+            data = pack.checker_path.read_bytes()
+        except OSError as exc:
+            return None, f"the checker pack {pack.name} ships cannot be read: {exc.strerror}"
+        if hashlib.sha256(data).hexdigest() != pack.checker_sha256:
+            return None, (f"the checker file of pack {pack.name} does not have the hash its "
+                          f"manifest records, {pack.checker_sha256}")
+        return data, None
+
+    def shipped_checker(self, name: str) -> dict | None:
+        """The hash and authors of the checker a registered pack ships, when
+        its manifest records them, the file has that hash, and the pack's
+        scoring target has no frozen checker. None when there is nothing to
+        adopt. Registering a pack never freezes its checker: the owner is
+        asked, and `adopt_shipped_checker` freezes it."""
         # A registered copy never changes, so what it ships is read before
         # waiting for the lock, which a running check holds.
         pack = self.pack(name)
-        if not pack.checker_sha256 or not pack.checker_authors:
-            return None
-        try:
-            data = pack.checker_path.read_bytes()
-        except OSError:
-            return None
-        if hashlib.sha256(data).hexdigest() != pack.checker_sha256:
+        if self._shipped(pack)[0] is None:
             return None
         with self._lock:
             targets = self.ledger.query("Target", pack=pack.name, version=pack.target_version,
                                         role="scoring")
             if targets and targets[0]["checker_hash"]:
                 return None
+        return {"sha256": pack.checker_sha256, "authors": list(pack.checker_authors)}
+
+    def adopt_shipped_checker(self, name: str) -> dict:
+        """Freeze the checker a registered pack ships, on the owner's word,
+        with the authors its manifest names. The checker must pass the pack's
+        fixtures in the execution sandbox, and the freeze guards are checked
+        before any draft is written, so a refusal leaves no draft behind."""
+        pack = self.pack(name)
+        data, problem = self._shipped(pack)
+        _require(data is not None, str(problem))
+        with self._lock:
+            with self._checker_file(data) as path:
+                results = run_fixtures(pack.fixtures_path, pack.selftest_argv(checker=path),
+                                       timeout=self.check_timeout, isolated=True,
+                                       hidden=self.hidden, readable=[pack.root, path],
+                                       exec_path=self.exec_path)
+            failed = [f"{r.name} ({r.detail})" for r in results if not r.passed]
+            _require(not failed, f"the checker pack {pack.name} ships fails the pack's "
+                                 f"fixtures: {'; '.join(failed)}")
             target = self._scoring_target(pack, OWNER)
+            self.ledger.check_freeze(target["id"], pack.checker_authors, OWNER)
             digest = self.ledger.put_artifact(data)
+            self_test = {"passed": len(results), "failed": []}
             drafts = [self.ledger.create("CheckerDraft", {
-                "target_id": target["id"], "sha256": digest, "command": pack.command},
-                Actor(author, "checker_author")) for author in pack.checker_authors]
+                "target_id": target["id"], "sha256": digest, "command": pack.command,
+                "self_test": self_test}, Actor(author, "checker_author"))
+                for author in pack.checker_authors]
             checker_id = self.ledger.freeze_checker(target["id"], drafts[0], OWNER)
             self.ledger.artifact_path(digest).chmod(0o755)
-            return checker_id
+            return {"checker_id": checker_id, "sha256": digest}
 
     @tool("human_owner")
     def approve_branch(self, actor: Actor, target_id: str) -> None:
@@ -453,13 +484,17 @@ class LedgerService:
 
     # ---- checker author -----------------------------------------------
     @contextlib.contextmanager
-    def _draft_file(self, sha256: str):
-        """A stored checker draft as an executable file in a directory of its own."""
+    def _checker_file(self, data: bytes):
+        """A checker's bytes as an executable file in a directory of its own."""
         with tempfile.TemporaryDirectory(prefix="arf-draft-") as tmp:
             path = Path(tmp).resolve() / "checker"
-            path.write_bytes(self.ledger.get_artifact(sha256))
+            path.write_bytes(data)
             path.chmod(0o755)
             yield path
+
+    def _draft_file(self, sha256: str):
+        """A stored checker draft as an executable file in a directory of its own."""
+        return self._checker_file(self.ledger.get_artifact(sha256))
 
     @tool("checker_author")
     def target_spec(self, actor: Actor, target_id: str) -> dict:

@@ -231,8 +231,13 @@ def control_handler(data_dir: Path, port: int, service: LedgerService,
             pack = packs.register(_absolute(m, "source"), accept_changes=accept)
         except PackChanged as exc:
             return {"changes": exc.changes}
+        # Registering freezes nothing. The reply says whether the pack ships a
+        # checker the owner could have frozen with `adopt_checker`.
         return {"name": pack.name, "hash": pack.tree_hash(),
-                "adopted_checker": service.adopt_shipped_checker(pack.name)}
+                "shipped_checker": service.shipped_checker(pack.name)}
+
+    def adopt_checker(m: dict) -> dict:
+        return service.adopt_shipped_checker(_text(m, "pack"))
 
     def import_heldout(m: dict) -> dict:
         pack, source = _text(m, "pack"), _absolute(m, "source")
@@ -275,8 +280,8 @@ def control_handler(data_dir: Path, port: int, service: LedgerService,
     # Operations on packs, held-out data, exports and the ledger take turns,
     # and may wait for a running check. Session operations, status and stop
     # never wait for them: the session registry has its own lock.
-    serial = {"register_pack": register_pack, "import_heldout": import_heldout,
-              "export": export, "reopen": reopen}
+    serial = {"register_pack": register_pack, "adopt_checker": adopt_checker,
+              "import_heldout": import_heldout, "export": export, "reopen": reopen}
     immediate = {"register_session": register_session, "unregister_session": unregister_session,
                  "status": status, "stop": stop_server}
     lock = threading.Lock()
