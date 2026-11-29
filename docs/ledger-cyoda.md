@@ -24,12 +24,13 @@ cyoda-go has no per-role permissions. Any client token reaches every data operat
 
 | Ledger concept | cyoda-go concept |
 | --- | --- |
-| Run, Target, Checker, Attempt, Artifact, CheckRun, Review, Defect, Message, Usage | One entity model each |
+| Run, Target, Checker, CheckerDraft, Attempt, Artifact, CheckRun, Review, Defect, Message, Usage | One entity model each, kept in step with the event log so that Cyoda's own history and workflow states show the run |
 | Attempt and Target states | One workflow on each model, holding the allowed transition graph |
 | Guards and the binding rule | Evaluated by the ledger service before it names the transition |
 | Attempt revisions | Entity history, plus an explicit `revision` field, because the binding rule compares it directly |
 | Timebox expiry | The service's own timer, which names the transition like any other |
-| Export | The audit history of every entity, written as hash-chained JSON Lines in the event format of `server/arf/ledger/filestore.py` |
+| Event log | An `Event` entity per ledger operation, holding the hash-chained event in the format of `server/arf/ledger/filestore.py`. It is the record the ledger's state is rebuilt from |
+| Export | The `Event` entities in order, written as JSON Lines |
 | Artifact bytes | Outside cyoda-go, in a content-addressed store. Entities hold only the hash and URI. |
 
 ## Replay parity

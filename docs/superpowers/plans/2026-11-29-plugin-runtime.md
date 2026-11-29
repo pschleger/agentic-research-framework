@@ -2,15 +2,15 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Turn the ledger service core into a plugin a person can run: a ledger server outside the session with process-based identity, an execution sandbox, registered pack copies, a launcher and setup, and the plugin's hooks, agents and skills.
+**Goal:** Turn the ledger service core into something a person can run: a ledger server outside the session with process-based identity, an execution sandbox, registered pack copies, the ledger held in Cyoda, a launcher and setup, and a plugin (hooks, agents, skills) that only launched sessions load.
 
-**Architecture:** The installed `arf` launcher starts `arf-server` (HTTP on localhost, plus a Unix control socket in the data directory), registers the project's packs, starts the owner's session command and registers its process. The server accepts MCP calls and hook reports only from the session process, takes each caller's role from Claude Code's own `PreToolUse` report joined to the call by its tool-use ID, and passes an `Actor` to the existing `LedgerService`. Checks run from the server's own copies of packs and checkers, inside an execution sandbox.
+**Architecture:** The installed `arf` launcher starts `arf-server` (HTTP on localhost, plus a Unix control socket in the data directory, with a local Cyoda as its child), registers the project's packs, starts the owner's session command with the installed plugin loaded through `--plugin-dir`, and registers its process. The server accepts MCP calls and hook reports only from the session process, takes each caller's role from Claude Code's own `PreToolUse` report joined to the call by its tool-use ID, and passes an `Actor` to the existing `LedgerService`. Checks run from the server's own copies of packs and checkers, inside an execution sandbox.
 
-**Tech Stack:** Python 3.11+, `mcp` (official Python SDK) and `uvicorn` at runtime, `httpx` and `pytest` for tests, `uv`, GitHub Actions on `ubuntu-latest` and `macos-latest`.
+**Tech Stack:** Python 3.11+, `mcp` (official Python SDK) and `uvicorn` at runtime, cyoda-go 0.9.1 on SQLite, `httpx` and `pytest` for tests, `uv`, GitHub Actions on `ubuntu-latest` and `macos-latest`.
 
-**Spec:** `docs/superpowers/specs/2026-11-28-plugin-core-design.md`, with the findings in `docs/spikes/`.
+**Spec:** `docs/superpowers/specs/2026-11-28-plugin-core-design.md`, with `docs/ledger-cyoda.md` and the findings in `docs/spikes/`.
 
-**Scope:** This plan runs the ledger on the file ledger inside the data directory. The Cyoda store, its setup step and replay parity are the following plan; nothing here depends on them, and `LedgerService` already takes any `Ledger`.
+**Order:** Tasks 1 to 10 build and test everything on the file ledger. Tasks 11 to 13 add the Cyoda store behind the same `Ledger` interface and make it the store real runs use. Task 14 needs the owner.
 
 ## Global Constraints
 
@@ -18,6 +18,8 @@
 - All commands run from the repository root as `uv run --project server ...`.
 - No test interacts with a model. Every test is deterministic.
 - Tests never touch the real data directory: every test uses a temporary one. The control socket's path must stay under 100 characters, so tests create the data directory with `tempfile.mkdtemp(dir="/tmp")`.
+- The plugin is never enabled in Claude Code's settings. Its files live in the package at `server/arf/plugin/` and reach a session only through the launcher's `--plugin-dir`.
+- Tests that need the `cyoda` binary are marked (C) and are skipped when it is not on `PATH`. CI installs cyoda `v0.9.1` with `CYODA_COSIGN_VERIFY=required`, so they run there. Cyoda ports: HTTP `47616`, gRPC `47617`, admin `47618`; tests use free ports.
 - Plugin name: `arf`. MCP server name in the plugin: `ledger`. Tool names as hooks see them: `mcp__plugin_arf_ledger__<tool>`.
 - Default port `47615`, on `127.0.0.1` only. Default data directory `~/.local/share/arf`, overridden by `ARF_DATA_DIR`, created with mode `0700`.
 - Agent types and roles: `arf:worker` → `worker`, `arf:referee` → `referee`, `arf:checker-author` → `checker_author`. A report with neither `agent_id` nor `agent_type` is the main session. Anything else is refused.
@@ -218,7 +220,7 @@ The session binds to the first process in the launched tree that contacts the se
 **Files:** Create `server/arf/config.py`, `server/arf/control.py`, `server/arf/serverd.py`, `server/tests/test_serverd.py`. Modify `server/pyproject.toml` (script `arf-server = "arf.serverd:main"`).
 
 **Interfaces — produces:**
-- `arf.config.Config(data_dir: Path, port: int, session_command: list[str])`; `data_dir() -> Path` (from `ARF_DATA_DIR` or the default); `load(data_dir: Path) -> Config` and `save(config: Config) -> None`, reading and writing `<data_dir>/config.toml` with keys `port` and `session_command`. A missing file gives the defaults with an empty command.
+- `arf.config.Config(data_dir: Path, port: int, session_command: list[str])`; `data_dir() -> Path` (from `ARF_DATA_DIR` or the default); `load(data_dir: Path) -> Config` and `save(config: Config) -> None`, reading and writing `<data_dir>/config.toml` with keys `port`, `session_command` and `store` (`"file"` or `"cyoda"`). A missing file gives the defaults with an empty command. `Config` carries `store: str`; until Task 13 the default is `"file"`.
 - Data directory layout: `config.toml`, `ledger/` (the `FileLedger` root), `packs/`, `heldout/`, `sessions.json`, `control.sock`, `server.log`, `server.pid`.
 - `arf.control.serve(sock_path: Path, handler: Callable[[dict], dict]) -> threading.Thread` and `arf.control.request(sock_path: Path, message: dict, timeout: float = 10.0) -> dict`: one JSON object per line each way over a Unix socket with mode `0600`. A handler exception is returned as `{"error": message}`.
 - Control operations handled by the server: `{"op": "register_session", "root_pid", "project"}` → `{"session"}`; `{"op": "unregister_session", "session"}`; `{"op": "register_pack", "source", "accept_changes"}` → `{"name", "hash", "adopted_checker"}` or `{"changes": [...]}`; `{"op": "import_heldout", "pack", "source"}` → `{"path"}`; `{"op": "export", "run"}` → `{"path"}` (the run's events as JSON Lines under `<data_dir>/exports/`); `{"op": "status"}` → `{"pid", "port", "sandbox", "sessions", "packs"}`; `{"op": "stop"}`.
@@ -243,27 +245,29 @@ The session binds to the first process in the launched tree that contacts the se
 **Interfaces — consumes:** `arf.config`, `arf.control.request` (Task 7).
 
 **Interfaces — produces:**
-- `arf [-- extra session args]`: ensures the server is running (starting `arf-server` detached and waiting for `/health`), offers each directory under `./packs` holding a `pack.toml` to `register_pack`, starts `config.session_command + extra args` with the current directory as its working directory, sends `register_session` with the child's PID and the directory, waits for the child, sends `unregister_session`, and exits with the child's status.
+- `arf [-- extra session args]`: ensures the server is running (starting `arf-server` detached and waiting for `/health`), offers each directory under `./packs` holding a `pack.toml` to `register_pack`, starts `config.session_command + ["--plugin-dir", str(plugin_dir())] + extra args` with the current directory as its working directory, sends `register_session` with the child's PID and the directory, waits for the child, sends `unregister_session`, and exits with the child's status.
 - When `register_pack` replies with `changes`, the launcher prints them and asks `Register the changed pack <name>? [y/N]` on the terminal. `N` keeps the registered copy and continues. When standard input is not a terminal, it keeps the registered copy and prints that it did.
-- `arf setup [--session-command CMD...]`: creates the data directory, writes `config.toml`, and prints the data directory, the installed commands' location, and the statement that a session sandbox must not grant access to the first or write access to the second. Without `--session-command` on a terminal it asks for the command; the default is `claude`.
+- `arf.launcher.plugin_dir() -> Path`: the directory of the installed package's `plugin/` folder, or `ARF_PLUGIN_DIR` when set.
+- `arf setup [--session-command CMD...]`: creates the data directory, writes `config.toml`, and prints the data directory, the installed code's location (which contains the plugin), and the statement that a session sandbox must not grant access to the first, and must grant read but not write access to the second. Without `--session-command` on a terminal it asks for the command; the default is `claude`.
 - `arf status`, `arf stop`, `arf pack add PATH [--accept-changes]`, `arf heldout import PACK PATH`, `arf export RUN`.
-- `bin/arf-setup` (POSIX shell, in the plugin): runs `uv tool install --force <plugin root>/server`, then `arf setup "$@"`. It is the only executable the plugin ships.
+- `bin/arf-setup` (POSIX shell, at the repository root): runs `uv tool install --force <repository root>/server`, then `arf setup "$@"`.
 
 - [ ] Failing tests, with a temporary `ARF_DATA_DIR` and a stand-in session command (`python -c` scripts):
   - `test_setup_writes_config_and_prints_paths`.
   - `test_launcher_starts_the_server_and_runs_the_command`: the stand-in writes a marker file; the launcher's exit status is the stand-in's.
   - `test_launched_command_is_the_registered_session`: the stand-in posts a report and a `status` call and prints the result; it succeeds. The same script run directly, not through the launcher, gets `403`.
   - `test_extra_arguments_reach_the_command`.
+  - `test_plugin_is_loaded_through_plugin_dir`: the stand-in records its arguments; they hold `--plugin-dir` followed by a directory containing `.claude-plugin/plugin.json`.
   - `test_packs_in_the_project_are_registered`.
   - `test_changed_pack_is_kept_when_not_a_terminal`: output names the pack and says the registered copy is kept; the registered hash is unchanged.
   - `test_session_is_unregistered_on_exit`.
   - `test_missing_session_command_is_reported`: exit status 2 and a message naming `arf setup`.
-  - `test_setup_script_is_posix_and_installs_from_its_own_root`: `sh -n bin/arf-setup` passes, and the script resolves the plugin root from its own path.
+  - `test_setup_script_is_posix_and_installs_from_its_own_root`: `sh -n bin/arf-setup` passes, and the script resolves the repository root from its own path.
 - [ ] Implement. Run the suite. Expected: all pass. Commit.
 
 ### Task 9: Plugin files, role instructions and user documentation
 
-**Files:** Create `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.mcp.json`, `hooks/hooks.json`, `agents/{worker,referee,checker-author}.md`, `skills/{run,status,conformance}/SKILL.md`, `docs/USING.md`, `server/tests/test_plugin_files.py`. Modify `README.md`.
+**Files:** Create, all under `server/arf/plugin/`: `.claude-plugin/plugin.json`, `.mcp.json`, `hooks/hooks.json`, `agents/{worker,referee,checker-author}.md`, `skills/{run,status,pack,conformance}/SKILL.md`. Create `docs/USING.md`, `server/tests/test_plugin_files.py`. Modify `server/pyproject.toml` (include the `plugin/` tree, dotfiles too, in the wheel), `README.md`.
 
 **Content decisions:**
 - `.mcp.json`: one server `ledger`, type `http`, URL `http://127.0.0.1:${ARF_PORT:-47615}/mcp`.
@@ -271,16 +275,19 @@ The session binds to the first process in the launched tree that contacts the se
 - Agents: each file's `tools` lists that role's ledger tools from the design's tool table, by full name. `worker` and `checker-author` also get `Read`, `Write`, `Edit`, `Bash`, `Glob`, `Grep`; `referee` also gets `Read`, `Bash`, `Glob`, `Grep`. Each names a `model`.
 - Role instructions state the role's job and tools, ask for writing that is concise, accurate and understandable with completeness over brevity, tell the agent to record findings in the ledger and cite IDs, and put the shared part first. The checker-author's instructions say to work from `target_spec` alone and to read nothing under the run's working directories. The referee's say to judge only its assigned check.
 - `skills/run/SKILL.md`: `/arf:run <pack> [--tier T]`. Checks `status` first; if the ledger tools are missing or refused, tells the owner to start the session with `arf`. Asks the owner for the collaboration mode, calls `start_run`, and describes the fixed rules of section 6 and the open craft, with no mandatory opening move, wave structure or stall rule. `skills/status/SKILL.md` reports `run_state` and `usage`. `skills/conformance/SKILL.md` walks the session-layer cases of section 10 and prints each outcome.
-- `docs/USING.md`: install and setup, starting a session with `arf`, a first run on the toy pack, what a session sandbox adds and what is lost without one, the residual risks of section 3, and that a branch target's checker author is blind by instruction only.
+- `skills/pack/SKILL.md`: `/arf:pack <name>`. Guides writing a new pack into the project's `packs/<name>/`: the target statement and claim format; instances, their parameters and tiers; the checker's command template and exit-code map; fixtures as `case.toml`, input files and `expected.json`, including negative controls; `[score]`, `[review]` and `[access]`. It ends by running `arf-pack-validate` and fixing what it reports. It says that the checker itself is not written here: it comes from the checker-first process in a run.
+- `docs/USING.md`: install and setup, that the plugin is loaded only into sessions started with `arf` and is never enabled in Claude Code's settings, starting a session with `arf`, writing a pack with `/arf:pack`, a first run on the toy pack, what a session sandbox adds and what is lost without one, the residual risks of section 3, and that a branch target's checker author is blind by instruction only.
 
 - [ ] Failing tests in `test_plugin_files.py`:
   - `test_json_files_parse_and_name_the_plugin`: `plugin.json` name is `arf`.
   - `test_hooks_are_http_reports_only`: every hook has type `http` and the `/hook` URL; the four events are present; the `PreToolUse` matcher matches `mcp__plugin_arf_ledger__submit_candidate` and not `mcp__other__x`.
   - `test_agent_tools_match_the_tool_table`: for each agent file, the ledger tools in its front matter equal the tools `ENTITLED` gives that role; no agent lists an owner tool.
   - `test_agent_names_match_the_role_mapping`: the three file names with the `arf:` prefix equal the keys of `ROLE_OF_AGENT_TYPE`.
-  - `test_skills_have_front_matter`: each has `name` and `description`.
+  - `test_skills_have_front_matter`: each of `run`, `status`, `pack` and `conformance` has `name` and `description`.
+  - `test_plugin_files_ship_in_the_wheel`: `uv build --project server --wheel` into a temporary directory produces a wheel that contains `arf/plugin/.claude-plugin/plugin.json`, `arf/plugin/.mcp.json` and `arf/plugin/hooks/hooks.json`.
+  - `test_repository_root_is_not_a_plugin`: the repository root has no `.claude-plugin` directory, no `.mcp.json` and no `hooks/hooks.json`, so opening the repository in Claude Code loads nothing.
   - `test_using_names_the_residual_risks`: `docs/USING.md` contains the headings `Without a session sandbox` and `What an agent can still do`.
-- [ ] Write the files. Update the README's status, layout and getting-started sections for `arf-setup` and `arf`.
+- [ ] Write the files. Update the README's status, layout and getting-started sections for `bin/arf-setup`, `arf` and `/arf:pack`.
 - [ ] Run the suite. Expected: all pass. Commit.
 
 ### Task 10: Conformance over the wire, and CI
@@ -302,13 +309,90 @@ Each case drives a real `arf-server` subprocess through the launcher, with stand
 - [ ] `test_end_to_end_http.py::test_review_run_over_http_replays`: the same on the `review` tier with two referees and one reproduced defect.
 - [ ] CI: both jobs run the whole suite. Run it locally. Expected: all pass. Commit.
 
-### Task 11: With the owner — install, session conformance and the smoke-tier checker
+### Task 11: Event-sourced ledger base, Cyoda instance and client
+
+**Files:**
+- Create: `server/arf/ledger/eventstore.py`, `server/arf/cyoda/__init__.py`, `server/arf/cyoda/instance.py`, `server/arf/cyoda/client.py`, `server/arf/cyoda/definitions/models/<Kind>.json` (one sample entity per kind in `KINDS`, plus `Event.json`), `server/arf/cyoda/definitions/workflows/{Attempt,Target}.json`, `server/tests/cyoda/conftest.py`, `server/tests/cyoda/test_instance.py`, `server/tests/ledger/test_eventstore.py`
+- Modify: `server/arf/ledger/filestore.py`, `server/pyproject.toml` (include `definitions/` in the wheel)
+
+**Interfaces — produces:**
+- `arf.ledger.eventstore.EventLedger`: everything `FileLedger` does today except where events and artifacts are kept. Subclasses implement `_load_events() -> list[dict]`, `_append_event(event: dict) -> None` (raises to refuse the operation; nothing changes in memory when it does) and may override `_project(event: dict) -> None`, called after the event is stored and applied. `FileLedger(root)` becomes a subclass with unchanged behaviour and public interface.
+- `arf.cyoda.instance.CyodaInstance(data_dir: Path, http_port: int = 47616, grpc_port: int = 47617, admin_port: int = 47618, tenant: str = "arf")`:
+  - `provision() -> None`: idempotent. Generates the RSA signing key (`<data_dir>/cyoda/signing.pem`, mode `0600`) when absent, starts the instance, creates the M2M client `ledger-server` with an admin token from `cyoda token` and stores its secret in `<data_dir>/cyoda/client.json` (mode `0600`); on `409 M2M_CLIENT_EXISTS` with no stored secret it resets the secret. Imports and locks every model and imports both workflows with `importMode` `REPLACE`.
+  - `start() -> None` (waits for `/readyz`), `stop() -> None`, `client() -> CyodaClient`. The environment and commands are those in `docs/spikes/cyoda-jwt-setup.md`, with SQLite at `<data_dir>/cyoda/cyoda.db`.
+- `arf.cyoda.client.CyodaClient(base_url: str, tenant: str, client_id: str, client_secret: str)`: `create(model: str, data: dict) -> str`, `get(entity_id: str) -> dict` (with `meta.state`), `update(entity_id: str, data: dict, transition: str | None = None) -> None`, `list(model: str) -> list[dict]` (every entity, following pagination), `audit(entity_id: str) -> list[dict]`. It obtains a `client_credentials` token and renews it before expiry and on a `401`. Credentials are sent in headers, never on a command line. `CyodaError(status: int, body: str)` for any other failure.
+- Workflows: `Attempt.json` has one state per `ATTEMPT_STATES` and one manual transition per pair in `guards.TRANSITIONS`, named `to_<state>`; `Target.json` has one state per `TARGET_STATES` and manual transitions for every forward move, named `to_<state>`. No criteria and no processors: the guards run in the server.
+
+- [ ] Failing tests in `test_eventstore.py`: the whole existing ledger suite must still pass against `FileLedger`; add `test_refused_append_changes_nothing` (a subclass whose `_append_event` raises leaves `export()` and every `query` unchanged) and `test_project_is_called_once_per_event_in_order`.
+- [ ] `cyoda/conftest.py`: a session-scoped (C) fixture that provisions a `CyodaInstance` in a temporary data directory on free ports and stops it afterwards.
+- [ ] Failing (C) tests in `test_instance.py`:
+  - `test_provision_is_idempotent`: a second `provision()` succeeds and the stored secret still works.
+  - `test_unauthenticated_request_is_refused`: `401` with no token.
+  - `test_create_get_update_and_transition`: an `Attempt` entity starts in `open`; `update(..., transition="to_candidate")` gives `meta.state == "candidate"`.
+  - `test_transition_outside_the_graph_is_refused`: `to_verified` from `open` raises `CyodaError`.
+  - `test_workflow_graph_matches_the_guards`: the pairs in `Attempt.json` equal `set(guards.TRANSITIONS)`.
+  - `test_token_is_renewed`: with the client's token replaced by an expired one, the next call succeeds.
+  - `test_list_returns_every_entity`: 250 created entities are all listed.
+  - `test_secret_files_are_private`: mode `0600`.
+- [ ] Implement. Run the suite. Expected: all pass, (C) tests included where `cyoda` is installed. Commit.
+
+### Task 12: The Cyoda ledger and replay parity
+
+**Files:** Create `server/arf/cyoda/ledger.py`, `server/tests/cyoda/test_ledger.py`, `server/tests/cyoda/test_parity.py`.
+
+**Interfaces — consumes:** `EventLedger`, `CyodaClient` (Task 11).
+
+**Interfaces — produces:**
+- `arf.cyoda.ledger.CyodaLedger(client: CyodaClient, artifacts_root: Path)`, an `EventLedger`:
+  - `_append_event` creates one `Event` entity holding the event (its `seq`, `prev` and the event itself as a JSON string, so no value is reshaped by Cyoda).
+  - `_load_events` lists the `Event` entities, orders them by `seq`, and the base class verifies the chain and replays them under the guards. A gap or duplicate `seq` raises `ChainError`.
+  - `_project` keeps one Cyoda entity per ledger record in step: it creates the entity when a record is created, writes the record's current content on every change, and fires `to_<state>` when an Attempt's or a Target's state changes. The record's acting agent is in the entity data, since Cyoda records the server's client as the actor. Each entity carries the ledger ID in a field `ledger_id`.
+  - `resync() -> int`: called after loading; brings entities that are behind the event log up to date and returns how many it changed. The event log is the record; entities are derived from it.
+  - Artifact bytes stay on disk under `artifacts_root`.
+
+- [ ] Failing (C) tests in `test_ledger.py`:
+  - `test_ledger_suite_runs_on_cyoda`: the cases of `server/tests/ledger/test_ledger.py` and `test_workflow.py`, parametrised over a `CyodaLedger` on a fresh tenant per test.
+  - `test_state_survives_a_new_ledger_object`: a second `CyodaLedger` on the same instance has equal `query` results for every kind and an equal `export()`.
+  - `test_cyoda_entities_follow_the_ledger`: after a toy run, each Attempt's Cyoda `meta.state` equals its ledger state, and its entity data equals the ledger record.
+  - `test_refused_operation_writes_nothing_to_cyoda`: a `GuardError` leaves the count of `Event` entities unchanged.
+  - `test_resync_repairs_a_projection_that_fell_behind`: with `_project` made to raise once after the event was stored, a new `CyodaLedger` reports one resynced entity and the entity then matches.
+  - `test_long_and_unusual_text_round_trips`: a 200,000-character claim and text holding quotes, newlines and non-ASCII characters read back equal.
+  - `test_missing_event_is_reported`: with one `Event` entity removed through the client, opening raises `ChainError`.
+- [ ] Failing (C) tests in `test_parity.py`:
+  - `test_toy_run_on_cyoda_replays_through_the_file_ledger`: the toy end-to-end run of the core plan on a `LedgerService` over `CyodaLedger`; then `FileLedger(tmp).replay(ledger.export())` gives equal `query` results for every kind.
+  - `test_review_run_on_cyoda_replays_through_the_file_ledger`.
+  - `test_tampered_cyoda_export_fails_replay`.
+- [ ] Implement. Run the suite. Expected: all pass. Commit.
+
+### Task 13: Cyoda as the server's store
+
+**Files:** Modify `server/arf/serverd.py`, `server/arf/config.py`, `server/arf/launcher.py`, `server/tests/test_serverd.py`, `server/tests/test_launcher.py`, `server/tests/conformance/test_end_to_end_http.py`, `.github/workflows/ci.yml`, `docs/USING.md`, `README.md`.
+
+**Interfaces — produces:**
+- `Config.store` defaults to `"cyoda"`. With `"cyoda"`, `arf-server` starts the `CyodaInstance` as its child, builds the service over `CyodaLedger`, and stops Cyoda when it stops. With `"file"` it uses `FileLedger` as before. `status` over the control socket and the `status` tool report the store.
+- `arf setup` provisions Cyoda (`CyodaInstance.provision()`) when the store is `cyoda`, and reports the path of the `cyoda` binary it found. When `cyoda` is not on `PATH`, it stops with the install command from `cyoda help install`, pinned to `v0.9.1`.
+- `arf export RUN` works on either store.
+
+- [ ] Failing tests:
+  - (C) `test_server_runs_on_cyoda_by_default`: after `arf setup`, `status` reports store `cyoda` and a Cyoda process that is a child of the server.
+  - (C) `test_stopping_the_server_stops_cyoda`.
+  - (C) `test_state_survives_a_server_restart_on_cyoda`: a run started before the restart is returned by `run_state` after it.
+  - `test_setup_without_cyoda_names_the_install_command`: with `PATH` emptied of `cyoda`, exit status 2 and the pinned install command in the output.
+  - `test_file_store_is_still_available`: `store = "file"` in `config.toml` starts no Cyoda.
+  - (C) `test_cyoda_api_is_closed_to_the_session`: a request from the test process to Cyoda's HTTP port with no token gets `401`.
+  - Parametrise `test_toy_run_over_http_replays` and `test_review_run_over_http_replays` over both stores, the `cyoda` case marked (C).
+- [ ] CI: on both runners, install `cosign` and cyoda `v0.9.1` with the release's `install.sh` and `CYODA_COSIGN_VERIFY=required` before the tests, as in `docs/spikes/cyoda-jwt-setup.md`, and add a step that fails when `cyoda` is not on `PATH`, so the (C) tests are known to run.
+- [ ] Update `docs/USING.md` and the README: Cyoda as a prerequisite, where its data lives, and the `store` setting.
+- [ ] Run the suite. Expected: all pass. Commit.
+
+### Task 14: With the owner — install, session conformance and the smoke-tier checker
 
 **Files:** Modify `packs/covering-designs/pack.toml`; create `packs/covering-designs/checker`; create `docs/conformance/session-layer.md`.
 
 These steps need the owner at the keyboard and a model. They are not run in CI.
 
-- [ ] The owner runs `bin/arf-setup --session-command <their command>` outside any sandbox, then `arf` in a scratch project holding the toy pack, and confirms `/arf:status` reports the session and sandbox.
+- [ ] The owner runs `bin/arf-setup --session-command <their command>` outside any sandbox, grants their session sandbox read access to the installed code's location, then runs `arf` in a scratch project holding the toy pack, and confirms `/arf:status` reports the session, the sandbox and store `cyoda`.
+- [ ] The owner starts a session the usual way, without `arf`, and confirms it shows no `arf` skills, agents, MCP server or hook activity.
 - [ ] The owner runs `/arf:conformance` in a sandboxed session. Record each case's outcome in `docs/conformance/session-layer.md` as it stands. A failing case is fixed test-first in the task that owns the code, and the case is run again.
 - [ ] In a session on this repository, the owner starts a run on `covering-designs`, tier `smoke`. Two `checker-author` agents each submit a checker written from `SPEC.md` Part 2. Resolve any disagreement `compare_checkers` reports, and the owner freezes one.
 - [ ] Write the frozen checker's bytes to `packs/covering-designs/checker`, and its hash and the two authors' IDs to `[checker]` in `pack.toml`. Confirm `uv run --project server arf-selftest packs/covering-designs -- packs/covering-designs/checker` passes all 17 fixtures.

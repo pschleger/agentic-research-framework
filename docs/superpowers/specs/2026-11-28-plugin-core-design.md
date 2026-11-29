@@ -6,7 +6,7 @@ This document designs the first piece of the agentic research framework: a Claud
 
 ## 1. Intent
 
-A person installs the plugin into Claude Code, starts a session through the launcher in a project that contains a problem pack, and starts a research run. Their session becomes the coordinator. It runs competing lines of inquiry through subagents, records every attempt in a ledger, and accepts a claim only when a checker that was frozen before the claim existed has passed the exact revision.
+A person runs the setup script once, starts a session through the launcher in a project that contains a problem pack, and starts a research run. Their session becomes the coordinator. It runs competing lines of inquiry through subagents, records every attempt in a ledger, and accepts a claim only when a checker that was frozen before the claim existed has passed the exact revision.
 
 Existing systems either let agents check their own work or leave the evaluator open to gaming. Here the acceptance rules are enforced by a service that runs outside the session, where the agents cannot reach it.
 
@@ -14,8 +14,9 @@ Existing systems either let agents check their own work or leave the evaluator o
 
 **Goals**
 
-1. Installable as a Claude Code plugin from a marketplace, with a ledger service that the owner runs on the same machine. Runs on a Claude subscription, with one session per run.
+1. Installed by one setup script, with a ledger service that the owner runs on the same machine. Runs on a Claude subscription, with one session per run.
    The owner keeps their own way of starting Claude, including any sandbox they run it in.
+   Sessions that are not research runs are untouched: the plugin is loaded only into sessions started by the launcher.
 2. The human owner steers and collaborates with the coordinator, at a level of involvement chosen at the start of each run.
 3. The acceptance rules in the brief hold against agents that try to break them, and a conformance suite demonstrates it.
 4. The core contains no problem-specific logic. Packs supply the problem.
@@ -28,7 +29,8 @@ Existing systems either let agents check their own work or leave the evaluator o
 - Semantic search over the ledger. Cyoda clustering or PostgreSQL.
 - A sandbox for the session itself. The owner chooses whether and how to confine Claude; section 3 states what the design gains from one. The first build is developed and used on macOS with the session in [Agent Safehouse](https://agent-safehouse.dev/).
 - Containing a hostile checker or candidate program on Linux beyond what section 7 states.
-- A wizard for authoring new packs. The pack format is documented and a validator is provided.
+- Tooling for authoring packs beyond a guiding skill and a validator. The pack format is documented.
+- Distribution through a plugin marketplace. A plugin enabled for every session would report every prompt to the ledger server and show a refused MCP server in sessions that have nothing to do with research.
 - Running Pilot B or choosing the second pack (section 12).
 
 **Anti-goals**
@@ -67,11 +69,11 @@ launcher (run by the owner, outside any sandbox)
 
 ### Starting a session
 
-The launcher is a command in the plugin's `bin/`. The owner runs it in the project, outside any sandbox:
+The launcher is a command that setup installs. The owner runs it in the project, outside any sandbox:
 
 1. It starts the ledger server and Cyoda if they are not already running.
 2. It registers the packs in the project's `packs/` directory with the server (section 5).
-3. It runs the owner's session command, which is stored in a configuration file in the data directory. The command is the owner's own: plain `claude`, or a wrapper that starts Claude inside a sandbox, with whatever flags they use.
+3. It runs the owner's session command, which is stored in a configuration file in the data directory, with `--plugin-dir` pointing at the installed plugin added to it. The command is the owner's own: plain `claude`, or a wrapper that starts Claude inside a sandbox, with whatever flags they use. The plugin is not enabled in Claude Code's settings, so a session started any other way does not load it.
 4. It tells the server, over a control channel inside the data directory, which process it started.
 
 Inside the session the plugin does one thing at start-up: it checks that the server is reachable and, if not, says how to start a session through the launcher. A session started any other way is refused by the server.
@@ -96,14 +98,14 @@ Role is derived from `agent_type`: `arf:worker`, `arf:referee` and `arf:checker-
 
 ### Setup
 
-Setup is a script in the plugin's `bin/`, run by the owner outside any sandbox and by CI. It does the following and reports what it changed:
+Setup is a script in the repository's `bin/`, run by the owner outside any sandbox and by CI. It does the following and reports what it changed:
 
 1. Creates the data directory, outside the project, with permissions for the owner only.
-2. Installs the server, the launcher and the setup script itself from the plugin into a location outside the project and outside Claude's configuration directory, and tells the owner how to put the launcher on their `PATH`. The plugin's own copy is writable from inside a session, so it is never the code that runs; the installed copy is. Re-running setup after a plugin update installs the new version.
+2. Installs the server, the launcher and the plugin's files (hooks, agents, skills and the MCP entry) from the repository into a location outside the project and outside Claude's configuration directory, and tells the owner how to put the launcher on their `PATH`. A checkout of the repository is writable from inside a session that works on it, so it is never the code that runs; the installed copy is. Re-running setup installs a new version.
 3. Finds or installs the `cyoda` binary, starts a local instance on SQLite with JWT auth, creates an M2M client for the ledger server, stores its secret in the data directory, and imports the entity models and workflows.
 4. Records the owner's session command.
 
-Setup does not configure the owner's sandbox. It prints the paths of the data directory and the installed code and states that the session's sandbox must not grant access to the first or write access to the second.
+Setup does not configure the owner's sandbox. It prints the paths of the data directory and the installed code and states that the session's sandbox must not grant access to the first, and must grant read but not write access to the second.
 
 ## 4. The ledger
 
@@ -246,28 +248,32 @@ These are properties of the plumbing. None of them is a limit, a target or somet
 - **Briefs point to files** and put shared role instructions first, so parallel agents reuse the cached prefix.
 - **Tools do bulk work.** Solvers and scripts enumerate; agents read the results.
 - **A model per role.** Every dispatch names its model and effort.
-- **No session-start injection.** The plugin adds nothing to context until a run command is used.
+- **No session-start injection.** The plugin adds nothing to context until a run command is used, and is absent from sessions the launcher did not start.
 - **Prose by instruction.** Role instructions ask for writing that is concise, accurate and understandable, and state that completeness wins over brevity. The ledger imposes no length limits.
 
 **Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks report each agent's ID, type and transcript path to the server, which reads usage from the transcripts into Usage entities by token type, counting each API message once. The server links usage to an attempt through the agent that claimed it. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
 
-## 9. Plugin layout
+## 9. Layout
 
 ```
-.claude-plugin/   plugin.json, marketplace.json
-skills/           run (coordinator instructions), status
-agents/           worker.md, referee.md, checker-author.md
-hooks/            hooks.json: HTTP hooks that report to the ledger server
-bin/              launcher, setup script, pack validator
-.mcp.json         the ledger server's localhost address
-server/           Python package: HTTP and MCP layer, session identity, guards, verifier,
-                  execution sandbox, Cyoda client, file ledger
-cyoda/            entity models and workflow definitions
+bin/              setup script
+server/           Python package, installed by setup:
+  arf/              HTTP and MCP layer, session identity, guards, verifier, execution sandbox,
+                    Cyoda store, file ledger, launcher
+  arf/plugin/       the plugin the launcher loads:
+    .claude-plugin/   plugin.json
+    skills/           run (coordinator instructions), status, pack (guides writing a pack), conformance
+    agents/           worker.md, referee.md, checker-author.md
+    hooks/            hooks.json: HTTP hooks that report to the ledger server
+    .mcp.json         the ledger server's localhost address
+  arf/cyoda/        entity models and workflow definitions
 packs/            covering-designs (with a smoke tier), event-totals
 docs/
 ```
 
 The server listens on a fixed localhost port, which the owner can change in the configuration file. Hooks are declarations only: there are no hook scripts.
+
+**Writing a pack.** The `pack` skill guides the owner and the coordinator through a new pack: the target statement and claim format, instances and tiers, fixtures with expected outputs, negative controls, and the manifest, ending with the validator. It writes into the project's `packs/` directory. The checker itself is never written this way; it comes from the checker-first process.
 
 ## 10. Example pack, conformance suite and CI
 
