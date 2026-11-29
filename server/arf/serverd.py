@@ -16,6 +16,7 @@ owner's alone and holds:
     sessions.json   registered sessions
     control.sock    the control socket
     server.log      the server's log
+    server.err      what the server wrote to standard error, when the launcher started it
     server.pid      the running server's PID and start time
 
 The ledger is kept in a Cyoda instance that the server starts as its child
@@ -24,7 +25,8 @@ and stops when it stops (store `cyoda`), or in a file (store `file`).
 One server runs per data directory: `server.pid` is locked for the life of
 the server. It stops on the control socket's `stop`, on SIGTERM and on
 SIGINT, and each time removes `server.pid` and the control socket and stops
-Cyoda. Programs the server runs go in an execution sandbox where one can
+Cyoda, once no ledger call is in progress. A signal that comes while it is
+stopping is ignored, so the clean-up always runs to its end. Programs the server runs go in an execution sandbox where one can
 start; setting `ARF_SANDBOX=none` runs them without one deliberately, and the
 log says so with a warning at start-up.
 """
@@ -309,8 +311,27 @@ def _expire_periodically(service: LedgerService, stopped: threading.Event) -> No
             log.info("expired %s", ", ".join(expired))
 
 
+SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+def _ignore_signals() -> None:
+    """Shutdown has begun: a further signal must not cut the clean-up short,
+    for example between stopping Cyoda and removing its record."""
+    if threading.current_thread() is threading.main_thread():
+        for signum in SIGNALS:
+            signal.signal(signum, signal.SIG_IGN)
+
+
 def _terminate(signum: int, frame: Any) -> None:
+    _ignore_signals()
     raise SystemExit(0)
+
+
+def close_store(service: LedgerService, store: "LedgerStore") -> None:
+    """Close the ledger's store once no ledger call is in progress, so that
+    stopping never cuts a write short."""
+    with service.quiesced():
+        store.close()
 
 
 def _serve(data_dir: Path, settings: config.Config) -> int:
@@ -360,8 +381,10 @@ def _run(data_dir: Path, settings: config.Config, store: LedgerStore, ledger) ->
     try:
         server.run()
     finally:
+        _ignore_signals()
         stopped.set()
         (data_dir / SOCKET).unlink(missing_ok=True)
+        close_store(service, store)
     return 0 if server.started else 1
 
 
@@ -381,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     # SIGTERM and SIGINT end the server through its clean-up, whenever they
     # come. While it serves, uvicorn takes both, shuts down, and raises the
     # signal again once it is done.
-    for signum in (signal.SIGTERM, signal.SIGINT):
+    for signum in SIGNALS:
         signal.signal(signum, _terminate)
     fd = _claim(data_dir)
     if fd is None:

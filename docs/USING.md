@@ -91,6 +91,7 @@ Everything is in the data directory:
 | `packs/`, `heldout/` | The server's copies of packs, and held-out data |
 | `exports/` | Event logs written by `arf export` |
 | `server.log` | The server's log |
+| `server.err` | What the server wrote to standard error, such as an error before its log is open |
 
 ## The plugin loads only through `arf`
 
@@ -106,7 +107,7 @@ arf
 
 The launcher:
 
-1. starts the ledger server if it is not already running. On the Cyoda store the server starts Cyoda as its own child process, and stops it when it stops;
+1. starts the ledger server if it is not already running, and waits until it answers. The server reads the whole ledger first, so with a long history this takes a while; after a few seconds the launcher says that it is waiting. On the Cyoda store the server starts Cyoda as its own child process, and stops it when it stops;
 2. registers each pack in the project's `packs/` directory with the server;
 3. runs your session command with the plugin loaded;
 4. tells the server which process it started, so that the server accepts calls from that session and from nothing else: the Claude process in the tree the launcher started, known by its executable, and no other process in that tree, such as a hook, an MCP server or a shell command that Claude starts.

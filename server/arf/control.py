@@ -8,14 +8,18 @@ owner's private data directory.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
 CONNECTION_TIMEOUT = 30.0
+
+log = logging.getLogger("arf.server")
 
 
 def _reply(handler: Callable[[dict], dict], line: bytes) -> dict:
@@ -60,12 +64,23 @@ def serve(sock_path: Path, handler: Callable[[dict], dict]) -> threading.Thread:
     listener.listen()
 
     def accept() -> None:
+        # A connection that cannot be accepted or served is logged and
+        # dropped; the channel goes on accepting the next one.
         while True:
-            conn, _ = listener.accept()
-            conn.settimeout(CONNECTION_TIMEOUT)
-            # Not daemon threads: a reply being written finishes before the
-            # process exits, the reply to a stop request among them.
-            threading.Thread(target=_converse, args=(conn, handler)).start()
+            conn = None
+            try:
+                conn, _ = listener.accept()
+                conn.settimeout(CONNECTION_TIMEOUT)
+                # Not daemon threads: a reply being written finishes before the
+                # process exits, the reply to a stop request among them.
+                threading.Thread(target=_converse, args=(conn, handler)).start()
+            except Exception:
+                log.exception("the control channel could not serve a connection")
+                if conn is not None:
+                    conn.close()
+                if listener.fileno() == -1:  # the listening socket is closed
+                    return
+                time.sleep(0.1)
 
     thread = threading.Thread(target=accept, name="arf-control", daemon=True)
     thread.start()

@@ -661,11 +661,14 @@ def test_session_is_unregistered_on_exit(arf, data_dir, project):
     assert control_status(data_dir)["sessions"] == []
 
 
-def test_session_is_unregistered_when_the_launcher_is_terminated(arf, data_dir, project):
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT])
+def test_session_is_unregistered_when_the_launcher_is_terminated(arf, data_dir, project, signum):
+    """The launcher forwards the signal to the session and, when the session
+    has ended, unregisters it: also when the terminal hangs up or quits."""
     started = project / "started"
     script = textwrap.dedent(f"""
         import signal, sys, time
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(5))
+        signal.signal({int(signum)}, lambda *_: sys.exit(5))
         open({str(started)!r}, "w").close()
         time.sleep(60)
     """)
@@ -679,7 +682,7 @@ def test_session_is_unregistered_when_the_launcher_is_terminated(arf, data_dir, 
         while not (started.exists() and control_status(data_dir)["sessions"]):
             assert process.poll() is None and time.monotonic() < deadline, process.stderr.read()
             time.sleep(0.05)
-        process.terminate()
+        process.send_signal(signum)
         assert process.wait(timeout=30) == 5
     finally:
         if process.poll() is None:
@@ -785,6 +788,55 @@ def test_an_interrupt_during_registration_ends_the_gate_quietly(monkeypatch, cap
     monkeypatch.setattr(launcher, "_answer", answer)
     assert launcher.launch([]) == 128 + signal.SIGINT
     assert "KeyboardInterrupt" not in capfd.readouterr().err
+
+
+class FakeServerProcess:
+    """A server process that is alive until told otherwise."""
+    returncode = None
+
+    def poll(self):
+        return self.returncode
+
+
+def waiting_launcher(monkeypatch, data_dir, healthy):
+    """`ensure_server` with a server that is started and alive, whose pid file
+    is not written yet, and that answers when `healthy()` says so."""
+    process = FakeServerProcess()
+    recorded = []
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(launcher, "running_server",
+                        lambda _: 4242 if recorded or healthy() else None)
+    monkeypatch.setattr(launcher, "_healthy", lambda port: bool(recorded.append(1)) or healthy())
+    monkeypatch.setattr(launcher, "START_NOTICE", 0.2)
+    return process, config.Config(data_dir)
+
+
+def test_a_server_slow_to_start_is_waited_for_with_a_notice(monkeypatch, capsys, data_dir):
+    """A server that reads a long event log answers late. The launcher waits
+    for as long as the process is alive, and says after a while that it does."""
+    ready = time.monotonic() + 1.5
+    monkeypatch.setattr(launcher, "START_TIMEOUT", 0.5, raising=False)  # no fixed limit applies
+    _, settings = waiting_launcher(monkeypatch, data_dir, lambda: time.monotonic() > ready)
+    launcher.ensure_server(settings)
+    assert time.monotonic() > ready
+    notices = [line for line in capsys.readouterr().err.splitlines() if "waiting" in line]
+    assert len(notices) == 1 and "server.log" in notices[0]
+
+
+def test_a_server_that_exits_before_it_answers_is_reported(monkeypatch, capsys, data_dir):
+    process, settings = waiting_launcher(monkeypatch, data_dir, lambda: False)
+    threading.Timer(0.5, lambda: setattr(process, "returncode", 2)).start()
+    monkeypatch.setattr(launcher, "running_server", lambda _: None)
+    with pytest.raises(launcher.LaunchError, match="exited with status 2") as failed:
+        launcher.ensure_server(settings)
+    assert "server.log" in str(failed.value) and "server.err" in str(failed.value)
+
+
+def test_the_servers_own_errors_are_kept_beside_its_log(arf, data_dir, project):
+    assert arf("pack", "add", str(project / "packs" / TOY)).returncode == 0  # starts the server
+    errors = (data_dir / "server.err").read_text()
+    assert "listening on 127.0.0.1" in errors  # what the server writes to standard error
+    assert (data_dir / "server.err").stat().st_mode & 0o077 == 0
 
 
 def test_a_slow_control_reply_is_waited_for(monkeypatch, capsys):

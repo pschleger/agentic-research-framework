@@ -44,7 +44,8 @@ from .serverd import SOCKET, running_server
 
 # The server's address as the plugin's files carry it.
 PLUGIN_ADDRESS = f"127.0.0.1:{config.DEFAULT_PORT}"
-START_TIMEOUT = 30.0
+# Seconds the launcher waits for a starting server before it says so.
+START_NOTICE = 5.0
 STOP_TIMEOUT = 30.0
 # Seconds a control request may take before the launcher says it is waiting.
 # The server answers some requests only once a running check is done.
@@ -140,26 +141,32 @@ def _healthy(port: int) -> bool:
 
 def ensure_server(settings: config.Config) -> None:
     """Start the ledger server on the data directory unless it is running, and
-    wait until it answers on its port. It runs in its own session, detached
-    from this terminal, and outlives the launcher."""
+    wait until it answers on its port, for as long as its process is alive:
+    it reads the whole ledger before it answers. It runs in its own session,
+    detached from this terminal, and outlives the launcher. What it writes to
+    standard error goes to `server.err` beside its log."""
     data_dir = settings.data_dir
-    log = data_dir / "server.log"
+    log, errors = data_dir / "server.log", data_dir / "server.err"
     process = None
     if running_server(data_dir) is None:
         config.make_private(data_dir)
-        with open(os.devnull, "r+b") as null:
+        with open(os.devnull, "r+b") as null, open(
+                os.open(errors, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as err:
             process = subprocess.Popen([sys.executable, "-m", "arf.serverd"], cwd=data_dir,
-                                       stdin=null, stdout=null, stderr=null,
+                                       stdin=null, stdout=null, stderr=err,
                                        start_new_session=True,
                                        env={**os.environ, "ARF_DATA_DIR": str(data_dir)})
-    deadline = time.monotonic() + START_TIMEOUT
+    began, noticed = time.monotonic(), False
     while not (running_server(data_dir) is not None and _healthy(settings.port)):
-        if process is not None and process.poll() is not None and running_server(data_dir) is None:
-            raise LaunchError(f"the ledger server exited with status {process.returncode}; "
-                              f"see {log}")
-        if time.monotonic() > deadline:
-            raise LaunchError(f"the ledger server did not answer on 127.0.0.1:{settings.port} "
-                              f"within {START_TIMEOUT:.0f} seconds; see {log}")
+        if running_server(data_dir) is None and (process is None or process.poll() is not None):
+            how = (f"exited with status {process.returncode}" if process is not None
+                   else "stopped before it answered")
+            raise LaunchError(f"the ledger server {how}; see {log} and {errors}")
+        if not noticed and time.monotonic() - began > START_NOTICE:
+            noticed = True
+            print(f"arf: waiting for the ledger server to answer on 127.0.0.1:{settings.port} "
+                  f"(it reads the whole ledger first); its log is {log}",
+                  file=sys.stderr, flush=True)
         time.sleep(0.1)
 
 
@@ -283,8 +290,11 @@ def launch(extra: list[str]) -> int:
         argv = settings.session_command + ["--plugin-dir", str(plugin)] + extra
         sys.stdout.flush()  # what the launcher printed comes before the session's output
         go, gate = _gated(argv, project)
+        # Each signal that would end the launcher goes to the session instead;
+        # the launcher then unregisters the session and cleans up as usual.
         previous = {signum: signal.signal(signum, lambda signum, _: gate.send_signal(signum))
-                    for signum in (signal.SIGINT, signal.SIGTERM)}
+                    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP,
+                                   signal.SIGQUIT)}
         try:
             try:
                 session = _answer(settings, {"op": "register_session", "root_pid": gate.pid,

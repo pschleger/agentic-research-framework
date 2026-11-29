@@ -352,6 +352,115 @@ def test_a_signal_stops_the_server_cleanly(server, data_dir, signum):
     assert not server.sock.exists()
 
 
+def signals_in_a_row(process):
+    """Signal the server again and again while it shuts down."""
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGTERM, signal.SIGTERM):
+        try:
+            process.send_signal(signum)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+
+
+def test_a_second_signal_does_not_cut_the_shutdown_short(server, data_dir):
+    signals_in_a_row(server.process)
+    assert server.process.wait(timeout=30) == 0, server.errors()
+    assert not (data_dir / "server.pid").exists()
+    assert not server.sock.exists()
+
+
+@needs_cyoda
+def test_a_second_signal_does_not_leave_cyoda_running(launch, data_dir):
+    server = launch(store="cyoda")
+    pid = server.control("status")["cyoda_pid"]
+    started = identity.process_info(pid).started
+    signals_in_a_row(server.process)
+    assert server.process.wait(timeout=30) == 0, server.errors()
+    after = identity.process_info(pid)
+    assert after is None or after.started != started
+    assert all(not identity.listening_pids(port) for port in cyoda_ports(data_dir))
+    assert not (data_dir / "cyoda" / "cyoda.pid").exists()
+    assert not (data_dir / "server.pid").exists() and not server.sock.exists()
+
+
+def test_signals_are_ignored_once_shutdown_has_begun():
+    """The first signal starts the clean-up; from then on a signal raises
+    nothing, so it cannot interrupt the clean-up, which stops Cyoda before it
+    removes Cyoda's record."""
+    from arf import serverd
+
+    before = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        for signum in before:
+            signal.signal(signum, serverd._terminate)
+        with pytest.raises(SystemExit):
+            serverd._terminate(signal.SIGTERM, None)
+        assert [signal.getsignal(signum) for signum in before] == [signal.SIG_IGN] * 2
+    finally:
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
+
+
+def test_the_store_is_closed_only_once_no_ledger_call_is_running(tmp_path):
+    """Stopping waits for a write in progress: the store closes inside the
+    service's quiet period."""
+    import threading
+
+    from arf.registry import PackRegistry
+    from arf.serverd import close_store
+    from arf.service import LedgerService
+
+    service = LedgerService(FileLedger(tmp_path / "ledger"), PackRegistry(tmp_path))
+    closed = []
+
+    class Store:
+        def close(self):
+            closed.append("closed")
+
+    writing, finish = threading.Event(), threading.Event()
+
+    def write():
+        with service.quiesced():  # as a tool call or a control operation holds it
+            writing.set()
+            finish.wait(30)
+
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    assert writing.wait(5)
+    closing = threading.Thread(target=close_store, args=(service, Store()), daemon=True)
+    closing.start()
+    closing.join(0.5)
+    assert closed == [] and closing.is_alive()
+    finish.set()
+    closing.join(10)
+    writer.join(10)
+    assert closed == ["closed"]
+
+
+def test_control_goes_on_accepting_after_a_failure(monkeypatch):
+    """A connection that cannot be served is logged and dropped, and the
+    next one is answered."""
+    import threading
+
+    path = Path(tempfile.mkdtemp(dir="/tmp"))
+    real_thread, failures = threading.Thread, []
+
+    def thread(*args, **kwargs):
+        if kwargs.get("target") is control._converse and not failures:
+            failures.append(1)
+            raise RuntimeError("can't start new thread")
+        return real_thread(*args, **kwargs)
+    monkeypatch.setattr(control.threading, "Thread", thread)
+    try:
+        accepting = control.serve(path / "control.sock", lambda message: {"ok": message["op"]})
+        with pytest.raises((ConnectionError, OSError)):
+            control.request(path / "control.sock", {"op": "first"})
+        assert failures == [1] and accepting.is_alive()
+        assert control.request(path / "control.sock", {"op": "second"}) == {"ok": "second"}
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def test_second_server_refuses_to_start(server, launch):
     second = launch(port=free_port(), wait=False)
     assert second.process.wait(timeout=30) != 0
