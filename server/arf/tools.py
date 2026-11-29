@@ -9,6 +9,7 @@ base64 otherwise.
 from __future__ import annotations
 
 import base64
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -45,8 +46,22 @@ def _schema(required: dict, optional: dict | None = None) -> dict:
             "required": list(required), "additionalProperties": False}
 
 
-def _under(path: Path, root: Path) -> bool:
-    return path == root or root in path.parents
+def _within(path: Path, root: Path) -> bool:
+    """Whether `path` is `root` or lies under it. Directories are compared by
+    file identity, not by name, so a spelling that differs in case or Unicode
+    normalisation on a filesystem that ignores the difference is still found."""
+    try:
+        target = os.stat(root)
+    except OSError:
+        return False
+    for candidate in (path, *path.parents):
+        try:
+            found = os.stat(candidate)
+        except OSError:
+            continue
+        if (found.st_dev, found.st_ino) == (target.st_dev, target.st_ino):
+            return True
+    return False
 
 
 def resolve_input(session: Session, args: dict, data_dir: Path) -> bytes:
@@ -64,9 +79,9 @@ def resolve_input(session: Session, args: dict, data_dir: Path) -> bytes:
     if not path.is_absolute():
         path = session.project / path
     path = path.resolve()
-    if _under(path, Path(data_dir).resolve()):
+    if _within(path, Path(data_dir)):
         raise GuardError(f"{args['path']} lies in the server's data directory")
-    if not _under(path, Path(session.project).resolve()):
+    if not _within(path, Path(session.project)):
         raise GuardError(f"{args['path']} is not inside the project {session.project}")
     try:
         return path.read_bytes()

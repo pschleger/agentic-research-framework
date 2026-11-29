@@ -17,7 +17,7 @@ import httpx
 import pytest
 import uvicorn
 
-from arf.app import build_app
+from arf.app import build_app, uvicorn_config
 from arf.identity import SessionRegistry
 from arf.ledger import FileLedger
 from arf.reports import TOOL_PREFIX, ReportStore
@@ -108,7 +108,7 @@ def server(tmp_path, registry):
     session = sessions.register(os.getpid(), project)
     port = _free_port()
     app = build_app(service, sessions, ReportStore(wait_s=0.5), port, data_dir)
-    runner = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    runner = uvicorn.Server(uvicorn_config(app, port, log_level="warning"))
     thread = threading.Thread(target=runner.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
@@ -134,19 +134,21 @@ def client(server):
 
 @pytest.fixture
 def another_process(server):
-    """Send `(method, path, json body)` requests from a child of the test
-    process, which descends from the registered root but is not the session's
-    process, and return the status codes."""
-    return lambda requests: _from_another_process(server.url, requests)
+    """Send `(method, path, json body)` requests, with any extra `headers`,
+    from a child of the test process, which descends from the registered root
+    but is not the session's process, and return the status codes."""
+    return lambda requests, headers=None: _from_another_process(server.url, requests,
+                                                                headers or {})
 
 
-def _from_another_process(url: str, requests: list[tuple[str, str, dict | None]]) -> list[int]:
+def _from_another_process(url: str, requests: list[tuple[str, str, dict | None]],
+                          extra: dict[str, str]) -> list[int]:
     script = textwrap.dedent("""
         import json, sys, urllib.error, urllib.request
-        url, requests = sys.argv[1], json.loads(sys.argv[2])
+        url, requests, extra = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
         headers = {"Content-Type": "application/json",
                    "Accept": "application/json, text/event-stream",
-                   "MCP-Protocol-Version": "2025-06-18"}
+                   "MCP-Protocol-Version": "2025-06-18", **extra}
         codes = []
         for method, path, body in requests:
             data = None if body is None else json.dumps(body).encode()
@@ -158,6 +160,7 @@ def _from_another_process(url: str, requests: list[tuple[str, str, dict | None]]
                 codes.append(error.code)
         print(json.dumps(codes))
     """)
-    done = subprocess.run([sys.executable, "-c", script, url, json.dumps(requests)],
+    done = subprocess.run([sys.executable, "-c", script, url, json.dumps(requests),
+                           json.dumps(extra)],
                           capture_output=True, text=True, timeout=60, check=True)
     return json.loads(done.stdout)

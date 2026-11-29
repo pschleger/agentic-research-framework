@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+import uvicorn
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
@@ -36,6 +37,13 @@ from .usage import read_usage
 TOOL_USE_ID = "claudecode/toolUseId"
 REQUIRES_USER = {"anthropic/requiresUserInteraction": True}
 _SESSION = "arf.session"  # the scope key the gate puts the caller's session under
+FORWARDING_HEADERS = frozenset({b"x-forwarded-for", b"x-real-ip", b"forwarded"})
+
+
+def uvicorn_config(app: Starlette, port: int, **options: Any) -> uvicorn.Config:
+    """How the server process runs the application: on localhost only, and
+    with the client address taken from the connection, never from a header."""
+    return uvicorn.Config(app, host="127.0.0.1", port=port, proxy_headers=False, **options)
 
 
 def _refused() -> JSONResponse:
@@ -55,6 +63,10 @@ def build_app(service: LedgerService, sessions: SessionRegistry, reports: Report
     counted_lock = threading.Lock()
 
     async def session_of(scope: Scope) -> Session | None:
+        # A runner that honours forwarding headers rewrites the client address
+        # from them, and the address is what names the calling process.
+        if any(name.lower() in FORWARDING_HEADERS for name, _ in scope["headers"]):
+            return None
         client = scope.get("client")
         if not client:
             return None
@@ -133,7 +145,7 @@ def build_app(service: LedgerService, sessions: SessionRegistry, reports: Report
             seen = counted.setdefault(transcript, set())
             try:
                 tokens, seconds, new = read_usage(Path(transcript), seen)
-            except OSError:
+            except (OSError, ValueError):  # unreadable, or a path open() rejects
                 return
             seen |= new
         if new:
@@ -150,7 +162,9 @@ def build_app(service: LedgerService, sessions: SessionRegistry, reports: Report
         if run_id is None:
             return
         if event == "UserPromptSubmit" and isinstance(payload.get("prompt"), str):
-            service.log_message(run_id, "owner", "main-session", payload["prompt"].encode("utf-8"))
+            # A prompt cut inside a surrogate pair is kept exactly as sent.
+            service.log_message(run_id, "owner", "main-session",
+                                payload["prompt"].encode("utf-8", errors="surrogatepass"))
         elif event == "SubagentStop":
             agent_id, agent_type = payload.get("agent_id"), payload.get("agent_type")
             if isinstance(agent_id, str) and isinstance(agent_type, str):

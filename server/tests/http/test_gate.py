@@ -1,14 +1,21 @@
 """Who may reach the server, who a call acts as, and what hook reports record."""
+import json
 import os
+import socket
 from pathlib import Path
 
 import httpx
 import pytest
 
+from arf.identity import Session
+from arf.ledger import GuardError
 from arf.reports import TOOL_PREFIX
+from arf.tools import resolve_input
 
 from helpers import TOY, freeze_toy
 
+MCP_HEADERS = {"Accept": "application/json, text/event-stream",
+               "MCP-Protocol-Version": "2025-06-18"}
 TRANSCRIPTS = Path(__file__).resolve().parent.parent / "fixtures" / "transcripts"
 WORKER = ("agent-w1", "arf:worker")
 
@@ -57,6 +64,35 @@ def test_forged_report_from_another_process_does_not_authorise_a_call(client, se
     with pytest.raises(client.ToolError, match="no hook report"):
         client.call("my_assignment", {"attempt_id": attempt}, report=False,
                     tool_use_id="toolu_forged")
+
+
+FORWARDING_HEADERS = ("X-Forwarded-For", "X-Real-IP", "Forwarded")
+
+
+def test_forwarded_address_naming_the_session_connection_is_refused(client, server,
+                                                                    another_process):
+    # A connection the session process holds open; a header naming its port
+    # must not make another process pass for the session.
+    with socket.create_connection(("127.0.0.1", server.port)) as held:
+        address = f"127.0.0.1:{held.getsockname()[1]}"
+        forged = report_body("status", "toolu_forged")
+        call = call_body("status", {}, "toolu_forged")
+        codes = another_process([("POST", "/hook", forged), ("POST", "/mcp", call)],
+                                headers={"X-Forwarded-For": address})
+    assert codes == [403, 403]
+
+
+@pytest.mark.parametrize("header", FORWARDING_HEADERS)
+def test_a_request_with_a_forwarding_header_is_refused(client, server, header):
+    # Refused by the application itself, whatever the server runner does with
+    # the header.
+    value = "for=127.0.0.1" if header == "Forwarded" else "127.0.0.1"
+    reply = client.http.post("/hook", headers={header: value},
+                             json=report_body("status", "toolu_forwarded"))
+    assert reply.status_code == 403
+    reply = client.http.post("/mcp", headers={**MCP_HEADERS, header: value},
+                             json=call_body("status", {}, "toolu_forwarded"))
+    assert reply.status_code == 403
 
 
 def test_call_without_a_report_is_refused(client, server):
@@ -112,6 +148,45 @@ def test_symlink_into_the_data_directory_is_refused(client, server):
     with pytest.raises(client.ToolError, match="data directory"):
         submit_by_path(client, attempt, link)
     assert server.ledger.query("Artifact", attempt_id=attempt) == []
+
+
+def test_path_differing_in_case_from_the_data_directory_is_refused(tmp_path):
+    project = tmp_path.resolve()
+    data_dir = project / "data"
+    data_dir.mkdir()
+    (data_dir / "secret.txt").write_text("7")
+    variant = project / "DATA"
+    if not (variant.exists() and os.path.samefile(variant, data_dir)):
+        pytest.skip("the filesystem here is case-sensitive")
+    session = Session("s", os.getpid(), 0.0, project, None, None, None)
+    with pytest.raises(GuardError, match="data directory"):
+        resolve_input(session, {"path": str(variant / "secret.txt")}, data_dir)
+
+
+def post_raw(client, payload):
+    """A hook report sent as ASCII-escaped JSON, which can carry a lone surrogate."""
+    body = json.dumps({"session_id": "claude-session", **payload}).encode("ascii")
+    return client.http.post("/hook", content=body,
+                            headers={"Content-Type": "application/json"})
+
+
+def test_prompt_with_a_lone_surrogate_is_logged_exactly(client, server):
+    run = start(client)
+    reply = post_raw(client, {"hook_event_name": "UserPromptSubmit", "prompt": "cut \ud83d"})
+    assert (reply.status_code, reply.json()) == (200, {})
+    (message,) = server.ledger.query("Message", run_id=run["run_id"], sender="owner")
+    stored = server.ledger.get_artifact(message["content_sha256"])
+    assert stored == "cut \ud83d".encode("utf-8", errors="surrogatepass")
+
+
+@pytest.mark.parametrize("event, key", [("SubagentStop", "agent_transcript_path"),
+                                        ("Stop", "transcript_path")])
+def test_transcript_path_with_a_nul_byte_records_nothing(client, server, event, key):
+    run = start(client)
+    reply = client.hook({"hook_event_name": event, "agent_id": WORKER[0],
+                         "agent_type": WORKER[1], key: "transcript\x00.jsonl"})
+    assert (reply.status_code, reply.json()) == (200, {})
+    assert server.ledger.query("Usage", run_id=run["run_id"]) == []
 
 
 def test_prompt_is_logged_for_the_attached_run(client, server):
