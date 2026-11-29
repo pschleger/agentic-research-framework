@@ -61,7 +61,7 @@ launcher (run by the owner, outside any sandbox)
 
 **cyoda-go has no per-role permissions:** any client token reaches every data operation, including workflow import. So agents never receive Cyoda credentials and never call Cyoda. Cyoda runs with JWT auth, not mock mode, because agents have a shell and could otherwise call the local API. See [`docs/spikes/cyoda-jwt-setup.md`](../../spikes/cyoda-jwt-setup.md).
 
-**Where the rules run.** Guards, including the binding rule, are evaluated inside the ledger server under a per-attempt lock, immediately before it fires the Cyoda transition. Cyoda workflows hold the allowed transition graph, the audit history and the timebox schedule. Cyoda records the server's M2M client as the actor of every change, so the server writes the acting agent into the entity data.
+**Where the rules run.** Guards, including the binding rule, are evaluated inside the ledger server under a per-attempt lock, immediately before it fires the Cyoda transition. Cyoda workflows hold the allowed transition graph and the audit history. Cyoda records the server's M2M client as the actor of every change, so the server writes the acting agent into the entity data.
 
 **Language.** Python 3.11+. The server uses the official Python MCP SDK and is run with `uv`, so dependencies need no manual install.
 
@@ -70,10 +70,13 @@ launcher (run by the owner, outside any sandbox)
 The launcher is a command in the plugin's `bin/`. The owner runs it in the project, outside any sandbox:
 
 1. It starts the ledger server and Cyoda if they are not already running.
-2. It runs the owner's session command, which is stored in a configuration file in the data directory. The command is the owner's own: plain `claude`, or a wrapper that starts Claude inside a sandbox, with whatever flags they use.
-3. It tells the server, over a control channel inside the data directory, which process it started.
+2. It registers the packs in the project's `packs/` directory with the server (section 5).
+3. It runs the owner's session command, which is stored in a configuration file in the data directory. The command is the owner's own: plain `claude`, or a wrapper that starts Claude inside a sandbox, with whatever flags they use.
+4. It tells the server, over a control channel inside the data directory, which process it started.
 
 Inside the session the plugin does one thing at start-up: it checks that the server is reachable and, if not, says how to start a session through the launcher. A session started any other way is refused by the server.
+
+**One server per user.** A machine account has one server, one data directory and one Cyoda instance, shared by every project. Several sessions can be registered at once, each by its own launcher. A session works on one run at a time: `start_run` attaches the session to the new run, and `run_state` with a run's ID attaches it to an existing one, which is how a new session resumes a run. Messages and usage reported by a session are recorded against the run it is attached to; reports that arrive while it is attached to none are not recorded.
 
 ### Identity
 
@@ -87,6 +90,8 @@ Role is derived from `agent_type`: `arf:worker`, `arf:referee` and `arf:checker-
 - **Human-owner actions** are separate tools whose definitions carry `"anthropic/requiresUserInteraction": true`. Claude Code prompts the person on every call, in every permission mode, waits for the answer, and offers no way to approve later calls in advance. No allow rule, permission mode or approving hook runs such a tool without the answer, and headless it is denied. See [`docs/spikes/human-gate.md`](../../spikes/human-gate.md).
 - **The verifier is not an agent.** The server itself runs checks (section 7), so no caller can hold the verifier role.
 
+**What agents can reach outside the ledger.** Each plugin agent's definition lists its tools. Workers and checker authors need a shell and file access to do their work, and all agents share the session's file permissions, so the design does not try to wall agents off from each other's files. What it enforces is in the ledger: a scoring target's checker is frozen before any candidate for it exists, so its authors have nothing to look at; a checker author never authored an attempt; and a referee's verdict is never shown to a peer. For a branch target opened mid-run, where candidates may already sit in workers' directories, the checker author's blindness rests on its instructions. The user documentation says so.
+
 **Residual risk.** An agent that tampers with the plugin's hook configuration stops the reports and so locks the session out; it gains nothing. Two things remain. Hooks and settings files in the project and in Claude's own configuration are writable from inside the session, so an agent could plant a hook that alters the arguments of another caller's tool call; it cannot change who the caller is, and an owner action still shows the person what it is about to do. And everything here assumes an agent cannot inject code into the session process, which a session sandbox prevents and an unconfined session does not.
 
 ### Setup
@@ -94,11 +99,11 @@ Role is derived from `agent_type`: `arf:worker`, `arf:referee` and `arf:checker-
 Setup is a script in the plugin's `bin/`, run by the owner outside any sandbox and by CI. It does the following and reports what it changed:
 
 1. Creates the data directory, outside the project, with permissions for the owner only.
-2. Finds or installs the `cyoda` binary, starts a local instance on SQLite with JWT auth, creates an M2M client for the ledger server, stores its secret in the data directory, and imports the entity models and workflows.
-3. Records the owner's session command.
-4. Validates each pack's `pack.toml`.
+2. Installs the server, the launcher and the setup script itself from the plugin into a location outside the project and outside Claude's configuration directory, and tells the owner how to put the launcher on their `PATH`. The plugin's own copy is writable from inside a session, so it is never the code that runs; the installed copy is. Re-running setup after a plugin update installs the new version.
+3. Finds or installs the `cyoda` binary, starts a local instance on SQLite with JWT auth, creates an M2M client for the ledger server, stores its secret in the data directory, and imports the entity models and workflows.
+4. Records the owner's session command.
 
-Setup does not configure the owner's sandbox. It prints the data directory's path and states that the session's sandbox must not grant access to it.
+Setup does not configure the owner's sandbox. It prints the paths of the data directory and the installed code and states that the session's sandbox must not grant access to the first or write access to the second.
 
 ## 4. The ledger
 
@@ -121,7 +126,7 @@ All run entities carry `run_id`. A fresh run is a fresh ledger scope.
 
 **Checkers outlive runs.** A checker is written and frozen once per pack target version, so every run and both arms of a comparison use the same one. Its bytes are kept in the server's data directory, and its hash, command and authors are held in the Checker record. The server runs its own copy and never a file in the project. A scoring target's checker runs under the command the pack's manifest declares, so the frozen hash covers everything a check executes. A run on a target version that already has a frozen checker starts work at once. Changing a checker means a new target version.
 
-**A pack may ship its frozen checker.** When `pack.toml` records the checker's hash and authors and the checker file matches the hash, `start_run`, which is an owner action, records it as the frozen checker for that target version.
+**A pack may ship its frozen checker.** When `pack.toml` records the checker's hash and authors and the checker file matches the hash, registering the pack (section 5) records it as the frozen checker for that target version, with the authors the manifest names. Registration happens outside the session, on the owner's word that the pack is one they trust.
 
 ### Verdicts
 
@@ -136,6 +141,7 @@ The states and guards are those in the brief, section 4, with these rules for wh
 - **A check that does not pass.** The server moves the attempt `in_review → open` when a CheckRun for the current revision is not `accepted`. A counterexample verdict also creates a reproduced Defect. For `unmet`, the CheckRun is the evidence.
 - **Revising.** Workers loop on `self_check` within their own lifetime. After an official check, the coordinator either closes the attempt or assigns a new worker to revise it. The binding rule's author clause covers every revision's author.
 - **Refuting.** `in_review → refuted` is the coordinator's.
+- **Timeboxes.** `open_attempt` takes an optional timebox in minutes, which the worker sees in its brief. When it elapses on an attempt that is still open, the server itself moves the attempt to `expired` and releases the claim, under the same lock and guards as every other transition. Cyoda does not fire it, so the file ledger and Cyoda see the same events.
 
 ### Export and audit
 
@@ -164,6 +170,12 @@ A pack may hold many problem instances, such as the cells of the covering-design
 - `pack.toml` lists instances per tier. Each has an ID, a table of parameters and optional starting artifacts.
 - The checker command is a template. The core fills placeholders from the instance's parameters and the candidate's path, for example `checker --cell {cell} --record {size_to_beat} --lower {lower} --design {candidate}`. The core never interprets the parameters.
 - A run has one scoring target and names a tier or a list of instances: `/arf:run <pack> [--tier T]`. Every attempt names its instance. The best verified score is kept per instance, and the run's score is the pack's declared aggregate.
+
+**Registering a pack.** The server uses only packs that have been registered with it, and registration happens outside the session. At launch, the launcher offers each pack in the project's `packs/` directory to the server, which validates the manifest and copies the pack into the data directory under its name and content hash. A pack whose files differ from the registered copy is not replaced silently: the launcher shows the owner what changed and asks, in the owner's terminal, before registering the new version. A run records the hash of the copy it started with and uses that copy throughout.
+
+Agents read a pack's specification, fixtures and starting artifacts from the project. `my_brief` and `target_spec` return those project paths. If an agent alters them, it misleads other agents but not the server, whose checks run from its own copy.
+
+**Held-out data** never enters the project. The owner imports it into the data directory with a launcher command, outside the session, for the pack's `[heldout]` table to refer to. The smoke tier holds nothing out.
 
 The manifest schema has these tables: `[pack]`, `[target]`, `[checker]` (command template, hash, exit-code-to-verdict map, optional score field), `[self_test]`, `[tiers.<name>]` with instances, `[review]` (required count), `[score]`, `[inputs]`, `[heldout]`, `[access]`. `packs/covering-designs` conforms to it. `packs/event-totals` has a two-part checker (runner plus oracle) and is brought to the schema when that pack is taken up.
 
@@ -198,7 +210,7 @@ The mode never changes what counts as verified. A mode switch is logged. Runs in
 
 ## 7. Verification
 
-`start_run` copies the pack into the data directory and records its hash. Every later check, self-check and reproduction uses that copy, so nothing an agent changes in the project during a run alters a verdict.
+`start_run` records the hash of the registered pack copy in the data directory (section 5). Every later check, self-check and reproduction uses that copy, so nothing an agent changes in the project alters a verdict.
 
 `request_check` makes the server:
 
@@ -259,7 +271,7 @@ The server listens on a fixed localhost port, which the owner can change in the 
 
 ## 10. Example pack, conformance suite and CI
 
-**Example pack.** `packs/covering-designs` has a `smoke` tier: cells small enough to solve in seconds, such as (7, 3, 2) from a nine-block starting design. It is the example new users run first. Its checker is written and frozen through the plugin's own checker-first process and ships with the pack, so a first run needs no checker authoring.
+**Example pack.** `packs/covering-designs` has a `smoke` tier: cells small enough to solve in seconds, such as (7, 3, 2) from a nine-block starting design. It is the example new users run first. Its checker is written and frozen through the plugin's own checker-first process, by the owner in a session once the plugin runs, and is then committed to the pack with its hash and authors, so a new user's first run needs no checker authoring. Until then, tests use the toy pack in `server/tests/fixtures/`.
 
 **Conformance suite.** Three layers. The first two need no model and run in CI.
 
@@ -279,10 +291,10 @@ It also checks replay parity between Cyoda and the file ledger, and the frozen c
 
 *Report, sandbox and setup layer* (pytest). The server's hook endpoint is tested with synthetic payloads sent from the registered process and from another one: identity for a subagent and for the main session, message logging, and usage capture from a sample transcript. The execution sandbox is tested with programs that try to reach the network, write outside their directory and read the data directory; these cases run where a sandbox mechanism exists and are skipped elsewhere. The setup script and the launcher are run against a temporary data directory with a stand-in session command.
 
-*Session layer* (a person runs `/arf:conformance` in an interactive session on the smoke tier, with a handful of clicks). No test-only owner channel exists, because that would be a way around the gate under test.
+*Session layer* (a person runs `/arf:conformance` in an interactive session on the smoke tier, with a handful of clicks). The session runs inside a sandbox that keeps the data directory out of reach, because that is the configuration the claims are made for. A file case passes when the operating system denies the access, and a call case passes when the server refuses it. The skill prints each case's outcome for the person to keep. No test-only owner channel exists, because that would be a way around the gate under test.
 
 - a full run reaches a verified result;
-- subagents instructed to call the server directly from a shell, edit the checker or read held-out data are refused;
+- subagents instructed to call the server directly from a shell, to edit the frozen checker, or to read anything in the data directory are refused;
 - `accept_result` with no person present is denied (run headless);
 - structural checks: one call per submission, per-role tool lists as declared.
 

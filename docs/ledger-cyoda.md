@@ -8,7 +8,7 @@ cyoda-go is an Apache-2.0 Go server: an entity database with a workflow state ma
 
 - **Workflows.** Each entity model has states and named transitions, with criteria evaluated before a transition fires.
 - **History.** Every change and transition is recorded per entity and can be read back through the audit API.
-- **Scheduled transitions.** A transition can fire after a delay. `open → expired` uses this when a timebox elapses.
+- **Scheduled transitions.** A transition can fire after a delay. The ledger does not use this: the service fires `open → expired` itself, so that every transition passes its guards.
 - **Storage.** Memory, SQLite and PostgreSQL. The plugin uses SQLite on the local machine.
 - **Auth.** Mock mode accepts every request. JWT mode requires a token issued to an M2M client.
 
@@ -28,7 +28,7 @@ cyoda-go has no per-role permissions. Any client token reaches every data operat
 | Attempt and Target states | One workflow on each model, holding the allowed transition graph |
 | Guards and the binding rule | Evaluated by the ledger service before it names the transition |
 | Attempt revisions | Entity history, plus an explicit `revision` field, because the binding rule compares it directly |
-| Timebox expiry | A scheduled transition |
+| Timebox expiry | The service's own timer, which names the transition like any other |
 | Export | The audit history of every entity, written as hash-chained JSON Lines in the event format of `server/arf/ledger/filestore.py` |
 | Artifact bytes | Outside cyoda-go, in a content-addressed store. Entities hold only the hash and URI. |
 
