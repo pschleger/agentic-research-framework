@@ -13,6 +13,7 @@ import hashlib
 import json
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -72,8 +73,10 @@ class LedgerService:
     directory named after the pack."""
 
     def __init__(self, ledger, packs, hidden: Sequence[Path] = (),
-                 heldout_root: Path | None = None) -> None:
+                 heldout_root: Path | None = None,
+                 clock: Callable[[], float] = time.time) -> None:
         self.ledger = ledger
+        self.clock = clock
         self.packs = packs
         self.hidden = [Path(p) for p in hidden]
         self.heldout_root = Path(heldout_root) if heldout_root is not None else None
@@ -273,7 +276,8 @@ class LedgerService:
 
     @tool("coordinator")
     def open_attempt(self, actor: Actor, run_id: str, instance: str, route: str, brief: str,
-                     target_id: str | None = None) -> str:
+                     target_id: str | None = None,
+                     timebox_minutes: float | None = None) -> str:
         run = self._get("Run", run_id)
         pack = self._run_pack(run)
         _require(instance in {i.id for i in pack.instances(run["tier"])},
@@ -283,7 +287,10 @@ class LedgerService:
                  f"target {target['id']} does not belong to run {run_id}")
         attempt_id = self.ledger.create("Attempt", {
             "run_id": run_id, "target_id": target["id"], "target_version": target["version"],
-            "instance": instance, "route": route, "claim": "", "brief": brief}, actor)
+            "instance": instance, "route": route, "claim": "", "brief": brief,
+            "timebox_minutes": timebox_minutes,
+            "expires_at": (self.clock() + timebox_minutes * 60
+                           if timebox_minutes is not None else None)}, actor)
         self.log_message(run_id, actor.id, attempt_id, brief.encode("utf-8"))
         return attempt_id
 
@@ -365,7 +372,20 @@ class LedgerService:
         return {"attempt_id": attempt_id, "instance": att["instance"], "params": inst.params,
                 "starting": str(starting) if starting else None,
                 "route": att["route"], "brief": att.get("brief", ""), "claim": att["claim"],
-                "revision": att["revision"]}
+                "revision": att["revision"], "timebox_minutes": att.get("timebox_minutes"),
+                "expires_at": att.get("expires_at")}
+
+    def expire_due(self) -> list[str]:
+        """Expire every open attempt whose time has passed; return their IDs.
+        An expired attempt takes no candidate. Not a tool: the server's timer
+        calls it."""
+        with self._lock:
+            now = self.clock()
+            due = [a["id"] for a in self.ledger.query("Attempt", state="open")
+                   if a.get("expires_at") is not None and a["expires_at"] <= now]
+            for attempt_id in due:
+                self.ledger.transition(attempt_id, "expired", {}, SERVICE)
+            return due
 
     @tool("worker")
     def submit_candidate(self, actor: Actor, attempt_id: str, data: bytes, claim: str,

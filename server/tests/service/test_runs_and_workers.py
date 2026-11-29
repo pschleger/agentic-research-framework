@@ -85,7 +85,8 @@ def test_my_brief_returns_the_work(svc):
     brief = svc.my_brief(W1, attempt)
     assert brief == {"attempt_id": attempt, "instance": "i1", "params": {"beat": 10, "floor": 3},
                      "starting": None, "route": "direct", "brief": "Try small numbers.",
-                     "claim": "", "revision": 1}
+                     "claim": "", "revision": 1, "timebox_minutes": None,
+                     "expires_at": None}
     assert svc.my_brief(W1, attempt) == brief  # asking again changes nothing
 
 
