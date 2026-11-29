@@ -177,15 +177,20 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         try:
             stored = self._load_events_at(seq)
         except Exception as exc:
-            cause = f"the log could not be read back ({exc})"
+            problem = (f"event {seq} may or may not be in the event log ({failure}), and the "
+                       f"log could not be read back ({exc})")
         else:
             if stored and event_hash(stored[0]) == event_hash(event):
                 return
             if not stored and failure.status == 0:
                 raise failure
-            cause = "the log holds another event there" if stored else str(failure)
-        self._halted = (f"event {seq} may or may not be in the event log: {failure}; {cause}. "
-                        "The ledger takes no writes until it is reopened")
+            if stored:
+                problem = (f"event {seq} was not stored: the event log already holds another "
+                           f"event {seq}, so this ledger is behind the log")
+            else:
+                problem = (f"event {seq} may or may not be in the event log: cyoda-go refused "
+                           f"it ({failure}) but holds no event {seq}")
+        self._halted = f"{problem}. The ledger takes no writes until it is reopened"
         log.error("%s", self._halted)
         raise LedgerHalted(self._halted) from failure
 
@@ -230,16 +235,20 @@ class CyodaLedger(ArtifactFiles, EventLedger):
                 continue
             for entity in entities:
                 try:
-                    key = (kind, entity["data"]["ledger_id"])
+                    data = entity["data"]
+                    ledger_id, seq = data["ledger_id"], data.get("seq", 0)
+                    if not isinstance(ledger_id, str) or type(seq) is not int:
+                        raise TypeError("ledger_id is not a string or seq is not an integer")
                     found = {"id": entity["meta"]["id"], "state": entity["meta"]["state"],
-                             "data": entity["data"]}
-                except (KeyError, TypeError):
-                    log.warning("a Cyoda %s entity names no ledger record (no ledger_id): %s",
-                                kind, (entity.get("meta") or {}).get("id"))
-                    continue
-                seen = mirror.get(key)
-                if seen is None or found["data"].get("seq", 0) > seen["data"].get("seq", 0):
-                    mirror[key] = found
+                             "data": data}
+                    seen = mirror.get((kind, ledger_id))
+                    if seen is None or seq > seen["data"].get("seq", 0):
+                        mirror[(kind, ledger_id)] = found
+                except (KeyError, TypeError, AttributeError) as exc:
+                    log.warning("a Cyoda %s entity is not the entity of a ledger record "
+                                "(%s: %s): %s", kind, type(exc).__name__, exc,
+                                (entity.get("meta") or {}).get("id")
+                                if isinstance(entity, dict) else None)
         return mirror, unlisted
 
     def _sync_logged(self, key: Key, changes: list[dict[str, Any]]) -> bool:

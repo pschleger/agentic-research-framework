@@ -268,8 +268,9 @@ def test_a_conflicting_event_stops_writes_until_reopened(client, tmp_path):
     target, _, att = populate(first)
     stale = open_ledger(client, tmp_path)
     first.set_target_state(target, "specified", COORD)
-    with pytest.raises(LedgerHalted, match="event 4"):
+    with pytest.raises(LedgerHalted, match="already holds another event 4") as halted:
         stale.update("Attempt", att, {"notes": "from the stale ledger"}, W1)
+    assert "may or may not" not in str(halted.value)
     with pytest.raises(LedgerHalted, match="reopened"):
         stale.update("Attempt", att, {"notes": "again"}, W1)
     assert stale.get("Target", target)["state"] == "proposed"
@@ -286,7 +287,12 @@ def test_damaged_entities_do_not_stop_a_sound_log_opening(client, tmp_path, monk
     def no_attempts(model):
         if model == "Attempt":
             raise CyodaError(500, "the listing failed")
-        return listing(model)
+        found = listing(model)
+        if model == "Run":  # entities no schema would admit, as a listing might hold them
+            stray = found[0]
+            found += [{**stray, "data": {**stray["data"], "ledger_id": ["run-000002"]}},
+                      {**stray, "data": {**stray["data"], "seq": "late"}}]
+        return found
 
     monkeypatch.setattr(client, "list", no_attempts)
     with caplog.at_level(logging.WARNING, logger="arf.cyoda.ledger"):

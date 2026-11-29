@@ -340,6 +340,23 @@ def test_failed_provision_leaves_a_running_instance_running(cyoda, monkeypatch):
     assert cyoda.running()
 
 
+def test_instance_provisioned_without_a_unique_key_is_refused(tmp_path, monkeypatch):
+    """A locked model cannot take a key, so an instance whose Event model
+    lacks it is reported, with the directory to replace."""
+    instance = fresh_instance(tmp_path)
+    try:
+        monkeypatch.setattr(instance_module, "UNIQUE_KEYS", {})
+        instance.provision()
+        monkeypatch.undo()
+        with pytest.raises(RuntimeError) as refused:
+            instance.provision()
+        message = str(refused.value)
+        assert "Event" in message and "$.seq" in message and str(instance.cyoda_dir) in message
+    finally:
+        instance.stop()
+        kill_recorded(instance)
+
+
 def test_start_takes_over_its_own_orphan(tmp_path):
     """An instance whose starter exited is recognised by its recorded process
     and used as it is, then stopped like any other."""

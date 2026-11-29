@@ -299,10 +299,24 @@ class CyodaInstance:
             except CyodaError as exc:
                 if exc.code != "MODEL_ALREADY_LOCKED":
                     raise
+                self._check_unique_keys(client, model)
         for model in WORKFLOWS:
             workflow = json.loads((DEFINITIONS / "workflows" / f"{model}.json").read_text())
             client.request("POST", f"/model/{model}/{MODEL_VERSION}/workflow/import",
                            {"importMode": "REPLACE", "workflows": [workflow]})
+
+    def _check_unique_keys(self, client: CyodaClient, model: str) -> None:
+        """Refuse a locked model whose unique keys are not the ones declared.
+        A locked model takes no keys, and unlocking it needs it to be empty,
+        so such an instance cannot be repaired in place."""
+        stored = client.request("GET", f"/model/export/SIMPLE_VIEW/{model}/{MODEL_VERSION}")
+        held = stored.get("uniqueKeys") or []
+        declared = UNIQUE_KEYS.get(model, [])
+        if held != declared:
+            raise RuntimeError(
+                f"the {model} model of the cyoda instance in {self.cyoda_dir} has unique keys "
+                f"{held}, not {declared}. Its data predates them and cannot be changed in "
+                f"place: stop the instance and replace {self.cyoda_dir} before provisioning")
 
     def _generate_signing_key(self) -> None:
         fd, temporary = tempfile.mkstemp(dir=self.cyoda_dir, prefix=".signing.")
