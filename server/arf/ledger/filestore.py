@@ -3,12 +3,19 @@
 An event-sourced ledger whose events are appended to events.jsonl, so a run
 can be replayed and audited from that file alone. Artifact bytes go into a
 content-addressed folder. Intended for pilots and tests, not concurrent writers.
+
+A last line with no newline is an append whose call never returned (the
+process or machine stopped part way). Opening the ledger moves those bytes
+to `events.jsonl.partial-<n>` beside the log, with a warning, and opens with
+the events before them. A complete line that is not an event, or a broken
+chain, is an error.
 """
 from __future__ import annotations
 
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import pathlib
 import tempfile
@@ -17,6 +24,8 @@ from typing import Any
 from .eventstore import ChainError, EventLedger, event_hash, verify_chain
 
 __all__ = ["ArtifactFiles", "ChainError", "FileLedger", "event_hash", "verify_chain"]
+
+log = logging.getLogger(__name__)
 
 
 class ArtifactFiles:
@@ -70,9 +79,30 @@ class FileLedger(ArtifactFiles, EventLedger):
         super().__init__()
 
     # ---- events -------------------------------------------------------
+    def _set_aside_partial_line(self) -> None:
+        """Move an unterminated last line out of the log, into the first free
+        `events.jsonl.partial-<n>`."""
+        with self.events_path.open("rb+") as f:
+            data = f.read()
+            if not data or data.endswith(b"\n"):
+                return
+            cut = data.rfind(b"\n") + 1
+            n = 1
+            while self.events_path.with_name(f"{self.events_path.name}.partial-{n}").exists():
+                n += 1
+            kept = self.events_path.with_name(f"{self.events_path.name}.partial-{n}")
+            kept.write_bytes(data[cut:])
+            f.truncate(cut)
+            f.flush()
+            os.fsync(f.fileno())
+        log.warning("%s ended in an event that was never completely written; its %d bytes "
+                    "are kept in %s and the ledger opens with the events before it",
+                    self.events_path, len(data) - cut, kept)
+
     def _load_events(self) -> list[dict[str, Any]]:
         if not self.events_path.exists():
             return []
+        self._set_aside_partial_line()
         events = []
         with self.events_path.open("rb") as f:
             for number, line in enumerate(f, start=1):
@@ -86,8 +116,20 @@ class FileLedger(ArtifactFiles, EventLedger):
         return events
 
     def _append_event(self, event: dict[str, Any]) -> None:
+        """Append one line. An append that fails part way is cut back to the
+        log's size before it, so no later event is joined to partial bytes."""
         line = (json.dumps(event, sort_keys=True) + "\n").encode("utf-8")
-        with self.events_path.open("ab") as f:
-            f.write(line)
-            f.flush()
-            os.fsync(f.fileno())
+        fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            size = os.fstat(fd).st_size
+            try:
+                written = 0
+                while written < len(line):
+                    written += os.write(fd, line[written:])
+                os.fsync(fd)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.ftruncate(fd, size)
+                raise
+        finally:
+            os.close(fd)

@@ -314,10 +314,14 @@ def test_tampered_export_fails_replay(svc, tmp_path):
         FileLedger(tmp_path / "reordered").replay(events[:2] + [events[3], events[2]] + events[4:])
 
 
-def test_truncated_log_is_reported_not_dropped(svc):
+def test_truncated_log_is_set_aside_not_dropped(svc):
+    """A last event cut off before its newline is an append that never
+    returned: the record opens without it, and its bytes are kept aside."""
     run = frozen_run(svc)
     submitted(svc, run, b"7")
+    before = svc.ledger.export()
     with svc.ledger.events_path.open("ab") as f:
         f.write(b'{"seq": 99, "op": "trans')
-    with pytest.raises(ChainError, match=r"line \d+"):
-        FileLedger(svc.ledger.root)
+    assert FileLedger(svc.ledger.root).export() == before
+    kept = svc.ledger.root / "events.jsonl.partial-1"
+    assert kept.read_bytes() == b'{"seq": 99, "op": "trans'
