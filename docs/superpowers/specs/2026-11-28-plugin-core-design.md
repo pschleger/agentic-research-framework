@@ -235,7 +235,7 @@ On macOS the server also runs each of them under a `sandbox-exec` profile that:
 - denies network access, and signals to any process outside the sandbox;
 - allows writes only inside the temporary directory;
 - denies reads of the data directory, except the files that execution was given (the candidate, the checker, the pack copy, and held-out data when the pack declares it);
-- denies reads of the owner's home directory, except the temporary directory, those files, and the toolchains under it that the recorded program directories name;
+- denies reads of the owner's home directory, except the temporary directory, those files, and the toolchains under it that the recorded program directories name. The data directory's denial takes precedence over a toolchain's allowance, and setup refuses a program directory whose toolchain would contain the data directory;
 - allows reads of the system, runtime and toolchain paths a checker needs to run.
 
 This is aimed at one thing: a program written by an agent must not be able to change or read what the acceptance rules depend on. It is not a guarantee against a determined hostile program.

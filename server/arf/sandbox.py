@@ -66,8 +66,11 @@ def _executable(mechanism: str) -> str:
 
 
 def environment(exec_path: Sequence[str], workdir: Path) -> dict[str, str]:
-    """The whole environment of a program the server runs: the configured
-    directories as its PATH, and its working directory for temporary files."""
+    """The whole environment the server gives a program it runs: the
+    configured directories as its PATH, and its working directory for
+    temporary files. Nothing of the server's own environment is passed on.
+    A sandbox mechanism may add a variable of its own, as bubblewrap adds a
+    PWD that names the working directory."""
     return {"PATH": os.pathsep.join(str(d) for d in exec_path), "TMPDIR": str(workdir)}
 
 
@@ -124,6 +127,30 @@ def _toolchains(exec_path: Sequence[str], private: Sequence[Path]) -> list[Path]
     return found
 
 
+def toolchain_paths(exec_path: Sequence[str], home: Path | None = None) -> list[Path]:
+    """What `exec_path` makes readable to a sandboxed program under the home
+    directory (see `_toolchains`)."""
+    return _toolchains(exec_path, _private(home))
+
+
+def _links(exec_path: Sequence[str], private: Sequence[Path]) -> list[tuple[str, Path]]:
+    """The symbolic links under the home directory through which a directory
+    of `exec_path` is named, each as (its target as it stands, the link). A
+    link whose target is reached through another link brings that one too."""
+    found: dict[Path, str] = {}
+    pending = [Path(os.path.abspath(directory)) for directory in exec_path]
+    while pending and len(found) < 64:  # a loop of links ends here
+        path = pending.pop()
+        for step in (*reversed(path.parents), path):
+            if (step not in found and _under(step, private) and step not in private
+                    and step.is_symlink()):
+                found[step] = os.readlink(step)
+                through = os.path.join(step.parent, found[step], path.relative_to(step))
+                pending.append(Path(os.path.normpath(through)))
+                break
+    return [(target, link) for link, target in found.items()]
+
+
 def _lookups(readable: Sequence[Path], denied: Sequence[Path]) -> list[Path]:
     """The directories on the way to a readable path under a denied one: a
     program may look them up (stat) but not list or read them."""
@@ -135,14 +162,24 @@ def seatbelt_profile(workdir: Path, readable: Sequence[Path], hidden: Sequence[P
                      exec_path: Sequence[str] = (), home: Path | None = None) -> str:
     """The `sandbox-exec` profile for one execution. Later rules take
     precedence over earlier ones, so each allowance follows the denial it
-    makes an exception to. Reads are denied under the home directory and the
-    hidden paths, except the working directory, the paths given as readable
-    and the toolchains of `exec_path`; everything else stays readable, which
-    is the system and whatever is installed outside the home directory."""
+    makes an exception to, and no other. Reads are denied under the home
+    directory, except the toolchains of `exec_path`; then under the hidden
+    paths, whatever a toolchain's allowance covers; and last the paths given
+    as readable and the working directory are allowed. Everything else stays
+    readable, which is the system and whatever is installed outside the home
+    directory."""
     work = Path(workdir).resolve()
-    private = _private(home)
-    denied = [*private, *_resolved(hidden)]
-    allowed = [*_toolchains(exec_path, private), *_resolved(readable), work]
+    private, secret = _private(home), _resolved(hidden)
+    toolchains, given = _toolchains(exec_path, private), [*_resolved(readable), work]
+
+    def deny(paths: Sequence[Path]) -> list[str]:
+        return [f"(deny file-read* (subpath {_quote(path)}))" for path in paths]
+
+    def allow(paths: Sequence[Path], under: Sequence[Path]) -> list[str]:
+        return ([f"(allow file-read-metadata (literal {_quote(path)}))"
+                 for path in _lookups(paths, under)]
+                + [f"(allow file-read* (subpath {_quote(path)}))" for path in paths])
+
     rules = ["(version 1)",
              "(allow default)",
              "(deny network*)",
@@ -150,28 +187,37 @@ def seatbelt_profile(workdir: Path, readable: Sequence[Path], hidden: Sequence[P
              "(deny file-write*)",
              f"(allow file-write* (subpath {_quote(work)}))",
              '(allow file-write* (literal "/dev/null") (subpath "/dev/fd"))']
-    rules += [f"(deny file-read* (subpath {_quote(path)}))" for path in denied]
-    rules += [f"(allow file-read-metadata (literal {_quote(path)}))"
-              for path in _lookups(allowed, denied)]
-    rules += [f"(allow file-read* (subpath {_quote(path)}))" for path in allowed]
+    rules += deny(private) + allow(toolchains, private)
+    # The hidden paths are denied after the toolchains are allowed: a
+    # toolchain whose installation contains a hidden path does not open it.
+    rules += deny(secret) + allow(given, [*private, *secret])
     return "\n".join(rules) + "\n"
 
 
 def bubblewrap_options(workdir: Path, readable: Sequence[Path], hidden: Sequence[Path],
                        exec_path: Sequence[str] = (), home: Path | None = None) -> list[str]:
     """The `bwrap` options for one execution: the filesystem read-only, new
-    namespaces with a fresh /proc and no network, an empty tmpfs over the
-    home directory and over each hidden directory, the toolchains of
-    `exec_path` and the given paths under them bound back read-only, and the
-    working directory writable."""
+    namespaces with a fresh /proc and no network, and the working directory
+    writable. An empty tmpfs covers the home directory; the toolchains of
+    `exec_path` are bound back read-only at their real places, and the links
+    they are named through are made again. Then an empty tmpfs covers each
+    hidden directory, also inside a toolchain that was bound back, and last
+    the given paths under either are bound back read-only."""
     work = Path(workdir).resolve()
-    private = _private(home)
-    denied = [p for p in [*private, *_resolved(hidden)] if p.is_dir()]
+    private = [p for p in _private(home) if p.is_dir()]
+    secret = [p for p in _resolved(hidden) if p.is_dir()]
     options = list(_BWRAP_BASE)
-    for path in denied:
+    for path in private:
         options += ["--tmpfs", str(path)]
-    for path in [*_toolchains(exec_path, private), *_resolved(readable)]:
-        if _under(path, denied):
+    for target, link in _links(exec_path, private):
+        options += ["--symlink", target, str(link)]
+    for path in _toolchains(exec_path, private):
+        if path == path.resolve():  # never at a path through a link made above
+            options += ["--ro-bind-try", str(path), str(path)]
+    for path in secret:
+        options += ["--tmpfs", str(path)]
+    for path in _resolved(readable):
+        if _under(path, [*private, *secret]):
             options += ["--ro-bind-try", str(path), str(path)]
     options += ["--bind", str(work), str(work), "--chdir", str(work),
                 "--die-with-parent", "--new-session"]

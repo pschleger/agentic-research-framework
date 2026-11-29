@@ -416,17 +416,28 @@ def _provision(settings: config.Config) -> str:
     return f"{instance.cyoda_dir} (provisioned)"
 
 
-def _exec_path(given: list[str] | None, configured: list[str]) -> list[str]:
+def _exec_path(given: list[str] | None, configured: list[str], data_dir: Path) -> list[str]:
     """The directories to record as `exec_path`: the configured ones when
-    none is given, and otherwise the given ones ahead of the system's."""
-    if not given:
-        return configured
+    none is given, and otherwise the given ones ahead of the system's. A
+    directory is refused when what it makes readable to checkers under the
+    home directory (itself and, for a `bin` directory, its installation)
+    contains the data directory or lies in it."""
     found = []
-    for directory in given:
+    for directory in given or ():
         if not os.path.isdir(directory):
             raise LaunchError(f"--exec-path {directory} is not a directory", 2)
         found.append(os.path.realpath(directory))
-    return list(dict.fromkeys([*found, *sandbox.DEFAULT_EXEC_PATH]))
+    exec_path = list(dict.fromkeys([*found, *sandbox.DEFAULT_EXEC_PATH])) if found else configured
+    data = data_dir.resolve()
+    for directory in exec_path:
+        for readable in sandbox.toolchain_paths([directory]):
+            if readable == data or readable in data.parents or data in readable.parents:
+                raise LaunchError(
+                    f"the program directory {directory} cannot be used: checkers could then "
+                    f"read {readable}, and the data directory {data} must stay out of their "
+                    "reach. Name a directory whose installation does not hold the data "
+                    "directory, or move the data directory with ARF_DATA_DIR", 2)
+    return exec_path
 
 
 def _session_executable(given: list[str] | None, configured: list[str]) -> list[str]:
@@ -471,7 +482,7 @@ def setup(command: list[str] | None, store: str | None = None,
     executable lies, and provision Cyoda when the store is `cyoda`."""
     settings = _settings()
     store = store or settings.store
-    exec_path = _exec_path(exec_path, settings.exec_path)
+    exec_path = _exec_path(exec_path, settings.exec_path, settings.data_dir)
     session_executable = _session_executable(session_executable, settings.session_executable)
     cyoda = _find_cyoda() if store == "cyoda" else settings.cyoda_path
     if store == "cyoda":

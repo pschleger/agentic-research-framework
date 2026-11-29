@@ -261,6 +261,24 @@ def test_cyoda_that_cannot_report_its_version_is_warned_about(tmp_path):
         str(tmp_path / "missing"))
 
 
+def test_setup_refuses_program_directories_that_would_open_the_data_directory(base, data_dir):
+    """Under the home directory, a `bin` directory on exec_path makes its
+    installation readable to checkers. One whose installation contains the
+    data directory is refused, and so is one inside the data directory."""
+    home = {"HOME": str(base.parent)}  # the data directory is <home>/<base>/data
+    (base / "bin").mkdir()
+    for directory in (base / "bin", data_dir / "tools"):
+        directory.mkdir(parents=True, exist_ok=True)
+        done = setup(data_dir, "--store", "file", "--exec-path", str(directory), env=home)
+        assert done.returncode == 2, done.stdout
+        assert "data directory" in done.stderr and str(directory) in done.stderr
+        assert not (data_dir / "config.toml").exists()
+    (base / "tools" / "bin").mkdir(parents=True)
+    done = setup(data_dir, "--store", "file", "--exec-path", str(base / "tools" / "bin"),
+                 env=home)
+    assert done.returncode == 0, done.stderr
+
+
 def test_setup_without_a_terminal_records_claude(data_dir):
     done = setup(data_dir, "--store", "file")
     assert done.returncode == 0, done.stderr

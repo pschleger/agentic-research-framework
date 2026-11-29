@@ -234,10 +234,94 @@ def test_bubblewrap_hides_the_home_directory_except_what_a_run_needs(tmp_path):
 
     hide_home = at("--tmpfs", str(home))
     toolchain = home / ".tools" / "versions" / "3.12"
-    for readable in (home / ".tools" / "current" / "bin", toolchain / "bin", toolchain, given):
+    for readable in (toolchain / "bin", toolchain, given):
         assert at("--ro-bind-try", str(readable), str(readable)) > hide_home
     assert at("--ro-bind", "/", "/") < hide_home < at("--bind", str(work), str(work))
     assert not any(".ssh" in option for option in opts) and "/usr/bin" not in opts
+
+
+def test_bubblewrap_recreates_the_link_a_toolchain_is_reached_through(tmp_path):
+    """`exec_path` names `<home>/.tools/current/bin`, and `current` is a link.
+    Over the empty home directory the real installation is bound back at its
+    real place and the link is made again, so the program finds the toolchain
+    by the path it was given, `bin` and what lies beside it alike. Nothing is
+    bound at a path through the link, which would put a directory where the
+    link belongs."""
+    home = stand_in_home(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    link, toolchain = home / ".tools" / "current", home / ".tools" / "versions" / "3.12"
+    opts = sandbox.bubblewrap_options(work, [], [], [str(link / "bin")], home)
+
+    def at(*option):
+        n = len(option)
+        return next(i for i in range(len(opts)) if tuple(opts[i:i + n]) == option)
+
+    made = at("--symlink", os.readlink(link), str(link))
+    assert at("--tmpfs", str(home)) < made
+    assert at("--ro-bind-try", str(toolchain), str(toolchain)) > at("--tmpfs", str(home))
+    bound = [opts[i + 2] for i, option in enumerate(opts) if option == "--ro-bind-try"]
+    assert not [path for path in bound if path == str(link) or path.startswith(f"{link}/")]
+
+
+def test_bubblewrap_recreates_a_chain_of_links(tmp_path):
+    home = stand_in_home(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    (home / "shortcut").symlink_to(".tools/current")  # a relative link to a link
+    opts = sandbox.bubblewrap_options(work, [], [], [str(home / "shortcut" / "bin")], home)
+    links = {opts[i + 2]: opts[i + 1] for i, option in enumerate(opts) if option == "--symlink"}
+    assert links == {str(home / "shortcut"): ".tools/current",
+                     str(home / ".tools" / "current"): os.readlink(home / ".tools" / "current")}
+
+
+def covering_toolchain(tmp_path):
+    """A home directory whose `.local/bin` is on exec_path, as uv and the
+    cyoda installer leave it, and the data directory in `.local/share/arf`:
+    the toolchain's installation, `.local`, contains the data directory."""
+    home = tmp_path / "home"
+    data = home / ".local" / "share" / "arf"
+    given = data / "packs" / "toy"
+    given.mkdir(parents=True)
+    (given / "pack.toml").write_text("given")
+    (data / "signing.pem").write_text("secret key")
+    (home / ".local" / "bin").mkdir()
+    (home / ".local" / "lib").mkdir()
+    (home / ".local" / "lib" / "module").write_text("library")
+    work = tmp_path / "work"
+    work.mkdir()
+    return home, data, given, work, [str(home / ".local" / "bin")]
+
+
+def test_seatbelt_hidden_denial_follows_a_toolchain_allowance_that_contains_it(tmp_path):
+    home, data, given, work, exec_path = covering_toolchain(tmp_path)
+    lines = sandbox.seatbelt_profile(work, [given], [data], exec_path, home).splitlines()
+    toolchain = lines.index(f'(allow file-read* (subpath "{home / ".local"}"))')
+    deny = lines.index(f'(deny file-read* (subpath "{data}"))')
+    allow = lines.index(f'(allow file-read* (subpath "{given}"))')
+    assert lines.index(f'(deny file-read* (subpath "{home}"))') < toolchain < deny < allow
+    # After the denial only the given paths and the working directory are
+    # allowed again, with the lookups on the way to them: no toolchain rule.
+    assert [line for line in lines[deny + 1:] if line.startswith("(allow file-read* ")] == [
+        f'(allow file-read* (subpath "{given}"))', f'(allow file-read* (subpath "{work}"))']
+    for lookup in (data, data / "packs"):
+        assert lines.index(f'(allow file-read-metadata (literal "{lookup}"))') > deny
+    assert lines.index(f'(allow file-read* (subpath "{work}"))') > deny
+
+
+def test_bubblewrap_hides_the_data_directory_after_a_toolchain_bind_that_contains_it(tmp_path):
+    home, data, given, work, exec_path = covering_toolchain(tmp_path)
+    opts = sandbox.bubblewrap_options(work, [given], [data], exec_path, home)
+
+    def at(*option):
+        n = len(option)
+        return next(i for i in range(len(opts)) if tuple(opts[i:i + n]) == option)
+
+    local = home / ".local"
+    assert (at("--tmpfs", str(home)) < at("--ro-bind-try", str(local), str(local))
+            < at("--tmpfs", str(data)) < at("--ro-bind-try", str(given), str(given))
+            < at("--bind", str(work), str(work)))
+    assert opts.count(str(local)) == 2  # bound once, before the data directory is hidden
 
 
 def test_wrap_passes_exec_path_and_home_to_the_mechanism(monkeypatch, tmp_path):
@@ -368,6 +452,27 @@ def test_toolchain_under_the_home_directory_is_readable_when_on_exec_path(tmp_pa
                           timeout=60)
     assert (proc.returncode, proc.stdout) == (0, b"library\n"), proc.stderr
     assert run_wrapped(work, [], [], source, home=home).returncode != 0
+
+
+@needs_sandbox
+def test_hidden_file_is_unreadable_though_a_toolchain_allowance_covers_it(tmp_path):
+    home, data, given, work, exec_path = covering_toolchain(tmp_path)
+    source = f"""
+for path in ({str(home / '.local' / 'lib' / 'module')!r}, {str(given / 'pack.toml')!r},
+             {str(data / 'signing.pem')!r}):
+    try:
+        print(open(path).read(), flush=True)
+    except OSError as exc:
+        print("denied", type(exc).__name__, flush=True)
+"""
+    argv = sandbox.wrap([sys.executable, "-c", source], work, [given], [data], home=home,
+                        exec_path=[*exec_path, *EXEC_PATH])
+    proc = subprocess.run(argv, cwd=work, capture_output=True, stdin=subprocess.DEVNULL,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.decode().splitlines()
+    assert lines[:2] == ["library", "given"]  # the toolchain and the given path are readable
+    assert lines[2].startswith("denied ") and b"secret key" not in proc.stdout
 
 
 @needs_sandbox
