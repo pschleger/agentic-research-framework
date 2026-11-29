@@ -3,6 +3,7 @@
 Tests marked with `needs_sandbox` run only where `sandbox-exec` or `bwrap`
 can start a sandbox, and are skipped elsewhere.
 """
+import os
 import shutil
 import socket
 import subprocess
@@ -21,6 +22,8 @@ from helpers import CA1, CA2, COORD, OWNER, TOY, frozen_run, submitted
 
 needs_sandbox = pytest.mark.skipif(sandbox.kind() == "none",
                                    reason="no execution sandbox can start here")
+needs_bubblewrap = pytest.mark.skipif(sandbox.kind() != "bubblewrap",
+                                      reason="bubblewrap cannot start a sandbox here")
 
 TOY_PACK = Path(__file__).resolve().parent / "fixtures" / TOY
 
@@ -156,10 +159,21 @@ def test_bubblewrap_arguments(monkeypatch, tmp_path):
     rebind = at("--ro-bind-try", str(given), str(given))
     work_rw = at("--bind", str(work), str(work))
     assert root < tmpfs < rebind < work_rw
-    assert "--unshare-net" in opts and at("--chdir", str(work)) > work_rw
+    assert at("--chdir", str(work)) > work_rw
+    # A fresh /proc in new namespaces (network and process IDs among them), so
+    # no host process, and no path through its /proc entry, can be reached.
+    assert "--unshare-all" in opts and at("--proc", "/proc") > root
     # Nothing to hide where a hidden path does not exist; nothing to re-bind
     # for a readable path outside every hidden one.
     assert str(absent) not in opts and str(outside) not in opts
+
+
+def test_bubblewrap_probe_uses_the_same_namespaces(monkeypatch):
+    tried = []
+    monkeypatch.setattr(sandbox, "_started", lambda argv: tried.append(argv) or False)
+    assert sandbox._detect.__wrapped__() == "none"
+    (probe,) = [argv for argv in tried if argv[0].endswith("bwrap")]
+    assert "--unshare-all" in probe and "--proc" in probe
 
 
 # ---- what a sandboxed program cannot do ------------------------------------
@@ -202,6 +216,27 @@ def test_hidden_directory_is_unreadable_but_given_files_are_readable(tmp_path):
     given = run_wrapped(work, [hidden / "given"], [hidden],
                         f"print(open({str(hidden / 'given')!r}).read())")
     assert given.returncode == 0 and given.stdout.strip() == b"given"
+
+
+@needs_bubblewrap
+def test_hidden_directory_is_unreadable_through_proc(tmp_path):
+    work, hidden = tmp_path / "work", tmp_path / "hidden"
+    work.mkdir()
+    hidden.mkdir()
+    (hidden / "secret").write_text("secret")
+    # Every process the program can name, and this test's own process, which
+    # runs outside the sandbox and sees the hidden directory.
+    source = f"""import os, pathlib
+pids = {{{os.getpid()}}} | {{int(p) for p in os.listdir("/proc") if p.isdigit()}}
+for pid in pids:
+    try:
+        print(pathlib.Path(f"/proc/{{pid}}/root{hidden / 'secret'}").read_text())
+    except OSError:
+        pass
+"""
+    proc = run_wrapped(work, [], [hidden], source)
+    assert proc.returncode == 0, proc.stderr
+    assert b"secret" not in proc.stdout
 
 
 @needs_sandbox

@@ -28,6 +28,12 @@ EXECUTABLES = {"seatbelt": "sandbox-exec", "bubblewrap": "bwrap"}
 
 _SEATBELT_PROBE = "(version 1)(allow default)"
 
+# The host filesystem read-only, a fresh /dev, and a fresh /proc in new
+# namespaces for everything bubblewrap can unshare, the network and process
+# IDs among them. With the host's /proc a program could reach the server's
+# own view of the hidden paths through /proc/<pid>/root, and signal it.
+_BWRAP_BASE = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-all", "--proc", "/proc"]
+
 
 def _started(argv: list[str]) -> bool:
     try:
@@ -47,8 +53,7 @@ def _detect() -> str:
     true = shutil.which("true") or "/usr/bin/true"
     if _started([_executable("seatbelt"), "-p", _SEATBELT_PROBE, "--", true]):
         return "seatbelt"
-    if _started([_executable("bubblewrap"), "--ro-bind", "/", "/", "--dev", "/dev",
-                 "--unshare-net", "--", true]):
+    if _started([_executable("bubblewrap"), *_BWRAP_BASE, "--", true]):
         return "bubblewrap"
     return "none"
 
@@ -97,19 +102,20 @@ def seatbelt_profile(workdir: Path, readable: Sequence[Path], hidden: Sequence[P
 
 def bubblewrap_options(workdir: Path, readable: Sequence[Path],
                        hidden: Sequence[Path]) -> list[str]:
-    """The `bwrap` options for one execution: the filesystem read-only, an
-    empty tmpfs over each hidden directory, the given paths under them bound
-    back read-only, the working directory writable, and no network."""
+    """The `bwrap` options for one execution: the filesystem read-only, new
+    namespaces with a fresh /proc and no network, an empty tmpfs over each
+    hidden directory, the given paths under them bound back read-only, and
+    the working directory writable."""
     work = Path(workdir).resolve()
     secret = [p for p in _resolved(hidden) if p.is_dir()]
-    options = ["--ro-bind", "/", "/", "--dev", "/dev"]
+    options = list(_BWRAP_BASE)
     for path in secret:
         options += ["--tmpfs", str(path)]
     for path in _resolved(readable):
         if _under(path, secret):
             options += ["--ro-bind-try", str(path), str(path)]
     options += ["--bind", str(work), str(work), "--chdir", str(work),
-                "--unshare-net", "--die-with-parent", "--new-session"]
+                "--die-with-parent", "--new-session"]
     return options
 
 
