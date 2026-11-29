@@ -142,7 +142,7 @@ arf-pack-validate packs/my-problem
 
 The checker is not written at this stage. It comes from the first run on the pack: two agents write a checker each from the specification alone, the server compares them, and you choose one to freeze.
 
-The server registers the new pack the next time you run `arf` in the project, or straight away with `arf pack add packs/my-problem`.
+The server registers the new pack the next time you run `arf` in the project, or straight away with `arf pack add packs/my-problem`. A pack holds files and directories only: the server refuses a pack that contains a symbolic link, or whose directory is one, and never copies a link's target.
 
 If the pack has held-out data, keep it outside the project and import it with `arf heldout import my-problem PATH`.
 

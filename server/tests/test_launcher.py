@@ -377,6 +377,34 @@ def test_a_pack_that_does_not_validate_is_reported_and_skipped(arf, data_dir, pr
     assert control_status(data_dir)["packs"] == [TOY]
 
 
+def test_a_pack_holding_a_symbolic_link_is_reported_and_skipped(arf, data_dir, project,
+                                                                tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("s3cret")
+    linked = project / "packs" / "linked"
+    shutil.copytree(project / "packs" / TOY, linked)
+    manifest = linked / "pack.toml"
+    manifest.write_text(manifest.read_text().replace('name = "toy-pack"', 'name = "linked"'))
+    (linked / "fixtures" / "notes.txt").symlink_to(secret)
+    (project / "packs" / "whole").symlink_to(project / "packs" / TOY)
+    done = arf()
+    assert done.returncode == 0, done.stderr
+    assert "fixtures/notes.txt is a symbolic link" in done.stderr
+    assert "the pack directory is a symbolic link" in done.stderr
+    assert control_status(data_dir)["packs"] == [TOY]
+    assert not [p for p in (data_dir / "packs").rglob("*")
+                if p.is_file() and b"s3cret" in p.read_bytes()]
+
+
+def test_a_packs_directory_that_is_a_link_registers_nothing(arf, data_dir, project):
+    (project / "packs").rename(project / "elsewhere")
+    (project / "packs").symlink_to(project / "elsewhere")
+    done = arf()
+    assert done.returncode == 0, done.stderr
+    assert "is a symbolic link; its packs are not registered" in done.stderr
+    assert control_status(data_dir)["packs"] == []
+
+
 def registered_hash(data_dir, name=TOY):
     return json.loads((data_dir / "packs" / name / "current.json").read_text())["tree_hash"]
 

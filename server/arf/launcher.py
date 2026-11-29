@@ -203,7 +203,9 @@ def offer_pack(settings: config.Config, source: Path, accept_changes: bool = Fal
     A pack whose files differ from its registered copy is registered only when
     `accept_changes` is set or the owner agrees at the terminal. Return False
     when the server refused the pack."""
-    message = {"op": "register_pack", "source": str(source.resolve()),
+    # The path as given, made absolute: the server refuses a pack directory
+    # that is a symbolic link, which resolving here would hide from it.
+    message = {"op": "register_pack", "source": os.path.abspath(source),
                "accept_changes": accept_changes}
     reply = _control(settings, message)
     if "changes" in reply:
@@ -241,7 +243,9 @@ def launch(extra: list[str]) -> int:
     ensure_server(settings)
     project = Path.cwd()
     packs = project / "packs"
-    if packs.is_dir():
+    if packs.is_symlink():
+        print(f"arf: {packs} is a symbolic link; its packs are not registered", file=sys.stderr)
+    elif packs.is_dir():
         for source in sorted(packs.iterdir()):
             if (source / "pack.toml").is_file():
                 offer_pack(settings, source)

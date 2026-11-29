@@ -2,7 +2,9 @@
 
 Registering a pack copies its directory into the data directory under its name
 and tree hash. Checks run from these copies, so nothing an agent edits in the
-project's pack directory changes a verdict. Each copy stays in place once
+project's pack directory changes a verdict. A pack holds files and directories
+only: a symbolic link anywhere in it is refused and never followed, so no
+copy takes in a file from outside the pack. Each copy stays in place once
 written: a run keeps the copy whose hash it recorded, whatever is registered
 later.
 """
@@ -15,7 +17,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from .pack import Pack, PackError, load_pack, tree_hash
+from .pack import Pack, PackError, load_pack, refuse_symbolic_links, tree_hash
 
 HASH = re.compile(r"[0-9a-f]{64}")
 
@@ -73,15 +75,22 @@ class PackRegistry:
 
     def register(self, source: str | Path, accept_changes: bool = False) -> Pack:
         """Validate the pack at `source`, copy it and make the copy current.
-        Raise PackError if it does not conform, and PackChanged if a different
-        version of it is registered and `accept_changes` is false."""
+        Raise PackError if it does not conform or holds a symbolic link, and
+        PackChanged if a different version of it is registered and
+        `accept_changes` is false."""
+        if Path(source).is_symlink():
+            raise PackError(Path(source), ["the pack directory is a symbolic link"])
         source = Path(source).resolve()
+        refuse_symbolic_links(source)
         self.root.mkdir(parents=True, exist_ok=True)
         # Validate and hash the copy, so what is registered is what was checked.
+        # A link that appears in the source after the check above is copied as
+        # a link, never as its target, and the copy is checked again.
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.root))
         try:
             staged = staging / "pack"
-            shutil.copytree(source, staged)
+            shutil.copytree(source, staged, symlinks=True)
+            refuse_symbolic_links(staged)
             pack = load_pack(staged)
             if not _is_name(pack.name):
                 raise PackError(source, [f"[pack] name {pack.name!r} cannot name a directory"])

@@ -99,3 +99,58 @@ def test_directory_packs_read_from_disk(source):
     assert packs.at("toy-pack", "0" * 64).spec_path.read_text() == "edited"
     with pytest.raises(KeyError):
         packs.current("other")
+
+
+@pytest.fixture
+def secrets(tmp_path):
+    """Files of the data directory that a pack must never take in."""
+    cyoda = tmp_path / "data" / "cyoda"
+    heldout = tmp_path / "data" / "heldout"
+    cyoda.mkdir(parents=True)
+    heldout.mkdir()
+    (cyoda / "client.json").write_text('{"client_secret": "s3cret"}')
+    (heldout / "answers.txt").write_text("held out: s3cret")
+    return cyoda / "client.json", heldout
+
+
+def holds_secret(root):
+    return [p for p in root.rglob("*") if p.is_file() and b"s3cret" in p.read_bytes()]
+
+
+def test_pack_with_symbolic_links_is_refused(registry, source, secrets, tmp_path):
+    client, heldout = secrets
+    (source / "fixtures" / "notes.txt").symlink_to(client)
+    (source / "extra").symlink_to(heldout)
+    with pytest.raises(PackError) as raised:
+        registry.register(source)
+    assert raised.value.problems == [
+        "extra is a symbolic link; a pack holds only files and directories",
+        "fixtures/notes.txt is a symbolic link; a pack holds only files and directories"]
+    assert registry.names() == []
+    assert holds_secret(tmp_path / "data" / "packs") == []
+
+
+def test_link_added_to_a_registered_pack_is_refused(registry, source, secrets, tmp_path):
+    client, _ = secrets
+    old = registry.register(source).tree_hash()
+    (source / "SPEC.md").unlink()
+    (source / "SPEC.md").symlink_to(client)
+    for accept in (False, True):
+        with pytest.raises(PackError, match="SPEC.md is a symbolic link"):
+            registry.register(source, accept_changes=accept)
+    assert registry.current("toy-pack").tree_hash() == old
+    assert holds_secret(tmp_path / "data" / "packs") == []
+
+
+def test_pack_directory_that_is_a_link_is_refused(registry, source, tmp_path):
+    link = tmp_path / "project" / "packs" / "linked"
+    link.symlink_to(source)
+    with pytest.raises(PackError, match="is a symbolic link"):
+        registry.register(link)
+    assert registry.names() == []
+
+
+def test_tree_hash_refuses_a_link(source, secrets):
+    (source / "fixtures" / "T01" / "link").symlink_to(secrets[0])
+    with pytest.raises(PackError, match="fixtures/T01/link is a symbolic link"):
+        tree_hash(source)

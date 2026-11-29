@@ -7,6 +7,7 @@ into the checker's command template and runs the result as an argv list.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sys
 import tomllib
@@ -54,9 +55,33 @@ def _fill(template: list[str], values: dict[str, Any]) -> list[str]:
     return [PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), part) for part in template]
 
 
+def symbolic_links(root: Path) -> list[str]:
+    """The relative POSIX path of every symbolic link under `root`, in path
+    order. Linked directories are not entered."""
+    found = []
+    for directory, subdirectories, files in os.walk(root):
+        for name in [*subdirectories, *files]:
+            path = Path(directory, name)
+            if path.is_symlink():
+                found.append(path.relative_to(root).as_posix())
+    return sorted(found)
+
+
+def refuse_symbolic_links(root: Path) -> None:
+    """Raise PackError naming every symbolic link under `root`. A link's
+    target lies outside what a pack's hash and copy cover, and may be a file
+    the session cannot read."""
+    links = symbolic_links(root)
+    if links:
+        raise PackError(Path(root), [f"{name} is a symbolic link; a pack holds only files "
+                                     "and directories" for name in links])
+
+
 def tree_hash(root: Path) -> str:
     """SHA-256 over every file under `root`: each file's relative POSIX path,
-    its size and its bytes, in path order."""
+    its size and its bytes, in path order. Raise PackError if anything under
+    `root` is a symbolic link."""
+    refuse_symbolic_links(root)
     digest = hashlib.sha256()
     files = sorted((p.relative_to(root).as_posix(), p) for p in Path(root).rglob("*")
                    if p.is_file())
