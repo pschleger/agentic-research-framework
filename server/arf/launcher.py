@@ -50,8 +50,13 @@ DEFAULT_SESSION_COMMAND = ["claude"]
 # pipe named by its first argument, then execs the command, which keeps the
 # gate's PID and start time: the process the server has registered. It runs
 # isolated (-I -S), so it imports nothing from the project or site-packages.
+# Python ignores SIGPIPE and SIGXFSZ, which an exec keeps, and handles SIGINT
+# with a traceback; the gate gives all three their default handling.
 GATE = """\
-import os, sys
+import os, signal, sys
+for name in ("SIGINT", "SIGPIPE", "SIGXFSZ"):
+    if hasattr(signal, name):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
 wait = int(sys.argv[1])
 if os.read(wait, 1) != b"g":
     os._exit(1)
@@ -283,11 +288,17 @@ def _gated(argv: list[str], cwd: Path) -> tuple[int, subprocess.Popen]:
 
 def installed_code() -> list[Path]:
     """What the server and the launcher run: the Python environment they are
-    installed in (interpreter, dependencies and, when installed, the `arf`
-    package with its plugin), and the `arf` package where it lies outside it."""
-    environment = Path(sys.prefix).resolve()
+    installed in (its dependencies and, when installed, the `arf` package with
+    its plugin), the Python installation it is made from (the interpreter and
+    its standard library), and the `arf` package where it lies outside both."""
+    places = [Path(sys.prefix).resolve()]
+    base = Path(sys.base_prefix).resolve()
+    if base not in places:
+        places.append(base)
     package = Path(__file__).resolve().parent
-    return [environment] if package.is_relative_to(environment) else [environment, package]
+    if not any(package.is_relative_to(place) for place in places):
+        places.append(package)
+    return places
 
 
 def setup(command: list[str] | None) -> int:

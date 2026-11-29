@@ -112,6 +112,7 @@ def test_setup_writes_config_and_prints_paths(data_dir):
     # The environment the server runs from: its interpreter and dependencies, and
     # the package itself, which lies outside it in an editable install.
     assert f"Installed code: {Path(sys.prefix).resolve()}" in out
+    assert str(Path(sys.base_prefix).resolve()) in out  # the interpreter and its stdlib
     assert str(package) in out
     assert ("must not grant access to the data directory, and must grant read but not write "
             "access to the installed code") in out
@@ -383,6 +384,34 @@ def test_a_gate_ended_before_registration_completes_is_unregistered(monkeypatch,
     monkeypatch.setattr(launcher, "_answer", answer)
     assert launcher.launch([]) == 128 + signal.SIGKILL
     assert sent == ["register_session", "unregister_session"]
+
+
+def test_the_command_starts_with_default_signal_handling(arf, data_dir):
+    # An ignored SIGPIPE would survive exec: `yes` would then report the broken
+    # pipe instead of dying of it quietly.
+    config.save(config.Config(data_dir, free_port(), ["sh", "-c", "yes | head -1"]))
+    done = arf()
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.endswith("y\n") and "Broken pipe" not in done.stderr
+
+
+def test_an_interrupt_during_registration_ends_the_gate_quietly(monkeypatch, capfd, data_dir,
+                                                                tmp_path):
+    config.save(config.Config(data_dir, free_port(), [sys.executable, "-c", "pass"]))
+    monkeypatch.setenv("ARF_DATA_DIR", str(data_dir))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(launcher, "ensure_server", lambda settings: None)
+
+    def answer(settings, message):
+        if message["op"] == "register_session":
+            time.sleep(0.5)  # the gate is up and waiting
+            os.kill(message["root_pid"], signal.SIGINT)
+            time.sleep(0.5)
+            return {"session": "s1"}
+        return {}
+    monkeypatch.setattr(launcher, "_answer", answer)
+    assert launcher.launch([]) == 128 + signal.SIGINT
+    assert "KeyboardInterrupt" not in capfd.readouterr().err
 
 
 def test_a_slow_control_reply_is_waited_for(monkeypatch, capsys):
