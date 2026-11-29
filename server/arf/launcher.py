@@ -463,6 +463,11 @@ def setup(command: list[str] | None, store: str | None = None,
     print(f"Plugin:          {plugin_dir()}")
     print("Programs from:   " + "\n                 ".join(exec_path))
     print("Session program: " + "\n                 ".join(session_executable))
+    server = running_server(data_dir)
+    if server is not None:
+        print(f"The ledger server is still running (pid {server}). It runs the code it was "
+              "started from and the settings it read then, except the session program, until "
+              "`arf stop`; the next `arf` starts it again from this install.")
     print("A session's sandbox must not grant access to the data directory, and must grant "
           "read but not write access to the installed code, to the directories programs "
           "are run from (the server finds a checker's interpreter there) and to the session "

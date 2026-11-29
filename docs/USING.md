@@ -66,7 +66,7 @@ bin/arf-setup --session-executable /opt/homebrew/bin/node --session-command clau
 
 If the installer says that its directory is not on your `PATH`, run `uv tool update-shell` and open a new terminal.
 
-The installed copy is the code that runs, not your checkout. A checkout is writable from inside a session that works on it, so running it would let an agent change the server. Run `bin/arf-setup` again to install a new version.
+The installed copy is the code that runs, not your checkout. A checkout is writable from inside a session that works on it, so running it would let an agent change the server. Run `bin/arf-setup` again to install a new version; it builds the install from the checkout as it is. A ledger server that is running keeps running the code it was started from, and setup says so: run `arf stop`, then `bin/arf-setup` once more so that it also brings the Cyoda instance's workflows up to date, and the next `arf` starts the server from the new install.
 
 Settings worth knowing:
 

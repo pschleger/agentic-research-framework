@@ -1,10 +1,13 @@
 #!/bin/sh
 # Install the ledger server, the launcher and the plugin from this repository
 # with `uv tool install`, then run `arf setup` with the given arguments.
+# `--force` replaces an earlier install, and `--reinstall-package` has uv
+# build the package from the sources as they are: without it uv reuses the
+# package it built before, whatever has changed since.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-uv tool install --force "$root/server"
+uv tool install --force --reinstall-package arf-ledger "$root/server"
 bin_dir=$(uv tool dir --bin)
 case ":$PATH:" in
     *":$bin_dir:"*) ;;

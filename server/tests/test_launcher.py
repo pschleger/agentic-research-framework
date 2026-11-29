@@ -203,6 +203,19 @@ def test_setup_fails_when_it_cannot_tell_the_session_executable(data_dir):
     assert not (data_dir / "config.toml").exists()
 
 
+def test_setup_says_when_a_server_is_still_running(arf, data_dir, project):
+    file_config(data_dir, ["unused"])
+    quiet = setup(data_dir, "--store", "file")
+    assert quiet.returncode == 0 and "still running" not in quiet.stdout
+    assert arf("pack", "add", str(project / "packs" / TOY)).returncode == 0  # starts the server
+    pid = running_server(data_dir)
+    done = setup(data_dir, "--store", "file")
+    assert done.returncode == 0, done.stderr
+    out = " ".join(done.stdout.split())
+    assert f"The ledger server is still running (pid {pid})" in out
+    assert "`arf stop`" in out and running_server(data_dir) == pid
+
+
 def test_setup_without_a_terminal_records_claude(data_dir):
     done = setup(data_dir, "--store", "file")
     assert done.returncode == 0, done.stderr
@@ -810,5 +823,10 @@ def test_setup_script_is_posix_and_installs_from_its_own_root(tmp_path):
                           env={"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(home)})
     assert done.returncode == 0, done.stderr
     calls = log.read_text().splitlines()
-    assert calls[0] == f"uv tool install --force {REPO.resolve() / 'server'}"
+    # `--force` alone keeps the package uv built before: the package is named,
+    # so the install is made from the sources as they are.
+    assert calls[0] == ("uv tool install --force --reinstall-package arf-ledger "
+                        f"{REPO.resolve() / 'server'}")
+    project = (REPO / "server" / "pyproject.toml").read_text()
+    assert 'name = "arf-ledger"' in project
     assert calls[-1] == "arf setup --session-command claude"
