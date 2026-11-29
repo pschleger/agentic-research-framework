@@ -1,8 +1,13 @@
 """Who may do what in the attempt workflow, and when."""
+import copy
+import json
+
 import pytest
 
+from arf.cyoda.instance import DEFINITIONS
 from arf.ledger import Actor, FileLedger, GuardError
-from arf.ledger.interface import KINDS
+from arf.ledger.eventstore import EventLedger
+from arf.ledger.interface import KINDS, TARGET_STATES
 
 from test_ledger import (CA_1, CA_2, COORD, OWNER, REF_A, SERVICE, WORKER, WORKER_2,
                          add_candidate, add_defect, add_review, build, checkrun_fields,
@@ -349,3 +354,73 @@ def test_value_that_is_not_json_is_refused_cleanly(tmp_path):
     assert led.export() == before and led.get("Attempt", att)["state"] == "open"
     assert led.transition(att, "closed", {"blocker_artifact": "abc"}, WORKER) == "closed"
     assert FileLedger(led.root).export() == led.export()
+
+
+def test_freezing_an_active_target_keeps_it_active(tmp_path):
+    led = FileLedger(tmp_path / "l")
+    target = new_target(led)
+    led.set_target_state(target, "active", OWNER)
+    checker = led.freeze_checker(target, new_draft(led, target), OWNER)
+    frozen = led.get("Target", target)
+    assert frozen["state"] == "active"
+    assert frozen["checker_id"] == checker and frozen["checker_hash"] == "chk-hash"
+
+
+def test_freezing_a_retired_target_is_refused(tmp_path):
+    led = FileLedger(tmp_path / "l")
+    target = new_target(led)
+    led.set_target_state(target, "retired", OWNER)
+    draft = new_draft(led, target)
+    before = led.export(), {kind: led.query(kind) for kind in KINDS}
+    with pytest.raises(GuardError, match="retired"):
+        led.freeze_checker(target, draft, OWNER)
+    assert (led.export(), {kind: led.query(kind) for kind in KINDS}) == before
+
+
+class MemoryLedger(EventLedger):
+    """Events in a list, so a ledger can be copied to try each next step."""
+
+    def __init__(self):
+        self.stored = []
+        super().__init__()
+
+    def _load_events(self):
+        return []
+
+    def _append_event(self, event):
+        self.stored.append(event)
+
+
+@pytest.mark.parametrize("role", ["scoring", "branch"])
+def test_every_target_state_change_is_an_edge_of_its_workflow(role):
+    """From every reachable target, each step the ledger allows either keeps
+    the state or moves along an edge of Target.json, so Cyoda can follow."""
+    workflow = json.loads((DEFINITIONS / "workflows" / "Target.json").read_text())
+    edges = {(state, t["next"]) for state, d in workflow["states"].items()
+             for t in d["transitions"]}
+    start = MemoryLedger()
+    target = new_target(start, role)
+    draft = new_draft(start, target)
+    steps = [lambda led, s=s: led.set_target_state(target, s, OWNER) for s in TARGET_STATES]
+    steps += [lambda led: led.freeze_checker(target, draft, OWNER),
+              lambda led: led.approve_target(target, OWNER)]
+
+    def config(led):
+        t = led.get("Target", target)
+        return t["state"], bool(t["checker_hash"]), t.get("approved_by")
+
+    seen, frontier, moves = {config(start)}, [start], set()
+    while frontier:
+        led = frontier.pop()
+        for step in steps:
+            after = copy.deepcopy(led)
+            try:
+                step(after)
+            except GuardError:
+                continue
+            moves.add((led.get("Target", target)["state"], after.get("Target", target)["state"]))
+            if config(after) not in seen:
+                seen.add(config(after))
+                frontier.append(after)
+    assert ("active", "active") in moves  # freezing an active target keeps it there
+    assert {(a, b) for a, b in moves if a != b} <= edges

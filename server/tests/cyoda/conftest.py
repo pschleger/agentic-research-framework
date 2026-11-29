@@ -1,20 +1,7 @@
-import socket
-
 import pytest
 
 from arf.cyoda.instance import CyodaInstance
-
-
-def free_ports(count: int) -> list[int]:
-    """Distinct ports that were free on 127.0.0.1 a moment ago."""
-    sockets = [socket.socket() for _ in range(count)]
-    try:
-        for s in sockets:
-            s.bind(("127.0.0.1", 0))
-        return [s.getsockname()[1] for s in sockets]
-    finally:
-        for s in sockets:
-            s.close()
+from helpers import free_ports
 
 
 @pytest.fixture(scope="session")

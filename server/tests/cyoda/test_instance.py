@@ -1,7 +1,10 @@
 """(C) A local cyoda-go instance under JWT auth, and the client the ledger uses."""
 import base64
 import json
+import os
+import signal
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -12,7 +15,8 @@ from arf.cyoda.client import CyodaClient, CyodaError
 from arf.cyoda.instance import DEFINITIONS, MODELS, CyodaInstance
 from arf.ledger import guards
 from arf.ledger.interface import ATTEMPT_STATES, KINDS, TARGET_STATES
-from helpers import needs_cyoda
+from arf.cyoda.instance import _in_use
+from helpers import free_ports, needs_cyoda
 
 pytestmark = needs_cyoda
 
@@ -215,3 +219,88 @@ def test_instance_runs_on_its_own_ports(tmp_path, cyoda):
     with pytest.raises(RuntimeError, match="in use"):
         other.provision()
     other.stop()
+
+
+def fresh_instance(data_dir):
+    http_port, grpc_port, admin_port = free_ports(3)
+    return CyodaInstance(data_dir, http_port=http_port, grpc_port=grpc_port,
+                         admin_port=admin_port)
+
+
+def ports_free(instance):
+    return not any(_in_use(p) for p in (instance.http_port, instance.grpc_port,
+                                         instance.admin_port))
+
+
+def kill_recorded(instance):
+    """Teardown: stop a process the instance recorded, if one is left."""
+    try:
+        os.kill(json.loads(instance.pid_path.read_text())["pid"], signal.SIGKILL)
+    except (OSError, ValueError, KeyError):
+        pass
+
+
+def test_failed_provision_stops_the_instance_it_started(tmp_path, monkeypatch):
+    instance = fresh_instance(tmp_path)
+
+    def refuse():
+        raise RuntimeError("the client could not be created")
+
+    monkeypatch.setattr(instance, "_provision_client", refuse)
+    try:
+        with pytest.raises(RuntimeError, match="client could not"):
+            instance.provision()
+        assert not instance.running() and ports_free(instance)
+        assert not instance.pid_path.exists()
+    finally:
+        instance.stop()
+        kill_recorded(instance)
+
+
+def test_failed_provision_leaves_a_running_instance_running(cyoda, monkeypatch):
+    def refuse():
+        raise RuntimeError("the client could not be created")
+
+    monkeypatch.setattr(cyoda, "_provision_client", refuse)
+    with pytest.raises(RuntimeError):
+        cyoda.provision()
+    assert cyoda.running()
+
+
+def test_start_takes_over_its_own_orphan(tmp_path):
+    """An instance whose starter exited is recognised by its recorded process
+    and used as it is, then stopped like any other."""
+    instance = fresh_instance(tmp_path)
+    starter = ("import sys; from arf.cyoda.instance import CyodaInstance; "
+               "CyodaInstance(sys.argv[1], *map(int, sys.argv[2:])).provision()")
+    try:
+        subprocess.run([sys.executable, "-c", starter, str(tmp_path), str(instance.http_port),
+                        str(instance.grpc_port), str(instance.admin_port)], check=True)
+        assert not ports_free(instance)  # the orphan holds the ports
+        instance.start()
+        assert instance.running()
+        instance.provision()
+        entity = instance.client().create("Run", {"ledger_id": "run-000001", "kind": "Run",
+                                                  "record": "{}"})
+        assert instance.client().get(entity)["meta"]["id"] == entity
+        instance.stop()
+        assert not instance.running() and ports_free(instance)
+        assert not instance.pid_path.exists()
+    finally:
+        instance.stop()
+        kill_recorded(instance)
+
+
+def test_stale_record_does_not_admit_a_foreign_listener(tmp_path, cyoda):
+    """A recorded process that has exited says nothing about who holds the
+    ports now: the ports in use are refused."""
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    other = CyodaInstance(tmp_path, http_port=cyoda.http_port, grpc_port=cyoda.grpc_port,
+                          admin_port=cyoda.admin_port)
+    other.cyoda_dir.mkdir()
+    other.pid_path.write_text(json.dumps({"pid": gone.pid, "started": 0.0, "path": "",
+                                          "boot": ""}))
+    with pytest.raises(RuntimeError, match="in use"):
+        other.start()
+    assert cyoda.running()

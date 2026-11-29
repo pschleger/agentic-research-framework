@@ -321,11 +321,15 @@ class EventLedger(abc.ABC):
         """Freeze a draft as the target's checker. Allowed once per target
         version, by the human owner. Until then, claims on the target cannot
         reach verified. The Checker's authors are the authors of every draft
-        written for the target."""
+        written for the target. A retired target is not frozen, and a target
+        moves forward only: it becomes active if it is approved or already
+        active, and checker_frozen otherwise."""
         target = self._stored("Target", target_id)
         draft = self._stored("CheckerDraft", draft_id)
         if actor.role != "human_owner":
             _refuse("only the human owner freezes a checker")
+        if target["state"] == "retired":
+            _refuse("a retired target cannot have its checker frozen")
         if target["checker_hash"]:
             _refuse("this target version already has a frozen checker")
         if draft["target_id"] != target_id:
@@ -353,7 +357,10 @@ class EventLedger(abc.ABC):
             "target_version": target["version"], "sha256": draft["sha256"],
             "command": draft["command"], "authors": authors, "draft_id": draft_id}, actor)
         target.update(checker_hash=draft["sha256"], checker_id=checker_id)
-        target["state"] = "active" if target.get("approved_by") else "checker_frozen"
+        if target.get("approved_by") or target["state"] == "active":
+            target["state"] = "active"
+        else:
+            target["state"] = "checker_frozen"
         return checker_id
 
     @_operation

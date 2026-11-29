@@ -1,5 +1,6 @@
 """Actors and steps shared by the service and conformance tests."""
 import shutil
+import socket
 
 import pytest
 
@@ -7,6 +8,18 @@ from arf.ledger import Actor
 
 # (C): tests that run a local cyoda-go instance.
 needs_cyoda = pytest.mark.skipif(shutil.which("cyoda") is None, reason="cyoda is not on PATH")
+
+
+def free_ports(count: int) -> list[int]:
+    """Distinct ports that were free on 127.0.0.1 a moment ago."""
+    sockets = [socket.socket() for _ in range(count)]
+    try:
+        for s in sockets:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in sockets]
+    finally:
+        for s in sockets:
+            s.close()
 
 OWNER = Actor("owner", "human_owner")
 COORD = Actor("main-session", "coordinator")

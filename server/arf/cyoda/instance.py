@@ -1,7 +1,10 @@
 """A local cyoda-go instance on SQLite under JWT auth, owned by the ledger server.
 
 Everything it keeps is in `<data_dir>/cyoda` (mode 0700): the RSA signing key,
-the ledger server's M2M client secret, the database and the log. Setup follows
+the ledger server's M2M client secret, the database, the log, and the record of
+the running process (pid, start time and executable). The record lets a later
+start recognise an instance whose starter exited, and use it rather than
+refuse its ports. Setup follows
 docs/spikes/cyoda-jwt-setup.md. Secrets never appear on a command line: the
 admin token is signed by `cyoda token` from the key file named in its
 environment, and tokens and client credentials travel in request headers.
@@ -12,12 +15,14 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
 import time
-from typing import IO
+from typing import IO, Any, Callable
 
+from .. import identity
 from .client import MODEL_VERSION, CyodaClient, CyodaError, http
 
 DEFINITIONS = pathlib.Path(__file__).resolve().parent / "definitions"
@@ -56,6 +61,7 @@ class CyodaInstance:
         self.client_path = self.cyoda_dir / "client.json"
         self.db_path = self.cyoda_dir / "cyoda.db"
         self.log_path = self.cyoda_dir / "cyoda.log"
+        self.pid_path = self.cyoda_dir / "cyoda.pid"
         self.http_port = http_port
         self.grpc_port = grpc_port
         self.admin_port = admin_port
@@ -65,6 +71,7 @@ class CyodaInstance:
         self.binary = os.path.abspath(found) if found else None
         self._process: subprocess.Popen[bytes] | None = None
         self._log: IO[bytes] | None = None
+        self._adopted: dict[str, Any] | None = None  # a recorded process this object uses
 
     # ---- process ------------------------------------------------------
     def _environment(self) -> dict[str, str]:
@@ -101,15 +108,64 @@ class CyodaInstance:
         self.cyoda_dir.chmod(0o700)
 
     def running(self) -> bool:
-        return self._process is not None and self._process.poll() is None
+        if self._process is not None:
+            return self._process.poll() is None
+        return self._adopted is not None and self._is_alive(self._adopted)
+
+    # The record of the running process.
+    def _record(self, pid: int) -> None:
+        info = identity.process_info(pid)
+        if info is not None:
+            _write_private(self.pid_path, json.dumps(
+                {"pid": pid, "started": info.started, "path": info.path,
+                 "boot": identity.boot_id()}).encode() + b"\n")
+
+    def _recorded(self) -> dict[str, Any] | None:
+        """The recorded process, while it is still the process recorded."""
+        try:
+            record = json.loads(self.pid_path.read_text())
+        except (OSError, ValueError):
+            return None
+        return record if self._is_alive(record) else None
+
+    @staticmethod
+    def _is_alive(record: dict[str, Any]) -> bool:
+        try:
+            info = identity.process_info(int(record["pid"]))
+            same_boot = record["boot"] == identity.boot_id()
+        except (KeyError, TypeError, ValueError, OSError):
+            return False
+        return (same_boot and info is not None and info.started == record["started"]
+                and info.path == record["path"])
+
+    def _wait_ready(self, alive: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + READY_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if not alive():
+                raise RuntimeError(f"cyoda exited before it was ready; see {self.log_path}")
+            try:
+                if http("GET", f"http://127.0.0.1:{self.admin_port}/readyz", timeout=1)[0] == 200:
+                    return
+            except CyodaError:
+                pass
+            time.sleep(0.05)
+        raise RuntimeError(f"cyoda was not ready within {READY_TIMEOUT_S:.0f} s; "
+                           f"see {self.log_path}")
 
     def start(self) -> None:
         """Start the instance and wait until it is ready. Does nothing if this
-        object already runs it."""
+        object already runs it. If the recorded process is still alive, it is
+        this instance's and is used as it is. Ports held by anything else are
+        refused."""
         if self.running():
             return
         binary = self._require_binary()
         self._prepare_dir()
+        recorded = self._recorded()
+        if recorded is not None:
+            self._wait_ready(lambda: self._is_alive(recorded))
+            self._adopted = recorded
+            return
         busy = [p for p in (self.http_port, self.grpc_port, self.admin_port) if _in_use(p)]
         if busy:
             raise RuntimeError(f"port {busy[0]} on 127.0.0.1 is already in use")
@@ -118,33 +174,44 @@ class CyodaInstance:
         self._process = subprocess.Popen([binary], env=self._environment(), cwd=self.cyoda_dir,
                                          stdin=subprocess.DEVNULL, stdout=self._log,
                                          stderr=subprocess.STDOUT)
-        deadline = time.monotonic() + READY_TIMEOUT_S
-        while time.monotonic() < deadline:
-            if self._process.poll() is not None:
-                self._close_log()
-                raise RuntimeError(f"cyoda exited with status {self._process.returncode}; "
-                                   f"see {self.log_path}")
-            try:
-                if http("GET", f"http://127.0.0.1:{self.admin_port}/readyz", timeout=1)[0] == 200:
-                    return
-            except CyodaError:
-                pass
-            time.sleep(0.05)
-        self.stop()
-        raise RuntimeError(f"cyoda was not ready within {READY_TIMEOUT_S:.0f} s; "
-                           f"see {self.log_path}")
+        try:
+            self._record(self._process.pid)
+            self._wait_ready(self.running)
+        except BaseException:
+            self.stop()
+            raise
 
     def stop(self) -> None:
         """Stop the instance and wait for it to exit."""
         process, self._process = self._process, None
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=STOP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        adopted, self._adopted = self._adopted, None
+        if process is not None:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=STOP_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        elif adopted is not None:
+            self._stop_adopted(adopted)
+        if process is not None or adopted is not None:
+            self.pid_path.unlink(missing_ok=True)
         self._close_log()
+
+    def _stop_adopted(self, record: dict[str, Any]) -> None:
+        """Stop a recorded process that is not this object's child."""
+        for sig, wait_s in ((signal.SIGTERM, STOP_TIMEOUT_S), (signal.SIGKILL, STOP_TIMEOUT_S)):
+            if not self._is_alive(record):
+                return
+            os.kill(record["pid"], sig)
+            deadline = time.monotonic() + wait_s
+            while time.monotonic() < deadline and self._is_alive(record):
+                try:
+                    os.waitpid(record["pid"], os.WNOHANG)  # reaps it if it is a child after all
+                except ChildProcessError:
+                    pass
+                time.sleep(0.05)
 
     def _close_log(self) -> None:
         if self._log is not None:
@@ -155,12 +222,23 @@ class CyodaInstance:
     def provision(self) -> None:
         """Make the instance ready for the ledger server: signing key, running
         process, M2M client and its stored secret, locked models and imported
-        workflows. Safe to run again."""
+        workflows. Safe to run again. If it fails, a process it launched is
+        stopped."""
         self._prepare_dir()
         if not self.signing_key_path.exists():
             self._generate_signing_key()
+        launched = self._process
         self.start()
-        self._provision_client()
+        try:
+            self._provision_client()
+            self._import_definitions()
+        except BaseException:
+            if self._process is not launched:  # this call launched the process
+                self.stop()
+            raise
+
+    def _import_definitions(self) -> None:
+        """Import and lock every model, and import the workflows."""
         client = self.client()
         for model in MODELS:
             sample = json.loads((DEFINITIONS / "models" / f"{model}.json").read_text())
