@@ -5,12 +5,6 @@ and once more when a call answers 401. The client secret travels only in the
 Basic header of the token request and the token only in the Bearer header.
 Requests never go through a proxy. One client may be used from several
 threads.
-
-A port on localhost says nothing about who listens on it. A client made by
-the instance that runs cyoda-go is given that instance's `serving` check: it
-sends nothing unless the instance's process is alive, and sends the client
-secret for a token only once the instance has confirmed that this process
-holds the listening sockets.
 """
 from __future__ import annotations
 
@@ -21,7 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable
+from typing import Any
 
 MODEL_VERSION = 1
 
@@ -44,15 +38,6 @@ class CyodaError(Exception):
             return json.loads(self.body)["properties"]["errorCode"]
         except (ValueError, KeyError, TypeError):
             return None
-
-
-class CyodaUnavailable(CyodaError):
-    """Nothing was sent: the instance's own process is not the one that would
-    receive it. `reason` says why."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(0, reason)
-        self.reason = reason
 
 
 def http(method: str, url: str, data: bytes | None = None,
@@ -78,11 +63,7 @@ class CyodaClient:
     AUDIT_PAGE_SIZE = 1000
     RENEW_BEFORE_S = 60  # renew a token this long before it expires
 
-    def __init__(self, base_url: str, tenant: str, client_id: str, client_secret: str,
-                 serving: Callable[[bool], None] | None = None) -> None:
-        """`serving(ports)` raises CyodaUnavailable unless the instance's
-        process is alive and, with `ports`, holds its listening sockets."""
-        self._serving = serving
+    def __init__(self, base_url: str, tenant: str, client_id: str, client_secret: str) -> None:
         self.base_url = base_url.rstrip("/")
         self.tenant = tenant
         self.client_id = client_id
@@ -92,10 +73,6 @@ class CyodaClient:
         self._token_lock = threading.Lock()
 
     # ---- tokens -------------------------------------------------------
-    def _check_serving(self, ports: bool = False) -> None:
-        if self._serving is not None:
-            self._serving(ports)
-
     def _renew(self) -> None:
         status, body = http("POST", f"{self.base_url}/tenants/{_quote(self.tenant)}/oauth/token",
                             b"grant_type=client_credentials",
@@ -110,7 +87,6 @@ class CyodaClient:
     def _bearer(self) -> str:
         with self._token_lock:
             if self._token is None or time.monotonic() >= self._expires_at - self.RENEW_BEFORE_S:
-                self._check_serving(ports=True)  # before the client secret is sent
                 self._renew()
             return self._token  # type: ignore[return-value]
 
@@ -125,16 +101,13 @@ class CyodaClient:
     def request(self, method: str, path: str, body: Any = None,
                 params: dict[str, Any] | None = None) -> Any:
         """Send `body` as JSON to `path` under the API root and return the
-        decoded answer. Raises CyodaError unless the status is 2xx, and
-        CyodaUnavailable, with nothing sent, when the instance's process is
-        not the one listening."""
+        decoded answer. Raises CyodaError unless the status is 2xx."""
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
         data = None if body is None else json.dumps(body).encode("utf-8")
         for renewed in (False, True):
             token = self._bearer()
-            self._check_serving()  # before the token is sent
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
             if data is not None:
                 headers["Content-Type"] = "application/json"

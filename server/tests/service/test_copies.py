@@ -1,11 +1,11 @@
-"""Checks run from the server's own copies of packs and checkers, never from
+"""Checks run from the service's own copies of packs and checkers, never from
 files in the project."""
 import hashlib
 
 import pytest
 
 from arf.ledger import GuardError
-from arf.pack import PackError
+from arf.pack import load_pack
 
 from helpers import (CA1, CA2, COORD, OWNER, R1, TOY, TOY_COMMAND, W1, W2, claimed, frozen_run,
                      reregister, submitted)
@@ -19,7 +19,7 @@ def test_project_edits_after_run_start_do_not_change_a_verdict(svc, packs_root):
     manifest.write_text(manifest.read_text().replace('1 = "unmet"', '1 = "accepted"'))
     assert svc.request_check(COORD, submitted(svc, run, b"12"))["verdict"] == "unmet"
     # A new version registered while the run is under way leaves the run's copy in use.
-    svc.packs.register(packs_root / TOY, accept_changes=True)
+    svc.packs.register(packs_root / TOY)
     assert svc.pack(TOY).verdict_for(1) == "accepted"
     attempt = submitted(svc, run, b"12", worker=W2)
     assert svc.request_check(COORD, attempt)["verdict"] == "unmet"
@@ -58,7 +58,7 @@ def test_brief_points_at_the_project(svc, packs_root):
     manifest.write_text(manifest.read_text().replace(
         '{ id = "i1", params = { beat = 10, floor = 3 } }',
         '{ id = "i1", params = { beat = 10, floor = 3 }, starting = "fixtures/T01/candidate.txt" }'))
-    svc.packs.register(source, accept_changes=True)
+    svc.packs.register(source)
     run = frozen_run(svc)
     starting = svc.my_brief(W1, claimed(svc, run))["starting"]
     assert starting == str(source / "fixtures" / "T01" / "candidate.txt")
@@ -72,7 +72,7 @@ def ship(svc, packs_root, sha256, authors='["a", "b"]'):
     manifest = packs_root / TOY / "pack.toml"
     manifest.write_text(manifest.read_text().replace(
         'sha256 = ""', f'sha256 = "{sha256}"\nauthors = {authors}'))
-    svc.packs.register(packs_root / TOY, accept_changes=True)
+    svc.packs.register(packs_root / TOY)
 
 
 def file_hash(path):
@@ -177,11 +177,9 @@ def edit_manifest(packs_root, old, new):
     manifest.write_text(text.replace(old, new))
 
 
-def offer(svc, packs_root):
-    """Register the project's edited pack as the server does: with the
-    owner's agreement to the change, and the service's say on it."""
-    return svc.packs.register(packs_root / TOY, accept_changes=True,
-                              check=svc.frozen_pack_changes)
+def changes(svc, packs_root):
+    """Why the project's edited pack cannot replace the registered copy."""
+    return svc.frozen_pack_changes(svc.pack(TOY), load_pack(packs_root / TOY))
 
 
 MEANING_CHANGES = {
@@ -198,35 +196,32 @@ MEANING_CHANGES = {
 
 
 @pytest.mark.parametrize("what", MEANING_CHANGES)
-def test_change_to_what_a_frozen_checker_decides_is_refused(svc, packs_root, what):
+def test_change_to_what_a_frozen_checker_decides_needs_a_new_target_version(svc, packs_root, what):
     """The Checker record binds the checker's bytes and command, not the
     manifest's exit-code map, score field or instance parameters, so a
     change to those under a frozen checker needs a new target version."""
     frozen_run(svc)
-    registered = svc.pack(TOY).tree_hash()
     edit_manifest(packs_root, *MEANING_CHANGES[what])
-    with pytest.raises(PackError) as refused:
-        offer(svc, packs_root)
-    (problem,) = refused.value.problems
+    (problem,) = changes(svc, packs_root)
     assert what in problem and "raise [target] version" in problem
-    assert svc.pack(TOY).tree_hash() == registered
 
 
 def test_the_same_change_is_registered_under_a_new_target_version(svc, packs_root):
     frozen_run(svc)
     edit_manifest(packs_root, '1 = "unmet"', '1 = "accepted"')
     edit_manifest(packs_root, "[target]\nversion = 1", "[target]\nversion = 2")
-    assert offer(svc, packs_root).verdict_for(1) == "accepted"
+    assert changes(svc, packs_root) == []
+    assert svc.packs.register(packs_root / TOY).verdict_for(1) == "accepted"
     assert svc.start_run(OWNER, TOY, "smoke", "autonomous")["checker_frozen"] is False
 
 
-def test_the_same_change_is_registered_while_no_checker_is_frozen(svc, packs_root):
+def test_the_same_change_is_allowed_while_no_checker_is_frozen(svc, packs_root):
     svc.start_run(OWNER, TOY, "smoke", "autonomous")
     edit_manifest(packs_root, '1 = "unmet"', '1 = "accepted"')
-    assert offer(svc, packs_root).verdict_for(1) == "accepted"
+    assert changes(svc, packs_root) == []
 
 
-def test_other_changes_are_registered_under_a_frozen_checker(svc, packs_root):
+def test_other_changes_are_allowed_under_a_frozen_checker(svc, packs_root):
     frozen_run(svc)
     source = packs_root / TOY
     (source / "SPEC.md").write_text("A clearer specification.\n")
@@ -238,6 +233,7 @@ def test_other_changes_are_registered_under_a_frozen_checker(svc, packs_root):
                   '  { id = "f1", params = { beat = 50, floor = 5 } },\n]\n\n[score]')
     sha = file_hash(source / "checker.py")
     edit_manifest(packs_root, 'sha256 = ""', f'sha256 = "{sha}"\nauthors = ["a", "b"]')
-    pack = offer(svc, packs_root)
+    assert changes(svc, packs_root) == []
+    pack = svc.packs.register(packs_root / TOY)
     assert [i.id for i in pack.instances("smoke")] == ["i1", "i2", "i3"]
     assert pack.tiers() == ["smoke", "review", "full"] and pack.checker_sha256 == sha

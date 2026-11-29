@@ -7,9 +7,8 @@ workflow states show the run: an Attempt's or a Target's state change fires
 the workflow transition `to_<state>`. The entities are derived from the log.
 An operation whose event is stored has happened, even if its entity could not
 be written; such an entity is counted as behind and `resync()` brings it up to
-date. When it is unknown whether an event was stored, or Cyoda's process is
-no longer the one listening on its port, the ledger takes no more writes
-until it is opened again (LedgerHalted).
+date. When it is unknown whether an event was stored, the ledger takes no
+more writes until it is opened again (LedgerHalted).
 
 An event or record is written as JSON text with every non-ASCII character
 escaped, so that Cyoda keeps it exactly. Text too large for one write is kept
@@ -27,7 +26,7 @@ from typing import Any
 from ..ledger.eventstore import ChainError, EventLedger, event_hash
 from ..ledger.filestore import ArtifactFiles
 from ..ledger.interface import KINDS
-from .client import CyodaClient, CyodaError, CyodaUnavailable
+from .client import CyodaClient, CyodaError
 from .instance import DEFINITIONS
 
 DEFAULT_CHUNK_THRESHOLD = 4 * 1024 * 1024  # bytes of escaped content in one write
@@ -165,13 +164,6 @@ class CyodaLedger(ArtifactFiles, EventLedger):
                 "seq": event["seq"], "prev": event["prev"], "kind": event["kind"],
                 "ledger_id": event["id"],
                 **self._content(text, "arf.Event", {"seq": event["seq"]})})
-        except CyodaUnavailable as exc:
-            # Nothing was sent, so the event is not stored and the operation
-            # has not happened. Nothing more is sent until Cyoda runs again.
-            self._halted = (f"Cyoda is not running: {exc.reason}. The ledger takes no writes "
-                            "until it is reopened; `arf reopen` starts Cyoda again")
-            log.error("%s", self._halted)
-            raise LedgerHalted(self._halted) from exc
         except CyodaError as exc:
             if exc.status != 0 and exc.code != "UNIQUE_VIOLATION":
                 raise  # refused, and nothing was stored

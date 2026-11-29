@@ -18,7 +18,6 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from . import sandbox
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
 from .ledger import guards
@@ -69,31 +68,14 @@ def _require(condition: bool, message: str) -> None:
 
 class LedgerService:
     """`packs` is a PackRegistry, or a DirectoryPacks where no copies are needed:
-    anything with `current`, `at`, `source` and `names`. No program the
-    service runs can read under the `hidden` paths except the files that
-    execution was given, and each finds its programs on the directories of
-    `exec_path`. `heldout_root` holds each pack's held-out data in a directory
-    named after the pack."""
+    anything with `current`, `at`, `source` and `names`."""
 
-    def __init__(self, ledger, packs, hidden: Sequence[Path] = (),
-                 heldout_root: Path | None = None,
-                 clock: Callable[[], float] = time.time,
-                 exec_path: Sequence[str] = sandbox.DEFAULT_EXEC_PATH) -> None:
+    def __init__(self, ledger, packs, clock: Callable[[], float] = time.time) -> None:
         self.ledger = ledger
-        self.exec_path = [str(d) for d in exec_path]
         self.clock = clock
         self.packs = packs
-        self.hidden = [Path(p) for p in hidden]
-        self.heldout_root = Path(heldout_root) if heldout_root is not None else None
         self.check_timeout = 600.0
         self._lock = threading.RLock()
-
-    @contextlib.contextmanager
-    def quiesced(self):
-        """Hold off every tool call, and the checks they run, for the duration
-        of the block: it starts once no call is in progress."""
-        with self._lock:
-            yield
 
     # ---- lookups ------------------------------------------------------
     def pack(self, name: str) -> Pack:
@@ -258,17 +240,15 @@ class LedgerService:
     def adopt_shipped_checker(self, name: str) -> dict:
         """Freeze the checker a registered pack ships, on the owner's word,
         with the authors its manifest names. The checker must pass the pack's
-        fixtures in the execution sandbox, and the freeze guards are checked
-        before any draft is written, so a refusal leaves no draft behind."""
+        fixtures, and the freeze guards are checked before any draft is
+        written, so a refusal leaves no draft behind."""
         pack = self.pack(name)
         data, problem = self._shipped(pack)
         _require(data is not None, str(problem))
         with self._lock:
             with self._checker_file(data) as path:
                 results = run_fixtures(pack.fixtures_path, pack.selftest_argv(checker=path),
-                                       timeout=self.check_timeout, isolated=True,
-                                       hidden=self.hidden, readable=[pack.root, path],
-                                       exec_path=self.exec_path)
+                                       timeout=self.check_timeout, isolated=True)
             failed = [f"{r.name} ({r.detail})" for r in results if not r.passed]
             _require(not failed, f"the checker pack {pack.name} ships fails the pack's "
                                  f"fixtures: {'; '.join(failed)}")
@@ -407,8 +387,7 @@ class LedgerService:
                 with self._draft_file(a["sha256"]) as path_a, \
                         self._draft_file(b["sha256"]) as path_b:
                     found = cross_check(pack, path_a, path_b, command_a=a["command"],
-                                        command_b=b["command"], timeout=self.check_timeout,
-                                        hidden=self.hidden, exec_path=self.exec_path)
+                                        command_b=b["command"], timeout=self.check_timeout)
                 disagreements += [{"case": d.case, "a": {"draft_id": a["id"], **d.a},
                                    "b": {"draft_id": b["id"], **d.b}} for d in found]
         return {"drafts": [{"draft_id": d["id"], "author": d["author"], "sha256": d["sha256"],
@@ -464,8 +443,8 @@ class LedgerService:
 
     def expire_due(self) -> list[str]:
         """Expire every open attempt whose time has passed; return their IDs.
-        An expired attempt takes no candidate. Not a tool: the server's timer
-        calls it."""
+        An expired attempt takes no candidate. Not a tool: the entry point that
+        serves the tools calls it."""
         with self._lock:
             now = self.clock()
             due = [a["id"] for a in self.ledger.query("Attempt", state="open")
@@ -517,7 +496,7 @@ class LedgerService:
         outcome = self._run_checker(att, bytes(data))
         digest = self._store_output(att, outcome, "self_check_output")
         return {"verdict": outcome.verdict, "score": outcome.score,
-                "summary": _summary(outcome.output), "output_sha256": digest}
+                "summary": outcome.summary, "output_sha256": digest}
 
     # ---- checker author -----------------------------------------------
     @contextlib.contextmanager
@@ -562,9 +541,7 @@ class LedgerService:
         digest = self.ledger.put_artifact(bytes(data))
         with self._draft_file(digest) as path:
             results = run_fixtures(pack.fixtures_path, pack.selftest_argv(command, checker=path),
-                                   timeout=self.check_timeout, isolated=True,
-                                   hidden=self.hidden, readable=[pack.root, path],
-                                   exec_path=self.exec_path)
+                                   timeout=self.check_timeout, isolated=True)
         self_test = {"passed": sum(r.passed for r in results),
                      "failed": [r.name for r in results if not r.passed]}
         draft_id = self.ledger.create("CheckerDraft", {
@@ -659,8 +636,7 @@ class LedgerService:
                    if target["checker_hash"] else None)
         outcome = run_reproduce(pack, self.ledger.get_artifact(candidate["sha256"]),
                                 bytes(minimal_trace), timeout=self.check_timeout,
-                                checker_path=checker, hidden=self.hidden,
-                                exec_path=self.exec_path)
+                                checker_path=checker)
 
         def keep(data: bytes, kind: str, by: Actor) -> str:
             digest = self.ledger.put_artifact(data)
@@ -693,21 +669,18 @@ class LedgerService:
         return pack, checker, self.ledger.artifact_path(checker["sha256"])
 
     def _heldout(self, pack: Pack) -> Path | None:
-        """The pack's held-out directory, for a pack with a [heldout] table."""
-        if not pack.has_heldout:
+        """The held-out directory a pack's [heldout] table names. A relative
+        path is taken from the project's pack directory."""
+        if pack.heldout is None:
             return None
-        _require(self.heldout_root is not None,
-                 f"pack {pack.name} declares held-out data, and this service has no "
-                 "held-out directory")
-        return self.heldout_root / pack.name
+        return self.packs.source(pack.name) / pack.heldout
 
     def _run_checker(self, att: dict[str, Any], candidate: bytes) -> CheckOutcome:
         pack, checker, path = self._frozen_checker(att)
         try:
             return run_check(pack, att["instance"], candidate, checker["sha256"],
                              timeout=self.check_timeout, checker_path=path,
-                             command=checker["command"], hidden=self.hidden,
-                             heldout=self._heldout(pack), exec_path=self.exec_path)
+                             command=checker["command"], heldout=self._heldout(pack))
         except CheckerTampered as exc:
             raise GuardError(str(exc)) from exc
 
@@ -755,11 +728,10 @@ class LedgerService:
             "scope": f"{target['statement']} Instance {att['instance']}: "
                      f"{json.dumps(params, sort_keys=True)}",
             "environment_digest": outcome.environment_digest, "score": outcome.score,
-            "output_sha256": output_sha, "duration_s": outcome.duration_s,
-            "sandbox": outcome.sandbox}, SERVICE)
+            "output_sha256": output_sha, "duration_s": outcome.duration_s}, SERVICE)
 
         result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
-                  "checkrun_id": checkrun_id, "summary": _summary(outcome.output),
+                  "checkrun_id": checkrun_id, "summary": outcome.summary,
                   "output_sha256": output_sha}
         if outcome.verdict == "accepted":
             result["state"], pending = self._try_verify(attempt_id)
@@ -833,13 +805,3 @@ class LedgerService:
         with self._lock:
             return {message for usage in self.ledger.query("Usage", transcript=transcript)
                     for message in usage.get("message_ids") or ()}
-
-
-def _summary(output: bytes) -> Any:
-    """The checker's JSON object when the output is one, and otherwise the
-    whole output as text. Nothing is shortened."""
-    try:
-        parsed = json.loads(output.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return output.decode("utf-8", errors="replace")
-    return parsed if isinstance(parsed, dict) else output.decode("utf-8", errors="replace")

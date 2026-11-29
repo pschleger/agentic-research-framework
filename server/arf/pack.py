@@ -7,7 +7,6 @@ into the checker's command template and runs the result as an argv list.
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import sys
 import tomllib
@@ -55,35 +54,9 @@ def _fill(template: list[str], values: dict[str, Any]) -> list[str]:
     return [PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), part) for part in template]
 
 
-def symbolic_links(root: Path) -> list[str]:
-    """The relative POSIX path of every symbolic link under `root`, in path
-    order. Linked directories are not entered."""
-    found = []
-    for directory, subdirectories, files in os.walk(root):
-        for name in [*subdirectories, *files]:
-            path = Path(directory, name)
-            if path.is_symlink():
-                found.append(path.relative_to(root).as_posix())
-    return sorted(found)
-
-
-LINK_PROBLEM = "is a symbolic link; a pack holds only files and directories"
-
-
-def refuse_symbolic_links(root: Path) -> None:
-    """Raise PackError naming every symbolic link under `root`. A link's
-    target lies outside what a pack's hash and copy cover, and may be a file
-    the session cannot read."""
-    links = symbolic_links(root)
-    if links:
-        raise PackError(Path(root), [f"{name} {LINK_PROBLEM}" for name in links])
-
-
 def tree_hash(root: Path) -> str:
     """SHA-256 over every file under `root`: each file's relative POSIX path,
-    its size and its bytes, in path order. Raise PackError if anything under
-    `root` is a symbolic link."""
-    refuse_symbolic_links(root)
+    its size and its bytes, in path order."""
     digest = hashlib.sha256()
     files = sorted((p.relative_to(root).as_posix(), p) for p in Path(root).rglob("*")
                    if p.is_file())
@@ -123,8 +96,9 @@ class Pack:
         self.aggregate: str = manifest["score"]["aggregate"]
         self.better: str = manifest["score"]["better"]
         self.baseline_rev: str = str(manifest.get("baseline", {}).get("revision", ""))
-        # Held-out data lives in the server's data directory, never in the pack.
-        self.has_heldout: bool = isinstance(manifest.get("heldout"), dict)
+        # Where the held-out data is kept, which the person chooses.
+        heldout = manifest.get("heldout")
+        self.heldout: str | None = heldout["path"] if isinstance(heldout, dict) else None
         self._tiers: dict[str, list[Instance]] = {
             tier: [Instance(i["id"], dict(i.get("params", {})),
                             root / i["starting"] if i.get("starting") else None)
@@ -155,7 +129,7 @@ class Pack:
         """Faults in a checker command template offered for this pack."""
         instances = [{"id": i.id, "params": i.params}
                      for tier in self._tiers.values() for i in tier]
-        return command_problems(command, instances, heldout=self.has_heldout)
+        return command_problems(command, instances, heldout=self.heldout is not None)
 
     # ---- command lines ------------------------------------------------
     def check_argv(self, instance_id: str, candidate: Path, command: list[str] | None = None,
@@ -281,6 +255,8 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
 
     if "heldout" in m and not isinstance(m["heldout"], dict):
         problems.append("[heldout] must be a table")
+    elif "heldout" in m and not isinstance(m["heldout"].get("path"), str):
+        problems.append("[heldout] is missing path")
     if "command" in checker:
         problems += [f"[checker] {p}" for p in command_problems(
             checker["command"], instances, heldout=isinstance(m.get("heldout"), dict))]

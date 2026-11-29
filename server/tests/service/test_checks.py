@@ -195,3 +195,27 @@ def test_open_output_respects_roles(svc):
             svc.open_output(actor, sha)
     with pytest.raises(GuardError):
         svc.open_output(COORD, "0" * 64)
+
+
+HELDOUT_CHECKER = """import json, pathlib, sys
+args = sys.argv[1:]
+secret = pathlib.Path(args[args.index("--heldout") + 1], "secret").read_text()
+print(json.dumps({"verdict": "better", "score": 1, "secret": secret}))
+"""
+
+
+def test_heldout_directory_is_given_to_the_checker(svc, packs_root):
+    """`[heldout] path` names the held-out data; a relative path is taken from
+    the project's pack directory."""
+    (packs_root / "held" / "toy-pack").mkdir(parents=True)
+    (packs_root / "held" / "toy-pack" / "secret").write_text("forty-two")
+    source = packs_root / "toy-pack"
+    (source / "checker.py").write_text(HELDOUT_CHECKER)
+    manifest = source / "pack.toml"
+    manifest.write_text(manifest.read_text().replace(
+        '"--beat", "{beat}", "--floor", "{floor}",', '"--heldout", "{heldout}",')
+        + '\n[heldout]\npath = "../held/toy-pack"\n')
+    reregister(svc, packs_root)
+    run = frozen_run(svc)
+    out = svc.request_check(COORD, submitted(svc, run, b"7"))
+    assert out["summary"]["secret"] == "forty-two"

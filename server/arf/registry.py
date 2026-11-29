@@ -1,12 +1,9 @@
-"""The server's copies of registered packs.
+"""The service's copies of packs.
 
-Registering a pack copies its directory into the data directory under its name
-and tree hash. Checks run from these copies, so nothing an agent edits in the
-project's pack directory changes a verdict. A pack holds files and directories
-only: a symbolic link anywhere in it is refused and never followed, so no
-copy takes in a file from outside the pack. Each copy stays in place once
-written: a run keeps the copy whose hash it recorded, whatever is registered
-later.
+Registering a pack copies its directory under its name and tree hash. Checks
+run from these copies, so an edit in the project's pack directory changes no
+verdict of a run under way. Each copy stays in place once written: a run keeps
+the copy whose hash it recorded, and a changed pack is simply a new copy.
 """
 from __future__ import annotations
 
@@ -16,45 +13,14 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Callable
 
-from . import nofollow
-from .pack import LINK_PROBLEM, Pack, PackError, load_pack, tree_hash
+from .pack import Pack, PackError, load_pack, tree_hash
 
 HASH = re.compile(r"[0-9a-f]{64}")
-_LINK = re.compile(r"is a symbolic link$")
-
-
-class PackChanged(Exception):
-    """A pack's files differ from its registered copy. `changes` lists each
-    differing file as `modified: <path>`, `added: <path>` or `removed: <path>`."""
-
-    def __init__(self, name: str, changes: list[str]) -> None:
-        self.name = name
-        self.changes = changes
-        super().__init__(f"pack {name} differs from its registered copy: " + "; ".join(changes))
 
 
 def _is_name(name: object) -> bool:
     return isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name
-
-
-def _files(root: Path) -> dict[str, Path]:
-    return {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file()}
-
-
-def changes_between(old: Path, new: Path) -> list[str]:
-    """The files that differ between two pack directories, in path order."""
-    before, after = _files(old), _files(new)
-    found = []
-    for name in sorted(before.keys() | after.keys()):
-        if name not in before:
-            found.append(f"added: {name}")
-        elif name not in after:
-            found.append(f"removed: {name}")
-        elif before[name].read_bytes() != after[name].read_bytes():
-            found.append(f"modified: {name}")
-    return found
 
 
 class PackRegistry:
@@ -76,47 +42,25 @@ class PackRegistry:
         except FileNotFoundError:
             raise KeyError(f"no pack named {name!r} is registered") from None
 
-    def register(self, source: str | Path, accept_changes: bool = False,
-                 check: Callable[[Pack, Pack], list[str]] | None = None) -> Pack:
+    def register(self, source: str | Path) -> Pack:
         """Validate the pack at `source`, copy it and make the copy current.
-        Raise PackError if it does not conform or holds a symbolic link, and
-        PackChanged if a different version of it is registered and
-        `accept_changes` is false. When a different version is registered,
-        `check` is given the registered copy and the new one and returns the
-        reasons the change cannot be registered at all; any reason is raised
-        as PackError, before the owner is asked anything."""
-        if Path(source).is_symlink():
-            raise PackError(Path(source), ["the pack directory is a symbolic link"])
+        Raise PackError if it does not conform or cannot be copied."""
         source = Path(source).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        # The source is in the project, where it can change at any moment. It
-        # is copied once, entry by entry from open descriptors and never
-        # through a link; only the copy is then validated and hashed, so what
-        # is registered is what was checked.
+        # The copy is validated and hashed, so what is registered is what was
+        # checked even if the source changes meanwhile.
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.root))
         try:
             staged = staging / "pack"
             try:
-                problems = nofollow.copy_tree(source, staged)
-            except OSError as exc:
-                problems = [f"the pack directory cannot be read: {exc.strerror}"]
-            if problems:
-                raise PackError(source, [_LINK.sub(LINK_PROBLEM, p) for p in problems])
+                shutil.copytree(source, staged)
+            except (shutil.Error, OSError) as exc:
+                raise PackError(source, [f"the pack directory cannot be copied: {exc}"]) from exc
             pack = load_pack(staged)
             if not _is_name(pack.name):
                 raise PackError(source, [f"[pack] name {pack.name!r} cannot name a directory"])
             digest = tree_hash(staged)
             home = self.root / pack.name
-            try:
-                held = self._record(pack.name)["tree_hash"]
-            except KeyError:
-                held = None
-            if held is not None and held != digest:
-                problems = check(load_pack(home / held), pack) if check is not None else []
-                if problems:
-                    raise PackError(source, problems)
-                if not accept_changes:
-                    raise PackChanged(pack.name, changes_between(home / held, staged))
             copy = home / digest
             if not copy.is_dir():
                 home.mkdir(exist_ok=True)

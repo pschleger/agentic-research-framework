@@ -1,9 +1,9 @@
-"""A local cyoda-go instance on SQLite under JWT auth, owned by the ledger server.
+"""A local cyoda-go instance on SQLite under JWT auth, run by the ledger service.
 
 Everything it keeps is in `<data_dir>/cyoda` (mode 0700): the RSA signing key,
-the ledger server's M2M client secret, the database, the log, and the record of
-the running process (pid, start time and executable). The record lets a later
-start recognise an instance whose starter exited, and use it rather than
+the ledger service's M2M client secret, the database, the log, and the record
+of the running process (pid, start time and executable). The record lets a
+later start recognise an instance whose starter exited, and use it rather than
 refuse its ports. Setup follows
 docs/spikes/cyoda-jwt-setup.md. Secrets never appear on a command line: the
 admin token is signed by `cyoda token` from the key file named in its
@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import signal
 import socket
 import subprocess
@@ -22,8 +21,8 @@ import tempfile
 import time
 from typing import IO, Any, Callable
 
-from .. import identity
-from .client import MODEL_VERSION, CyodaClient, CyodaError, CyodaUnavailable, http
+from .client import MODEL_VERSION, CyodaClient, CyodaError, http
+from .process import boot_id, process_info
 
 DEFINITIONS = pathlib.Path(__file__).resolve().parent / "definitions"
 MODELS = tuple(sorted(p.stem for p in (DEFINITIONS / "models").glob("*.json")))
@@ -69,11 +68,9 @@ def _in_use(port: int) -> bool:
 
 
 class CyodaInstance:
-    def __init__(self, data_dir: pathlib.Path | str, http_port: int = 47616,
-                 grpc_port: int = 47617, admin_port: int = 47618, tenant: str = "arf",
-                 binary: str | None = None) -> None:
-        """`binary` is the `cyoda` executable to run; without it, the one on
-        PATH when the object is made."""
+    def __init__(self, data_dir: pathlib.Path | str, binary: str, http_port: int,
+                 grpc_port: int, admin_port: int, tenant: str = "arf") -> None:
+        """`binary` is the `cyoda` executable to run."""
         self.cyoda_dir = pathlib.Path(data_dir) / "cyoda"
         self.signing_key_path = self.cyoda_dir / "signing.pem"
         self.client_path = self.cyoda_dir / "client.json"
@@ -85,8 +82,7 @@ class CyodaInstance:
         self.admin_port = admin_port
         self.tenant = tenant
         self.base_url = f"http://127.0.0.1:{http_port}/api"
-        found = binary or shutil.which("cyoda")
-        self.binary = os.path.abspath(found) if found else None
+        self.binary = os.path.abspath(binary)
         self._process: subprocess.Popen[bytes] | None = None
         self._log: IO[bytes] | None = None
         self._adopted: dict[str, Any] | None = None  # a recorded process this object uses
@@ -116,11 +112,6 @@ class CyodaInstance:
             env["TMPDIR"] = os.environ["TMPDIR"]
         return env
 
-    def _require_binary(self) -> str:
-        if self.binary is None:
-            raise FileNotFoundError("cyoda is not on PATH")
-        return self.binary
-
     def _prepare_dir(self) -> None:
         self.cyoda_dir.mkdir(parents=True, exist_ok=True)
         self.cyoda_dir.chmod(0o700)
@@ -144,11 +135,11 @@ class CyodaInstance:
         return [self.http_port, self.grpc_port, self.admin_port]
 
     def _record(self, pid: int) -> None:
-        info = identity.process_info(pid)
+        info = process_info(pid)
         if info is not None:
             _write_private(self.pid_path, json.dumps(
                 {"pid": pid, "started": info.started, "path": info.path,
-                 "boot": identity.boot_id(), "ports": self._ports()}).encode() + b"\n")
+                 "boot": boot_id(), "ports": self._ports()}).encode() + b"\n")
 
     def _recorded(self) -> dict[str, Any] | None:
         """The record, if it is well formed and still names the process it
@@ -166,20 +157,16 @@ class CyodaInstance:
         """Whether the recorded process still runs: same pid, start time,
         executable and boot."""
         try:
-            info = identity.process_info(record["pid"])
-            same_boot = record["boot"] == identity.boot_id()
+            info = process_info(record["pid"])
+            same_boot = record["boot"] == boot_id()
         except OSError:
             return False
         return (same_boot and info is not None and info.started == record["started"]
                 and info.path == record["path"])
 
-    def _owns_ports(self, pid: int) -> bool:
-        return all(pid in identity.listening_pids(port) for port in self._ports())
-
-    def _wait_ready(self, pid: int, alive: Callable[[], bool]) -> bool:
-        """Wait until process `pid` answers /readyz and holds the listening
-        socket on each of this instance's ports. False if it exits, if another
-        process answers, or if it is not ready in time."""
+    def _wait_ready(self, alive: Callable[[], bool]) -> bool:
+        """Wait until the instance answers /readyz. False if its process exits
+        (`alive` turns false) or if it is not ready in time."""
         deadline = time.monotonic() + READY_TIMEOUT_S
         while time.monotonic() < deadline:
             if not alive():
@@ -190,7 +177,7 @@ class CyodaInstance:
             except CyodaError:
                 ready = False
             if ready:
-                return self._owns_ports(pid)
+                return True
             time.sleep(0.05)
         return False
 
@@ -202,12 +189,11 @@ class CyodaInstance:
         Ports held by anything else are refused."""
         if self.running():
             return
-        binary = self._require_binary()
         self._prepare_dir()
         recorded = self._recorded()
         if recorded is not None:
             if recorded["ports"] == self._ports() and self._wait_ready(
-                    recorded["pid"], lambda: self._is_alive(recorded)):
+                    lambda: self._is_alive(recorded)):
                 self._adopted = recorded
                 return
             self._stop_recorded(recorded)
@@ -217,12 +203,12 @@ class CyodaInstance:
             raise RuntimeError(f"port {busy[0]} on 127.0.0.1 is already in use")
         self._close_log()
         self._log = self.log_path.open("ab")
-        self._process = subprocess.Popen([binary], env=self._environment(), cwd=self.cyoda_dir,
-                                         stdin=subprocess.DEVNULL, stdout=self._log,
-                                         stderr=subprocess.STDOUT)
+        self._process = subprocess.Popen([self.binary], env=self._environment(),
+                                         cwd=self.cyoda_dir, stdin=subprocess.DEVNULL,
+                                         stdout=self._log, stderr=subprocess.STDOUT)
         try:
             self._record(self._process.pid)
-            if not self._wait_ready(self._process.pid, self.running):
+            if not self._wait_ready(self.running):
                 if self._process.poll() is not None:
                     raise RuntimeError(f"cyoda exited with status {self._process.returncode}; "
                                        f"see {self.log_path}")
@@ -278,7 +264,7 @@ class CyodaInstance:
 
     # ---- provisioning -------------------------------------------------
     def provision(self) -> None:
-        """Make the instance ready for the ledger server: signing key, running
+        """Make the instance ready for the ledger service: signing key, running
         process, M2M client and its stored secret, locked models and imported
         workflows. Safe to run again. If it fails, a process it launched is
         stopped."""
@@ -344,7 +330,7 @@ class CyodaInstance:
             raise
 
     def _admin_headers(self) -> dict[str, str]:
-        result = subprocess.run([self._require_binary(), "token", "--tenant", self.tenant],
+        result = subprocess.run([self.binary, "token", "--tenant", self.tenant],
                                 env=self._environment(), cwd=self.cyoda_dir,
                                 capture_output=True, text=True)
         if result.returncode != 0:
@@ -387,29 +373,10 @@ class CyodaInstance:
             {"client_id": answer["client_id"], "client_secret": answer["client_secret"]},
             indent=2).encode() + b"\n")
 
-    def serving(self, ports: bool = False) -> None:
-        """Raise CyodaUnavailable unless the instance's Cyoda process is alive
-        and, with `ports`, holds the listening socket on each of its ports.
-        The process is the one this object runs, or else the recorded one
-        that another process runs on these ports. Once it is gone, whatever
-        listens there is another program."""
-        pid = self.pid
-        if pid is None:
-            recorded = self._recorded()
-            if recorded is not None and recorded["ports"] == self._ports():
-                pid = recorded["pid"]
-        if pid is None:
-            raise CyodaUnavailable(f"the Cyoda process of {self.cyoda_dir} is not running, so "
-                                   f"whatever answers on port {self.http_port} is not it")
-        if ports and not self._owns_ports(pid):
-            raise CyodaUnavailable(f"the Cyoda process {pid} of {self.cyoda_dir} does not hold "
-                                   f"the listening sockets on ports {self._ports()}")
-
     def client(self) -> CyodaClient:
-        """A client acting as the ledger server's M2M client. It sends
-        requests and credentials only while `serving` passes."""
+        """A client acting as the ledger service's M2M client."""
         stored = self._stored_client()
         if stored is None:
             raise FileNotFoundError(f"no client secret in {self.client_path}; provision first")
         return CyodaClient(self.base_url, self.tenant, stored["client_id"],
-                           stored["client_secret"], serving=self.serving)
+                           stored["client_secret"])

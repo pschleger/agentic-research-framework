@@ -4,7 +4,7 @@ import pytest
 from arf.ledger import FileLedger, GuardError
 from arf.service import LedgerService
 
-from helpers import COORD, EXEC_PATH, W1, claimed, frozen_run, state
+from helpers import COORD, W1, claimed, frozen_run, state
 
 
 class Clock:
@@ -22,8 +22,7 @@ def clock():
 
 @pytest.fixture
 def timed(tmp_path, registry, clock):
-    return LedgerService(FileLedger(tmp_path / "timed-ledger"), registry, clock=clock,
-                         exec_path=EXEC_PATH)
+    return LedgerService(FileLedger(tmp_path / "timed-ledger"), registry, clock=clock)
 
 
 def test_open_attempt_stores_the_deadline_and_the_brief_returns_it(timed):

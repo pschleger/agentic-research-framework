@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import pytest
 
 from arf.cyoda.client import CyodaClient, CyodaError
 from arf.cyoda.instance import DEFINITIONS, MODELS, CyodaInstance
-from arf import identity
+from arf.cyoda.process import boot_id, process_info
 from arf.ledger import guards
 from arf.ledger.interface import ATTEMPT_STATES, KINDS, TARGET_STATES
 import arf.cyoda.instance as instance_module
@@ -267,8 +268,8 @@ def test_secret_files_are_private(cyoda):
 def test_instance_runs_on_its_own_ports(tmp_path, cyoda):
     """A second instance pointed at ports already in use refuses to start
     rather than talking to the instance that holds them."""
-    other = CyodaInstance(tmp_path, http_port=cyoda.http_port, grpc_port=cyoda.grpc_port,
-                          admin_port=cyoda.admin_port)
+    other = CyodaInstance(tmp_path, cyoda.binary, http_port=cyoda.http_port,
+                          grpc_port=cyoda.grpc_port, admin_port=cyoda.admin_port)
     with pytest.raises(RuntimeError, match="in use"):
         other.provision()
     other.stop()
@@ -276,8 +277,8 @@ def test_instance_runs_on_its_own_ports(tmp_path, cyoda):
 
 def fresh_instance(data_dir):
     http_port, grpc_port, admin_port = free_ports(3)
-    return CyodaInstance(data_dir, http_port=http_port, grpc_port=grpc_port,
-                         admin_port=admin_port)
+    return CyodaInstance(data_dir, shutil.which("cyoda"), http_port=http_port,
+                         grpc_port=grpc_port, admin_port=admin_port)
 
 
 def ports_free(instance):
@@ -296,8 +297,9 @@ def kill_recorded(instance):
 def start_orphan(data_dir, http_port, grpc_port, admin_port):
     """Provision an instance from another process that then exits without
     stopping it, and return its record."""
-    starter = ("import sys; from arf.cyoda.instance import CyodaInstance; "
-               "CyodaInstance(sys.argv[1], *map(int, sys.argv[2:])).provision()")
+    starter = ("import shutil, sys; from arf.cyoda.instance import CyodaInstance; "
+               "CyodaInstance(sys.argv[1], shutil.which('cyoda'), "
+               "*map(int, sys.argv[2:])).provision()")
     subprocess.run([sys.executable, "-c", starter, str(data_dir), str(http_port),
                     str(grpc_port), str(admin_port)], check=True)
     return json.loads((data_dir / "cyoda" / "cyoda.pid").read_text())
@@ -305,9 +307,9 @@ def start_orphan(data_dir, http_port, grpc_port, admin_port):
 
 def record_process(instance, process_id, **override):
     """Record `process_id` as the instance's process, on the instance's ports."""
-    info = identity.process_info(process_id)
+    info = process_info(process_id)
     record = {"pid": process_id, "started": info.started, "path": info.path,
-              "boot": identity.boot_id(),
+              "boot": boot_id(),
               "ports": [instance.http_port, instance.grpc_port, instance.admin_port]}
     instance.cyoda_dir.mkdir(parents=True, exist_ok=True)
     instance.pid_path.write_text(json.dumps({**record, **override}))
@@ -383,8 +385,8 @@ def test_stale_record_does_not_admit_a_foreign_listener(tmp_path, cyoda):
     ports now: the ports in use are refused."""
     gone = subprocess.Popen(["true"])
     gone.wait()
-    other = CyodaInstance(tmp_path, http_port=cyoda.http_port, grpc_port=cyoda.grpc_port,
-                          admin_port=cyoda.admin_port)
+    other = CyodaInstance(tmp_path, cyoda.binary, http_port=cyoda.http_port,
+                          grpc_port=cyoda.grpc_port, admin_port=cyoda.admin_port)
     other.cyoda_dir.mkdir()
     other.pid_path.write_text(json.dumps({"pid": gone.pid, "started": 0.0, "path": "",
                                           "boot": ""}))
@@ -399,12 +401,12 @@ def test_recorded_instance_on_other_ports_is_not_adopted(tmp_path, cyoda):
     process is stopped, and the ports in use are refused."""
     try:
         orphan = start_orphan(tmp_path, *free_ports(3))
-        other = CyodaInstance(tmp_path, http_port=cyoda.http_port, grpc_port=cyoda.grpc_port,
-                              admin_port=cyoda.admin_port)
+        other = CyodaInstance(tmp_path, cyoda.binary, http_port=cyoda.http_port,
+                              grpc_port=cyoda.grpc_port, admin_port=cyoda.admin_port)
         with pytest.raises(RuntimeError, match="in use"):
             other.start()
         assert not other.running()
-        assert identity.process_info(orphan["pid"]) is None
+        assert process_info(orphan["pid"]) is None
         assert cyoda.running()
     finally:
         kill_recorded(other)
@@ -415,7 +417,7 @@ def test_recorded_instance_on_other_ports_is_replaced(tmp_path):
     try:
         orphan = start_orphan(tmp_path, *free_ports(3))
         instance.start()
-        assert identity.process_info(orphan["pid"]) is None
+        assert process_info(orphan["pid"]) is None
         assert instance.running() and instance._process is not None
         assert json.loads(instance.pid_path.read_text())["pid"] == instance._process.pid
     finally:

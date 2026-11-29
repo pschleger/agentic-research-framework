@@ -13,7 +13,7 @@ from arf.ledger import GuardError
 from arf.ledger.eventstore import ChainError
 from arf.ledger.interface import KINDS
 from arf.service import SERVICE, LedgerService
-from helpers import COORD, EXEC_PATH, OWNER, W1, needs_cyoda, toy_run
+from helpers import COORD, OWNER, W1, needs_cyoda, toy_run
 
 pytestmark = needs_cyoda
 
@@ -81,7 +81,7 @@ def made_transitions(client, entity):
 
 
 def test_state_survives_a_new_ledger_object(registry, client, tmp_path):
-    svc = LedgerService(open_ledger(client, tmp_path), registry, exec_path=EXEC_PATH)
+    svc = LedgerService(open_ledger(client, tmp_path), registry)
     toy_run(svc)
     again = open_ledger(client, tmp_path)
     for kind in KINDS:
@@ -91,7 +91,7 @@ def test_state_survives_a_new_ledger_object(registry, client, tmp_path):
 
 
 def test_cyoda_entities_follow_the_ledger(registry, client, tmp_path):
-    svc = LedgerService(open_ledger(client, tmp_path), registry, exec_path=EXEC_PATH)
+    svc = LedgerService(open_ledger(client, tmp_path), registry)
     toy_run(svc)
     led = svc.ledger
     events = led.export()

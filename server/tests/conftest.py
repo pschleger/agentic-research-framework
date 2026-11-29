@@ -7,7 +7,7 @@ from arf.cyoda.instance import CyodaInstance
 from arf.ledger import FileLedger
 from arf.registry import PackRegistry
 from arf.service import LedgerService
-from helpers import EXEC_PATH, TenantPool, free_ports
+from helpers import TenantPool, free_ports
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 
@@ -27,7 +27,7 @@ def packs_root(tmp_path):
 
 @pytest.fixture
 def registry(tmp_path, packs_root):
-    """The server's registry, with every pack in `packs_root` registered (other
+    """The service's registry, with every pack in `packs_root` registered (other
     fixture directories, such as transcripts, are not packs)."""
     packs = PackRegistry(tmp_path / "data")
     for source in sorted(packs_root.iterdir()):
@@ -38,7 +38,7 @@ def registry(tmp_path, packs_root):
 
 @pytest.fixture
 def svc(tmp_path, registry):
-    return LedgerService(FileLedger(tmp_path / "ledger"), registry, exec_path=EXEC_PATH)
+    return LedgerService(FileLedger(tmp_path / "ledger"), registry)
 
 
 @pytest.fixture(scope="session")
@@ -46,8 +46,8 @@ def cyoda(tmp_path_factory):
     """One provisioned cyoda-go instance for the whole test session, in a
     temporary data directory, on free ports. Tests share its tenant."""
     http_port, grpc_port, admin_port = free_ports(3)
-    instance = CyodaInstance(tmp_path_factory.mktemp("data"), http_port=http_port,
-                             grpc_port=grpc_port, admin_port=admin_port)
+    instance = CyodaInstance(tmp_path_factory.mktemp("data"), shutil.which("cyoda"),
+                             http_port=http_port, grpc_port=grpc_port, admin_port=admin_port)
     try:
         instance.provision()
         yield instance

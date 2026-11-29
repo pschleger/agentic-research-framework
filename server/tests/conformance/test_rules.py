@@ -1,4 +1,4 @@
-"""Conformance, server layer: each acceptance rule holds against a caller that
+"""Conformance, service layer: each acceptance rule holds against a caller that
 tries to break it. Every case asserts the refusal and that the ledger gained
 no state from it."""
 import hashlib
@@ -35,13 +35,12 @@ def test_tool_table_matches_the_service():
     assert {name: set(roles) for name, roles in ENTITLED.items()} == TOOL_TABLE
     public = {name for name, member in inspect.getmembers(LedgerService, inspect.isfunction)
               if not name.startswith("_")}
-    # Everything else public takes no actor: lookups, the service's own writes,
-    # and holding off tool calls.
+    # Everything else public takes no actor: lookups and the service's own writes.
     assert public - set(ENTITLED) == {"pack", "log_message", "record_usage",
                                       "counted_messages",
                                       "shipped_checker", "adopt_shipped_checker",
                                       "frozen_pack_changes",
-                                      "expire_due", "quiesced"}
+                                      "expire_due"}
 
 
 @pytest.fixture

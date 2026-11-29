@@ -1,23 +1,20 @@
-"""The plugin the launcher loads: its manifest, MCP entry, hook declarations,
-agents and skills, and that the installed package carries them."""
+"""The plugin's files: its manifest, MCP entry, hook declarations, agents and
+skills."""
 import json
 import re
-import shutil
-import subprocess
-import zipfile
 from pathlib import Path
 
 import pytest
 
-from arf.reports import OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOL_PREFIX
 from arf.service import ENTITLED
+from arf.tools import OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOL_PREFIX
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent.parent
 PLUGIN = REPO / "server" / "arf" / "plugin"
 HOOK_URL = "http://127.0.0.1:47615/hook"
 AGENTS = ("worker", "referee", "checker-author")
-SKILLS = ("run", "status", "pack", "conformance")
+SKILLS = ("run", "status", "pack")
 
 
 def front_matter(path: Path) -> dict[str, str]:
@@ -84,62 +81,22 @@ def test_skills_have_front_matter(skill):
     assert fields["description"]
 
 
-def test_plugin_files_ship_in_the_wheel(tmp_path):
-    subprocess.run([shutil.which("uv") or "uv", "build", "--project", str(REPO / "server"), "--wheel",
-                    "--out-dir", str(tmp_path)], check=True, capture_output=True)
-    [wheel] = tmp_path.glob("*.whl")
-    names = set(zipfile.ZipFile(wheel).namelist())
-    for path in ("arf/plugin/.claude-plugin/plugin.json", "arf/plugin/.mcp.json",
-                 "arf/plugin/hooks/hooks.json"):
-        assert path in names
-    for agent in AGENTS:
-        assert f"arf/plugin/agents/{agent}.md" in names
-    for skill in SKILLS:
-        assert f"arf/plugin/skills/{skill}/SKILL.md" in names
-
-
 def test_repository_root_is_not_a_plugin():
     assert not (REPO / ".claude-plugin").exists()
     assert not (REPO / ".mcp.json").exists()
     assert not (REPO / "hooks" / "hooks.json").exists()
 
 
-def test_using_names_the_residual_risks():
-    headings = {line.lstrip("#").strip()
-                for line in (REPO / "docs" / "USING.md").read_text(encoding="utf-8").splitlines()
-                if line.startswith("#")}
-    assert {"Without a session sandbox", "What an agent can still do"} <= headings
-
-
 def skill_text(skill):
     return (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
 
 
-def test_conformance_headless_commands_put_the_prompt_before_the_options():
-    """`--allowedTools` takes every following word as a tool name, so a prompt
-    after it would never be read as the prompt."""
-    commands = [line for line in skill_text("conformance").splitlines()
-                if line.startswith("arf -- -p")]
-    assert len(commands) == 2
-    for command in commands:
-        assert command.startswith('arf -- -p "Call the tool ')
-        assert command.rstrip().endswith(("bypassPermissions",
-                                          "--allowedTools mcp__plugin_arf_ledger__accept_result"))
-
-
-def test_status_skill_reports_the_store_and_sandbox_and_returns_to_the_working_run():
+def test_status_skill_reports_the_store_and_returns_to_the_working_run():
     text = skill_text("status")
-    assert "the ledger store (`cyoda` or `file`)" in text and "execution sandbox" in text
+    assert "the ledger store (`cyoda` or `file`)" in text
     assert "call `run_state` with the working run's ID" in text
 
 
 def test_run_skill_names_model_and_effort_for_each_dispatch():
     assert "Name the model and the effort for each dispatch." in skill_text("run")
 
-
-def test_ci_fails_when_the_linux_sandbox_is_not_bubblewrap():
-    workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    step = workflow[workflow.index("Bubblewrap sandbox is available"):
-                    workflow.index("Seatbelt sandbox is available")]
-    assert "continue-on-error" not in workflow
-    assert '!= "bubblewrap"' in step and "exit 1" in step

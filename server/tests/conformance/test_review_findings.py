@@ -1,4 +1,4 @@
-"""Conformance, server layer: the verdict cannot be changed by anything the
+"""Conformance, service layer: the verdict cannot be changed by anything the
 frozen hashes do not cover, and a reproduced defect stops a claim."""
 import hashlib
 

@@ -47,6 +47,15 @@ def test_param_with_metacharacters_is_one_argument(tmp_path):
     assert len(argv) == 8
 
 
+def test_heldout_table_names_its_path(tmp_path):
+    with pytest.raises(PackError) as raised:
+        load_pack(edited_toy(tmp_path / "a", lambda t: t + '\n[heldout]\ndescription = "x"\n'))
+    assert raised.value.problems == ["[heldout] is missing path"]
+    pack = load_pack(edited_toy(tmp_path / "b", lambda t: t + '\n[heldout]\npath = "../held"\n'))
+    assert pack.heldout == "../held"
+    assert load_pack(TOY).heldout is None
+
+
 def test_unmapped_exit_code_is_error():
     pack = load_pack(TOY)
     assert pack.verdict_for(0) == "accepted"

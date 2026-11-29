@@ -6,7 +6,7 @@ import pytest
 from arf.crosscheck import cross_check
 from arf.ledger import GuardError
 
-from helpers import (CA1, CA2, COORD, EXEC_PATH, OWNER, R1, TOY_COMMAND, W1, claimed, frozen_run,
+from helpers import (CA1, CA2, COORD, OWNER, R1, TOY_COMMAND, W1, claimed, frozen_run,
                      state, submitted, toy_checker)
 
 
@@ -74,7 +74,7 @@ def test_cross_check_reports_disagreement(svc, tmp_path):
     good, wrong = tmp_path / "good.py", tmp_path / "wrong.py"
     good.write_bytes(toy_checker(svc))
     wrong.write_bytes(toy_checker(svc, "wrong"))
-    (found,) = cross_check(pack, good, wrong, exec_path=EXEC_PATH)
+    (found,) = cross_check(pack, good, wrong)
     assert found.case == "T02"
     assert (found.a["exit_code"], found.b["exit_code"]) == (1, 0)
     assert found.a["output"]["verdict"] == "valid" and found.b["output"]["verdict"] == "better"
@@ -85,7 +85,7 @@ def test_cross_check_agreeing_drafts_empty(svc, tmp_path):
     a, b = tmp_path / "a.py", tmp_path / "b.py"
     a.write_bytes(toy_checker(svc))
     b.write_bytes(toy_checker(svc, "copy"))
-    assert cross_check(pack, a, b, exec_path=EXEC_PATH) == []
+    assert cross_check(pack, a, b) == []
 
 
 def test_cross_check_uses_extra_cases(svc, tmp_path):
@@ -94,13 +94,13 @@ def test_cross_check_uses_extra_cases(svc, tmp_path):
     good.write_bytes(toy_checker(svc))
     subtle.write_bytes(toy_checker(svc, "subtle"))
     # The fixtures do not tell them apart.
-    assert cross_check(pack, good, subtle, exec_path=EXEC_PATH) == []
+    assert cross_check(pack, good, subtle) == []
     extra = tmp_path / "G01"
     extra.mkdir()
     (extra / "case.toml").write_text(
         'args = ["--beat", "10", "--floor", "3", "--candidate", "{dir}/candidate.txt"]\n')
     (extra / "candidate.txt").write_text("11")
-    (found,) = cross_check(pack, good, subtle, extra_cases=[extra], exec_path=EXEC_PATH)
+    (found,) = cross_check(pack, good, subtle, extra_cases=[extra])
     assert found.case == "G01"
     assert (found.a["exit_code"], found.b["exit_code"]) == (1, 0)
 

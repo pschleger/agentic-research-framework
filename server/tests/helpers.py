@@ -1,84 +1,19 @@
 """Actors and steps shared by the service and conformance tests, and the
 ledger stores the ledger tests run on."""
 import copy
-import os
 import pathlib
 import shutil
 import socket
-import sys
 
 import pytest
 
-from arf import config, identity, sandbox
 from arf.cyoda.client import MODEL_VERSION
-from arf.cyoda.instance import MODELS, CyodaInstance
-from arf.cyoda.ledger import CyodaLedger, LedgerHalted
+from arf.cyoda.instance import MODELS
+from arf.cyoda.ledger import CyodaLedger
 from arf.ledger import Actor, FileLedger
-
-def _python_directories() -> list[str]:
-    """The directory of the interpreter the tests run under, and of the file
-    it links to: both hold a real `python3`."""
-    found = []
-    for program in (sys.executable, os.path.realpath(sys.executable)):
-        directory = os.path.dirname(os.path.abspath(program))
-        if directory not in found:
-            found.append(directory)
-    return found
-
-
-# The directories the tests' servers and services find programs on: where a
-# real `python3` is, ahead of the system directories.
-PYTHON_DIRECTORIES = _python_directories()
-EXEC_PATH = PYTHON_DIRECTORIES + [d for d in sandbox.DEFAULT_EXEC_PATH
-                                  if d not in PYTHON_DIRECTORIES]
-
-# The executable of a stand-in session: stand-ins run under the tests'
-# interpreter, whose process image the operating system names. The file
-# itself is named, not its directory, which may be /usr/bin and hold every
-# other program a test starts.
-SESSION_EXECUTABLE = [os.path.realpath(identity.process_info(os.getpid()).path)]
-
-
-def server_config(data_dir, *values, **named) -> config.Config:
-    """A configuration for a server the tests start: `config.Config` with the
-    tests' program directories, and the tests' interpreter as the session's
-    executable."""
-    return config.Config(data_dir, *values, **{
-        "exec_path": list(EXEC_PATH), "session_executable": list(SESSION_EXECUTABLE), **named})
-
 
 # (C): tests that run a local cyoda-go instance.
 needs_cyoda = pytest.mark.skipif(shutil.which("cyoda") is None, reason="cyoda is not on PATH")
-
-
-def path_without_cyoda() -> str:
-    """PATH without the directories that hold a `cyoda`."""
-    return os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
-                           if d and not os.path.exists(os.path.join(d, "cyoda")))
-
-
-def stop_recorded_cyoda(data_dir) -> int | None:
-    """Stop the Cyoda instance recorded in `data_dir`, if its process still
-    runs; return its PID, or None when none ran."""
-    instance = CyodaInstance(data_dir)
-    record = instance._recorded()
-    if record is None:
-        return None
-    instance._stop_recorded(record)
-    return record["pid"]
-
-
-class HaltingLedger(FileLedger):
-    """A file ledger that halts at its next write, as a Cyoda ledger does when
-    it cannot settle an event's fate."""
-
-    REASON = "event 9 may or may not be in the event log. The ledger takes no writes " \
-             "until it is reopened"
-    halted = None
-
-    def _append_event(self, event):
-        self.halted = self.REASON
-        raise LedgerHalted(self.REASON)
 
 
 def free_ports(count: int) -> list[int]:
@@ -116,11 +51,7 @@ class TenantPool:
         tenant.client_path = self.directory / f"{tenant.tenant}.json"
         tenant._provision_client()
         tenant._import_definitions()
-        client = tenant.client()
-        # The tenant is a copy of the instance made now; the instance itself
-        # knows its process, also after a test restarts it.
-        client._serving = self.instance.serving
-        return client
+        return tenant.client()
 
 
 class FileStores:
@@ -180,8 +111,8 @@ def freeze_toy(svc, target_id, pack=TOY):
 
 
 def reregister(svc, packs_root, pack=TOY):
-    """Register the project's edited pack as the server's current copy."""
-    return svc.packs.register(packs_root / pack, accept_changes=True)
+    """Register the project's edited pack as the service's current copy."""
+    return svc.packs.register(packs_root / pack)
 
 
 def frozen_checker_file(svc, run):
