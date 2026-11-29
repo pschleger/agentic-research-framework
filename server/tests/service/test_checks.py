@@ -7,8 +7,8 @@ import pytest
 from arf.ledger import GuardError
 from arf.service import SERVICE
 
-from helpers import (CA1, COORD, OWNER, R1, W1, W2, claimed, frozen_checker_file, frozen_run,
-                     reregister, state, submitted)
+from helpers import (CA1, COORD, OWNER, R1, W1, W2, claimed, decided, frozen_checker_file,
+                     frozen_run, reregister, state, submitted)
 
 
 def test_check_accepted_verifies_with_zero_reviews(svc):
@@ -59,7 +59,7 @@ def test_empty_and_binary_candidates_are_checked(svc, data):
 
 
 def test_check_refused_without_frozen_checker(svc):
-    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous")
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"))
     attempt = submitted(svc, run)
     before = svc.ledger.export()
     with pytest.raises(GuardError, match="frozen"):
@@ -132,7 +132,7 @@ def test_revision_two_needs_its_own_check(svc):
     assert svc.submit_candidate(W1, attempt, b"7", "second", "cat candidate")["revision"] == 2
     assert state(svc, attempt) == "candidate"
     with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt)
+        svc.accept_result(OWNER, attempt, decided("accept it"))
     # Even in review, revision 1's check does not carry over to revision 2.
     svc.ledger.transition(attempt, "in_review", {}, SERVICE)
     with pytest.raises(GuardError, match="no passing CheckRun"):
@@ -146,15 +146,15 @@ def test_accept_only_by_owner(svc):
     svc.request_check(COORD, attempt)
     for actor in (COORD, W1, R1, CA1):
         with pytest.raises(GuardError):
-            svc.accept_result(actor, attempt)
-    assert svc.accept_result(OWNER, attempt) == "accepted"
+            svc.accept_result(actor, attempt, decided("accept it"))
+    assert svc.accept_result(OWNER, attempt, decided("accept it"))["state"] == "accepted"
 
 
 def test_accept_refused_before_verification(svc):
     run = frozen_run(svc)
     attempt = submitted(svc, run)
     with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt)
+        svc.accept_result(OWNER, attempt, decided("accept it"))
 
 
 def test_best_score_respects_direction(svc):

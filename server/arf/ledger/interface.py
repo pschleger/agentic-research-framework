@@ -15,8 +15,11 @@ VERDICTS = ("accepted", "unmet", "rejected_with_counterexample", "malformed", "a
 
 MODES = ("hands_on", "checkpoint", "autonomous")
 
+# A run is open until the owner ends it.
+RUN_STATES = ("open", "ended")
+
 KINDS = ("Run", "Target", "Attempt", "Artifact", "CheckRun", "Review", "Defect",
-         "Checker", "CheckerDraft", "Message", "Usage")
+         "Checker", "CheckerDraft", "Message", "Usage", "Decision")
 
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "Run": ("scoring_target_id", "scoring_target_version", "baseline_rev", "fixture_rev",
@@ -34,6 +37,9 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "Checker": ("pack", "target_id", "target_version", "sha256", "command", "authors"),
     "Message": ("run_id", "sender", "recipient", "content_sha256"),
     "Usage": ("run_id", "agent_id", "role", "tokens"),
+    # A decision of the owner's: the question put to them, their answer in
+    # their own words, and the action taken on it.
+    "Decision": ("run_id", "action", "question", "answer"),
 }
 
 ATTEMPT_STATES = ("open", "candidate", "in_review", "verified", "accepted",
@@ -72,8 +78,8 @@ class Ledger(Protocol):
 
     def update(self, kind: str, entity_id: str, changes: dict[str, Any], actor: Actor) -> None:
         """Change fields that are not part of the acceptance evidence: a Run's
-        mode, an Attempt's review slots, and the claim text of a revision that
-        has no candidate yet."""
+        mode, and its state and final score when it ends; an Attempt's review
+        slots; and the claim text of a revision that has no candidate yet."""
 
     def get(self, kind: str, entity_id: str, revision: int | None = None) -> dict[str, Any]:
         """Return an entity. For Attempts, revision None means the current one."""

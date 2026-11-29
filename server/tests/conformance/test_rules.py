@@ -10,8 +10,9 @@ from arf.ledger import Actor, ChainError, FileLedger, GuardError
 from arf.ledger.interface import ROLES
 from arf.service import ENTITLED, SERVICE, LedgerService
 
-from helpers import (CA1, CA2, COORD, OWNER, R1, R2, TOY_COMMAND, W1, W2, claimed,
-                     frozen_checker_file, frozen_run, state, submitted, toy_checker)
+from helpers import (CA1, CA2, COORD, EVEN_CHECKER, OWNER, R1, R2, TOY_COMMAND, W1, W2, claimed,
+                     decided, even_drafts, frozen_checker_file, frozen_run, open_branch, state,
+                     submitted, toy_checker)
 
 # The design's tool table: which roles each tool is for.
 TOOL_TABLE = {
@@ -26,7 +27,7 @@ TOOL_TABLE = {
     "target_spec": {"checker_author"}, "submit_checker": {"checker_author"},
     "start_run": {"human_owner"}, "freeze_checker": {"human_owner"},
     "accept_result": {"human_owner"}, "approve_branch": {"human_owner"},
-    "set_mode": {"human_owner"},
+    "set_mode": {"human_owner"}, "end_run": {"human_owner"},
     "open_output": {"coordinator", "human_owner", "worker", "referee"},
 }
 
@@ -37,10 +38,7 @@ def test_tool_table_matches_the_service():
               if not name.startswith("_")}
     # Everything else public takes no actor: lookups and the service's own writes.
     assert public - set(ENTITLED) == {"pack", "log_message", "record_usage",
-                                      "counted_messages",
-                                      "shipped_checker", "adopt_shipped_checker",
-                                      "frozen_pack_changes",
-                                      "expire_due"}
+                                      "counted_messages", "open_runs", "expire_due"}
 
 
 @pytest.fixture
@@ -50,8 +48,8 @@ def scene(svc):
     reviewed = submitted(svc, run, b"7", instance="r1")
     svc.assign_review(COORD, reviewed, ["assumptions", "arithmetic"])
     held = claimed(svc, run, instance="r1", worker=W2)
-    branch = svc.open_branch_target(COORD, run["run_id"], "s", "special_case", "why")
-    draft = svc.submit_checker(CA1, branch, toy_checker(svc), TOY_COMMAND)
+    branch = open_branch(svc, run)
+    draft, _ = even_drafts(svc, branch)
     (candidate,) = svc.ledger.query("Artifact", attempt_id=reviewed, kind="candidate")
     return {"svc": svc, "run": run["run_id"], "target": run["target_id"], "reviewed": reviewed,
             "held": held, "branch": branch, "draft": draft["draft_id"],
@@ -63,7 +61,8 @@ CALLS = {
     "run_state": lambda s: (s["run"],),
     "query": lambda s: ("Attempt", ["state"]),
     "open_attempt": lambda s: (s["run"], "r1", "route", "brief"),
-    "open_branch_target": lambda s: (s["run"], "statement", "special_case", "why"),
+    "open_branch_target": lambda s: (s["run"], "statement", "special_case", "why",
+                                     "branches/even"),
     "assign_review": lambda s: (s["reviewed"], ["a check"]),
     "close_attempt": lambda s: (s["held"], "known", {"source_ref": "doi"}),
     "request_check": lambda s: (s["reviewed"],),
@@ -79,11 +78,12 @@ CALLS = {
     "file_defect": lambda s: (s["reviewed"], "cause", b"7"),
     "target_spec": lambda s: (s["branch"],),
     "submit_checker": lambda s: (s["branch"], b"print(1)", TOY_COMMAND),
-    "start_run": lambda s: ("toy-pack", "smoke", "autonomous"),
-    "freeze_checker": lambda s: (s["branch"], s["draft"]),
-    "accept_result": lambda s: (s["reviewed"],),
-    "approve_branch": lambda s: (s["branch"],),
-    "set_mode": lambda s: (s["run"], "hands_on"),
+    "start_run": lambda s: ("toy-pack", "smoke", "autonomous", decided("start the run")),
+    "freeze_checker": lambda s: (s["branch"], s["draft"], decided("freeze the draft")),
+    "accept_result": lambda s: (s["reviewed"], decided("accept it")),
+    "approve_branch": lambda s: (s["branch"], decided("approve the branch")),
+    "set_mode": lambda s: (s["run"], "hands_on", decided("change the mode")),
+    "end_run": lambda s: (s["run"], decided("end the run")),
     "open_output": lambda s: (s["candidate"],),
 }
 
@@ -139,7 +139,7 @@ def test_revision_two_cannot_use_revision_one_pass(svc):
     with pytest.raises(GuardError, match="no passing CheckRun"):
         svc.ledger.transition(attempt, "verified", {}, SERVICE)
     with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt)
+        svc.accept_result(OWNER, attempt, decided("accept it"))
     assert svc.ledger.export() == before
     assert svc.request_check(COORD, attempt)["verdict"] == "unmet"  # 12 does not beat 10
 
@@ -180,7 +180,7 @@ def test_each_binding_clause(svc, override):
     with pytest.raises(GuardError, match="no passing CheckRun"):
         svc.ledger.transition(attempt, "verified", {}, SERVICE)
     with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt)
+        svc.accept_result(OWNER, attempt, decided("accept it"))
     assert svc.ledger.export() == before
     assert state(svc, attempt) == "in_review"
 
@@ -205,32 +205,32 @@ def test_checker_author_among_attempt_authors_blocks_verification(svc):
     assert (out["verdict"], out["state"]) == ("accepted", "in_review")
     assert "acceptance rule 3" in out["pending"]
     with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt)
+        svc.accept_result(OWNER, attempt, decided("accept it"))
 
 
 def test_freeze_by_attempt_author_refused(svc):
     run = frozen_run(svc)
-    branch = svc.open_branch_target(COORD, run["run_id"], "s", "special_case", "why")
+    branch = open_branch(svc, run)
     submitted(svc, run, b"8", target_id=branch)  # worker-1 authors an attempt
-    svc.submit_checker(CA1, branch, toy_checker(svc), TOY_COMMAND)
+    svc.submit_checker(CA1, branch, EVEN_CHECKER, TOY_COMMAND)
     tainted = svc.submit_checker(Actor(W1.id, "checker_author"), branch,
-                                 toy_checker(svc, "copy"), TOY_COMMAND)
+                                 EVEN_CHECKER + b"# a copy\n", TOY_COMMAND)
     before = svc.ledger.export()
     with pytest.raises(GuardError, match="also authored an attempt"):
-        svc.freeze_checker(OWNER, branch, tainted["draft_id"])
+        svc.freeze_checker(OWNER, branch, tainted["draft_id"], decided("freeze the draft"))
     assert svc.ledger.export() == before
     assert svc.ledger.get("Target", branch)["checker_hash"] == ""
 
 
 def test_freeze_twice_refused(svc):
-    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous")
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"))
     target = run["target_id"]
     a = svc.submit_checker(CA1, target, toy_checker(svc), TOY_COMMAND)
     b = svc.submit_checker(CA2, target, toy_checker(svc, "copy"), TOY_COMMAND)
-    svc.freeze_checker(OWNER, target, a["draft_id"])
+    svc.freeze_checker(OWNER, target, a["draft_id"], decided("freeze the draft"))
     before = svc.ledger.export()
     with pytest.raises(GuardError, match="already has a frozen checker"):
-        svc.freeze_checker(OWNER, target, b["draft_id"])
+        svc.freeze_checker(OWNER, target, b["draft_id"], decided("freeze the draft"))
     assert svc.ledger.export() == before
     assert svc.ledger.get("Target", target)["checker_hash"] == a["sha256"]
 
@@ -291,7 +291,7 @@ def test_unmet_cannot_promote(svc):
     with pytest.raises(GuardError):
         svc.ledger.transition(attempt, "verified", {}, SERVICE)
     with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt)
+        svc.accept_result(OWNER, attempt, decided("accept it"))
     assert svc.ledger.export() == before
 
 

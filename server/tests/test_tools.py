@@ -8,12 +8,27 @@ from arf.ledger import GuardError
 from arf.service import ENTITLED
 from arf.tools import OWNER_TOOLS, TOOLS, arguments, resolve_input
 
-from helpers import COORD, W1, claimed, frozen_run
+from helpers import COORD, OWNER, W1, claimed, frozen_run
 
 
 def test_every_service_tool_has_a_tool_spec():
     assert set(ENTITLED) <= set(TOOLS)
     assert {name for name, spec in TOOLS.items() if spec.owner} == OWNER_TOOLS
+
+
+def test_owner_tools_take_the_owner_decision(svc, tmp_path):
+    for name in OWNER_TOOLS:
+        assert "decision" in TOOLS[name].input_schema["required"], name
+    run = frozen_run(svc)
+    spec = TOOLS["end_run"]
+    decision = {"question": "End the run here?", "answer": "Yes, we are done.",
+                "shown": "The best result per instance."}
+    out = spec.call(svc, OWNER, arguments(spec, {"run_id": run["run_id"],
+                                                 "decision": decision}, tmp_path))
+    record = svc.ledger.get("Decision", out["decision_id"])
+    assert {k: record[k] for k in decision} == decision
+    with pytest.raises(GuardError, match="decision must be a JSON object"):
+        arguments(spec, {"run_id": run["run_id"], "decision": "yes"}, tmp_path)
 
 
 def test_every_tool_has_a_schema_and_a_short_description():
@@ -30,7 +45,7 @@ def test_open_output_returns_text_or_base64(svc):
     open_output = TOOLS["open_output"].call
     text = svc.submit_candidate(W1, claimed(svc, run), b"7", "seven", "cat candidate")["sha256"]
     assert open_output(svc, COORD, {"sha256": text}) == {"text": "7"}
-    other = claimed(svc, run, instance="i2")
+    other = claimed(svc, run, instance="i3")
     binary = svc.submit_candidate(W1, other, b"\xff\xfe", "bytes", "cat candidate")["sha256"]
     assert open_output(svc, W1, {"sha256": binary}) == {
         "base64": base64.b64encode(b"\xff\xfe").decode()}

@@ -37,8 +37,8 @@ def registry(tmp_path, packs_root):
 
 
 @pytest.fixture
-def svc(tmp_path, registry):
-    return LedgerService(FileLedger(tmp_path / "ledger"), registry)
+def svc(tmp_path, registry, packs_root):
+    return LedgerService(FileLedger(tmp_path / "ledger"), registry, project_dir=packs_root.parent)
 
 
 @pytest.fixture(scope="session")

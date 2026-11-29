@@ -23,7 +23,8 @@ def test_toy_pack_loads():
     pack = load_pack(TOY)
     assert pack.name == "toy-pack"
     assert pack.target_version == 1
-    assert [i.id for i in pack.instances("smoke")] == ["i1", "i2"]
+    assert [i.id for i in pack.instances("smoke")] == ["i1", "i3"]
+    assert [i.id for i in pack.instances("argv")] == ["i2"]
     assert pack.required_reviews == 0
 
 

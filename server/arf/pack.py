@@ -6,6 +6,7 @@ into the checker's command template and runs the result as an argv list.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 import sys
@@ -212,6 +213,14 @@ def command_problems(command: Any, instances: list[dict[str, Any]],
     return problems
 
 
+def exit_code_problems(codes: Any) -> list[str]:
+    """Faults in a checker's map from exit codes to verdicts."""
+    if not isinstance(codes, dict):
+        return ["[checker.exit_codes] must be a table"]
+    return [f"[checker.exit_codes] {code} maps to unknown verdict {verdict!r}"
+            for code, verdict in codes.items() if verdict not in VERDICTS]
+
+
 def _problems(root: Path, m: dict[str, Any]) -> list[str]:
     problems: list[str] = []
     for table, keys in REQUIRED_KEYS.items():
@@ -269,13 +278,8 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
         problems.append("[checker] authors must be a list of agent IDs")
     elif checker.get("sha256") and not authors:
         problems.append("[checker] a shipped checker hash needs the authors who wrote it")
-    codes = checker.get("exit_codes")
-    if isinstance(codes, dict):
-        for code, verdict in codes.items():
-            if verdict not in VERDICTS:
-                problems.append(f"[checker.exit_codes] {code} maps to unknown verdict {verdict!r}")
-    elif "exit_codes" in checker:
-        problems.append("[checker.exit_codes] must be a table")
+    if "exit_codes" in checker:
+        problems += exit_code_problems(checker["exit_codes"])
 
     review = m.get("review", {})
     if not isinstance(review.get("required", 0), int):
@@ -307,6 +311,67 @@ def load_pack(root: str | Path) -> Pack:
     if problems:
         raise PackError(root, problems)
     return Pack(root, manifest)
+
+
+@dataclass(frozen=True)
+class Branch:
+    """What a branch target's definition changes about its run's pack: the
+    format of a claim, the checker's command template, its exit codes and
+    its score field. The definition's fixtures are kept beside it."""
+    claim_format: str
+    command: list[str]
+    exit_codes: dict[str, str]
+    score_field: str | None
+
+    def applied_to(self, pack: Pack, fixtures: Path | None = None) -> Pack:
+        """`pack` as the branch's checks see it: its instances, with the
+        branch's command, verdicts and score field, and `fixtures` as the
+        fixtures a draft's self-test runs."""
+        view = copy.copy(pack)
+        view.claim_format = self.claim_format
+        view.command = list(self.command)
+        view.exit_codes = dict(self.exit_codes)
+        view.score_field = self.score_field
+        if fixtures is not None:
+            view.fixtures_path = fixtures
+        return view
+
+
+def load_branch(root: str | Path, pack: Pack) -> Branch:
+    """Load and validate the branch definition in the directory `root`:
+    `branch.toml` with `claim_format` and a `[checker]` table (`command`,
+    optional `score_field`, `[checker.exit_codes]`), and `fixtures/` in the
+    pack fixture format. The command must serve the instances of `pack`.
+    Raise PackError listing every problem found."""
+    root = Path(root)
+    try:
+        m = tomllib.loads((root / "branch.toml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise PackError(root, [f"cannot read branch.toml: {exc}"]) from exc
+    problems = []
+    if not (isinstance(m.get("claim_format"), str) and m["claim_format"]):
+        problems.append("branch.toml has no claim_format")
+    checker = m.get("checker")
+    if not isinstance(checker, dict):
+        problems.append("branch.toml has no [checker] table")
+        checker = {}
+    for key in ("command", "exit_codes"):
+        if key not in checker:
+            problems.append(f"[checker] is missing {key}")
+    if "command" in checker:
+        problems += [f"[checker] {p}" for p in pack.command_problems(checker["command"])]
+    if "exit_codes" in checker:
+        problems += exit_code_problems(checker["exit_codes"])
+    if not isinstance(checker.get("score_field", ""), str):
+        problems.append("[checker] score_field must be a string")
+    fixtures = root / "fixtures"
+    if not (fixtures.is_dir() and any((case / "case.toml").is_file()
+                                      for case in fixtures.iterdir())):
+        problems.append("there are no fixtures: fixtures/ holds no case with a case.toml")
+    if problems:
+        raise PackError(root, problems)
+    return Branch(m["claim_format"], list(checker["command"]), dict(checker["exit_codes"]),
+                  checker.get("score_field"))
 
 
 def main(argv: list[str] | None = None) -> int:

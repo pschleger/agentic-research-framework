@@ -6,12 +6,13 @@ import pytest
 from arf.ledger import GuardError
 from arf.service import SERVICE
 
-from helpers import (CA1, COORD, OWNER, R1, W1, W2, claimed, checkrun_unmet, frozen_run, state,
-                     submitted)
+from helpers import (CA1, COORD, OWNER, R1, W1, W2, checkrun_unmet, claimed, decided, frozen_run,
+                     state, submitted)
 
 
 def test_start_run_records_pack_and_mode(svc):
-    out = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", budget={"tokens": 10})
+    out = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", decided("start the run"),
+                        budget={"tokens": 10})
     assert out["checker_frozen"] is False
     run = svc.ledger.get("Run", out["run_id"])
     pack = svc.pack("toy-pack")
@@ -27,14 +28,14 @@ def test_start_run_records_pack_and_mode(svc):
 
 
 def test_review_tier_sets_required_reviews(svc):
-    out = svc.start_run(OWNER, "toy-pack", "review", "autonomous")
+    out = svc.start_run(OWNER, "toy-pack", "review", "autonomous", decided("start the run"))
     assert svc.ledger.get("Run", out["run_id"])["required_reviews"] == 2
 
 
 @pytest.mark.parametrize("actor", [COORD, W1, R1, CA1, SERVICE], ids=lambda a: a.role)
 def test_start_run_only_by_owner(svc, actor):
     with pytest.raises(GuardError):
-        svc.start_run(actor, "toy-pack", "smoke", "autonomous")
+        svc.start_run(actor, "toy-pack", "smoke", "autonomous", decided("start the run"))
     assert svc.ledger.export() == []
 
 
@@ -42,30 +43,31 @@ def test_start_run_refuses_unknown_pack_tier_and_mode(svc):
     for args in (("no-such-pack", "smoke", "autonomous"), ("toy-pack", "huge", "autonomous"),
                  ("toy-pack", "smoke", "reckless"), ("../toy-pack", "smoke", "autonomous")):
         with pytest.raises(GuardError):
-            svc.start_run(OWNER, *args)
+            svc.start_run(OWNER, *args, decided("start the run"))
     assert svc.ledger.export() == []
 
 
 def test_start_run_reuses_frozen_target(svc):
     first = frozen_run(svc)
-    second = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous")
+    second = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"))
     assert second["target_id"] == first["target_id"]
     assert second["checker_frozen"] is True
     assert second["run_id"] != first["run_id"]
 
 
 def test_set_mode_logged_and_lock_respected(svc):
-    run = svc.start_run(OWNER, "toy-pack", "smoke", "hands_on")["run_id"]
-    svc.set_mode(OWNER, run, "autonomous")
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "hands_on", decided("start the run"))["run_id"]
+    svc.set_mode(OWNER, run, "autonomous", decided("change the mode"))
     stored = svc.ledger.get("Run", run)
     assert stored["mode"] == "autonomous"
     assert [h["mode"] for h in stored["mode_history"]] == ["hands_on", "autonomous"]
     with pytest.raises(GuardError):
-        svc.set_mode(COORD, run, "hands_on")
+        svc.set_mode(COORD, run, "hands_on", decided("change the mode"))
 
-    locked = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", mode_locked=True)["run_id"]
+    locked = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"),
+                           mode_locked=True)["run_id"]
     with pytest.raises(GuardError, match="locked"):
-        svc.set_mode(OWNER, locked, "hands_on")
+        svc.set_mode(OWNER, locked, "hands_on", decided("change the mode"))
     assert svc.ledger.get("Run", locked)["mode"] == "autonomous"
 
 

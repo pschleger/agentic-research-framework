@@ -26,7 +26,7 @@ ROLE_OF_AGENT_TYPE = {
 }
 # The tools that carry out a decision of the owner's.
 OWNER_TOOLS = frozenset({"start_run", "freeze_checker", "accept_result", "approve_branch",
-                         "set_mode"})
+                         "set_mode", "end_run"})
 
 STRING = {"type": "string"}
 NUMBER = {"type": "number"}
@@ -36,6 +36,12 @@ STRINGS = {"type": "array", "items": STRING}
 CONTENT = {"path": {"type": "string", "description": "A file holding the content; a relative "
                                                      "path is taken from the project"},
            "text": {"type": "string", "description": "The content as text"}}
+# The owner's decision that an owner tool carries out.
+DECISION = {"type": "object",
+            "description": "The question put to the owner and their answer in their own words, "
+                           "with what they were shown",
+            "properties": {"question": STRING, "answer": STRING, "shown": STRING},
+            "required": ["question", "answer"], "additionalProperties": False}
 
 _JSON_TYPES = {"string": str, "number": (int, float), "boolean": bool, "object": dict,
                "array": list}
@@ -131,25 +137,28 @@ def _status(svc: LedgerService, actor: Actor, args: dict) -> dict:
 
 _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
     # human owner
-    ("start_run", "Start a run of a registered pack at a tier and mode.",
-     _schema({"pack": STRING, "tier": STRING, "mode": STRING},
+    ("start_run", "Start a run of a pack in the project at a tier and mode.",
+     _schema({"pack": STRING, "tier": STRING, "mode": STRING, "decision": DECISION},
              {"budget": OBJECT, "mode_locked": BOOLEAN}),
-     lambda s, a, x: s.start_run(a, x["pack"], x["tier"], x["mode"],
-                                    **_optional(x, budget=None, mode_locked=False))),
+     lambda s, a, x: s.start_run(a, x["pack"], x["tier"], x["mode"], x["decision"],
+                                 **_optional(x, budget=None, mode_locked=False))),
     ("freeze_checker", "Freeze a self-tested checker draft as the target's checker.",
-     _schema({"target_id": STRING, "draft_id": STRING}),
-     lambda s, a, x: s.freeze_checker(a, x["target_id"], x["draft_id"])),
+     _schema({"target_id": STRING, "draft_id": STRING, "decision": DECISION}),
+     lambda s, a, x: s.freeze_checker(a, x["target_id"], x["draft_id"], x["decision"])),
     ("approve_branch", "Approve a branch target so that attempts on it can be accepted.",
-     _schema({"target_id": STRING}),
-     lambda s, a, x: s.approve_branch(a, x["target_id"])),
+     _schema({"target_id": STRING, "decision": DECISION}),
+     lambda s, a, x: s.approve_branch(a, x["target_id"], x["decision"])),
     ("set_mode", "Change the mode of a run.",
-     _schema({"run_id": STRING, "mode": STRING}),
-     lambda s, a, x: s.set_mode(a, x["run_id"], x["mode"])),
+     _schema({"run_id": STRING, "mode": STRING, "decision": DECISION}),
+     lambda s, a, x: s.set_mode(a, x["run_id"], x["mode"], x["decision"])),
     ("accept_result", "Accept a verified attempt as a result.",
-     _schema({"attempt_id": STRING}),
-     lambda s, a, x: s.accept_result(a, x["attempt_id"])),
+     _schema({"attempt_id": STRING, "decision": DECISION}),
+     lambda s, a, x: s.accept_result(a, x["attempt_id"], x["decision"])),
+    ("end_run", "End a run, which fixes its score.",
+     _schema({"run_id": STRING, "decision": DECISION}),
+     lambda s, a, x: s.end_run(a, x["run_id"], x["decision"])),
     # coordinator
-    ("run_state", "Show a run's targets, attempts and best scores.",
+    ("run_state", "Show a run's state, targets, attempts, best scores and score.",
      _schema({"run_id": STRING}),
      lambda s, a, x: s.run_state(a, x["run_id"])),
     ("query", "Return the named fields of the ledger records of a kind that match the filters.",
@@ -160,10 +169,14 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
              {"target_id": STRING, "timebox_minutes": NUMBER}),
      lambda s, a, x: s.open_attempt(a, x["run_id"], x["instance"], x["route"], x["brief"],
                                        **_optional(x, target_id=None, timebox_minutes=None))),
-    ("open_branch_target", "Open a branch target related to the run's scoring target.",
-     _schema({"run_id": STRING, "statement": STRING, "relation": STRING, "reason": STRING}),
+    ("open_branch_target", "Open a branch target related to the run's scoring target, with "
+                           "its definition.",
+     _schema({"run_id": STRING, "statement": STRING, "relation": STRING, "reason": STRING,
+              "definition": {"type": "string",
+                             "description": "A directory holding branch.toml and fixtures/; a "
+                                            "relative path is taken from the project"}}),
      lambda s, a, x: s.open_branch_target(a, x["run_id"], x["statement"], x["relation"],
-                                             x["reason"])),
+                                          x["reason"], x["definition"])),
     ("compare_checkers", "Show each checker draft's self-test and where drafts by different "
                          "authors disagree.",
      _schema({"target_id": STRING}),

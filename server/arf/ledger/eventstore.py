@@ -16,8 +16,8 @@ import json
 from typing import Any, Callable, Iterable
 
 from . import guards
-from .interface import (KINDS, MODES, REQUIRED_FIELDS, TARGET_STATES, VERDICTS, Actor,
-                        GuardError)
+from .interface import (KINDS, MODES, REQUIRED_FIELDS, RUN_STATES, TARGET_STATES, VERDICTS,
+                        Actor, GuardError)
 
 CREATE_ROLES: dict[str, set[str]] = {
     "Run": {"human_owner"},
@@ -31,12 +31,16 @@ CREATE_ROLES: dict[str, set[str]] = {
     "Checker": {"service"},
     "Message": {"service"},
     "Usage": {"service"},
+    "Decision": {"human_owner"},
 }
 
 # (kind, field) -> roles that may change it through update().
 UPDATABLE: dict[tuple[str, str], set[str]] = {
     ("Run", "mode"): {"human_owner"},
     ("Run", "mode_history"): {"human_owner"},
+    ("Run", "state"): {"human_owner"},
+    ("Run", "final_best"): {"human_owner"},
+    ("Run", "final_score"): {"human_owner"},
     ("Attempt", "review_slots"): {"coordinator", "service"},
     ("Attempt", "claim"): {"worker"},
     ("Attempt", "notes"): {"worker"},
@@ -295,6 +299,8 @@ class EventLedger(abc.ABC):
                 raise ValueError(f"unknown mode {changes['mode']!r}")
             if record.get("mode_locked"):
                 _refuse("this run's mode is locked")
+        if kind == "Run" and "state" in changes and changes["state"] not in RUN_STATES:
+            raise ValueError(f"unknown run state {changes['state']!r}")
         if kind == "Attempt" and {"claim", "notes"} & set(changes):
             if actor.id != record["claimed_by"]:
                 _refuse("only the worker that holds the attempt changes its claim")
@@ -336,10 +342,13 @@ class EventLedger(abc.ABC):
         checker_id = _checker_id or self._next_id("Checker")
         self._log("freeze_checker", "Target", target_id, actor, draft_id=draft_id,
                   checker_id=checker_id)
+        # A branch target's checker belongs to the run that opened the branch.
+        belongs = {"run_id": target.get("run_id")} if target["role"] == "branch" else {}
         self._store("Checker", checker_id, {
             "pack": target["pack"], "target_id": target_id,
             "target_version": target["version"], "sha256": draft["sha256"],
-            "command": draft["command"], "authors": authors, "draft_id": draft_id}, actor)
+            "command": draft["command"], "authors": authors, "draft_id": draft_id,
+            **belongs}, actor)
         target.update(checker_hash=draft["sha256"], checker_id=checker_id)
         if target.get("approved_by") or target["state"] == "active":
             target["state"] = "active"

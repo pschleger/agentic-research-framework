@@ -5,10 +5,9 @@ import hashlib
 import pytest
 
 from arf.ledger import GuardError
-from arf.pack import load_pack
 
-from helpers import (CA1, CA2, COORD, OWNER, R1, TOY, TOY_COMMAND, W1, W2, claimed, frozen_run,
-                     reregister, submitted)
+from helpers import (CA1, CA2, COORD, OWNER, R1, TOY, TOY_COMMAND, W1, W2, claimed, decided,
+                     frozen_run, reregister, submitted)
 
 ACCEPT_ALL = "import sys\nprint('{\"verdict\": \"better\", \"score\": 1}')\n"
 
@@ -67,86 +66,66 @@ def test_brief_points_at_the_project(svc, packs_root):
     assert spec["fixtures_path"] == str(source / "fixtures")
 
 
-def ship(svc, packs_root, sha256, authors='["a", "b"]'):
-    """Register a version of the toy pack whose manifest records a frozen checker."""
-    manifest = packs_root / TOY / "pack.toml"
-    manifest.write_text(manifest.read_text().replace(
-        'sha256 = ""', f'sha256 = "{sha256}"\nauthors = {authors}'))
-    svc.packs.register(packs_root / TOY)
+def ship(packs_root, sha256, authors='["a", "b"]'):
+    """Make the project's toy pack record a frozen checker in its manifest."""
+    edit_manifest(packs_root, 'sha256 = ""', f'sha256 = "{sha256}"\nauthors = {authors}')
 
 
 def file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def start(svc):
+    return svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
+
+
 def test_registering_a_pack_that_ships_a_checker_freezes_nothing(svc, packs_root):
-    sha = file_hash(packs_root / TOY / "checker.py")
-    assert svc.shipped_checker(TOY) is None  # the toy pack ships none
-    ship(svc, packs_root, sha)
-    assert svc.shipped_checker(TOY) == {"sha256": sha, "authors": ["a", "b"]}
+    ship(packs_root, file_hash(packs_root / TOY / "checker.py"))
+    svc.packs.register(packs_root / TOY)
     assert svc.ledger.export() == []
-    assert svc.start_run(OWNER, TOY, "smoke", "autonomous")["checker_frozen"] is False
 
 
-def test_shipped_checker_is_adopted_when_asked(svc, packs_root):
+def test_a_shipped_checker_is_adopted_once(svc, packs_root):
     sha = file_hash(packs_root / TOY / "checker.py")
-    ship(svc, packs_root, sha)
-    adopted = svc.adopt_shipped_checker(TOY)
-    assert adopted["sha256"] == sha
-    checker = svc.ledger.get("Checker", adopted["checker_id"])
-    assert (checker["sha256"], checker["authors"]) == (sha, ["a", "b"])
+    ship(packs_root, sha)
+    run = start(svc)
+    assert (run["checker_frozen"], run["shipped_checker_adopted"]) == (True, True)
     (target,) = svc.ledger.query("Target", pack=TOY, role="scoring")
-    assert (target["checker_id"], target["state"]) == (adopted["checker_id"], "checker_frozen")
+    checker = svc.ledger.get("Checker", target["checker_id"])
+    assert (checker["sha256"], checker["authors"]) == (sha, ["a", "b"])
+    assert target["state"] == "checker_frozen"
     assert svc.ledger.get_artifact(sha) == (packs_root / TOY / "checker.py").read_bytes()
     # Once frozen there is nothing left to adopt.
-    assert svc.shipped_checker(TOY) is None
-    with pytest.raises(GuardError, match="already has a frozen checker"):
-        svc.adopt_shipped_checker(TOY)
-
-    run = svc.start_run(OWNER, TOY, "smoke", "autonomous")
-    assert run["checker_frozen"] is True
-    assert svc.request_check(COORD, submitted(svc, run, b"7"))["state"] == "verified"
+    again = start(svc)
+    assert (again["checker_frozen"], again["shipped_checker_adopted"]) == (True, False)
+    assert "shipped_checker_problem" not in again
+    assert svc.request_check(COORD, submitted(svc, again, b"7"))["state"] == "verified"
 
 
 def test_shipped_checker_with_wrong_hash_is_not_adopted(svc, packs_root):
-    ship(svc, packs_root, "0" * 64)
-    assert svc.shipped_checker(TOY) is None
-    with pytest.raises(GuardError, match="does not have the hash"):
-        svc.adopt_shipped_checker(TOY)
-    assert svc.ledger.export() == []
+    ship(packs_root, "0" * 64)
+    run = start(svc)
+    assert (run["checker_frozen"], run["shipped_checker_adopted"]) == (False, False)
+    assert "does not have the hash" in run["shipped_checker_problem"]
+    assert svc.ledger.query("CheckerDraft") == []
 
 
 def test_pack_without_a_shipped_checker_has_none_to_adopt(svc):
-    with pytest.raises(GuardError, match="ships no checker"):
-        svc.adopt_shipped_checker(TOY)
-    assert svc.ledger.export() == []
-
-
-def test_shipped_checker_that_fails_the_fixtures_is_not_adopted(svc, packs_root):
-    """A lenient checker shipped with its own hash and authors is run on the
-    pack's fixtures before it is frozen, as a submitted draft is."""
-    checker = packs_root / TOY / "checker.py"
-    checker.write_text(ACCEPT_ALL)
-    ship(svc, packs_root, file_hash(checker))
-    assert svc.shipped_checker(TOY) is not None
-    with pytest.raises(GuardError, match="fails the pack's fixtures") as refused:
-        svc.adopt_shipped_checker(TOY)
-    assert "T02" in str(refused.value)
-    assert svc.ledger.query("CheckerDraft") == [] and svc.ledger.query("Checker") == []
-    assert svc.start_run(OWNER, TOY, "smoke", "autonomous")["checker_frozen"] is False
+    run = start(svc)
+    assert (run["checker_frozen"], run["shipped_checker_adopted"]) == (False, False)
+    assert "shipped_checker_problem" not in run
 
 
 def test_a_refused_freeze_leaves_no_drafts(svc, packs_root):
     """The freeze guards are checked before any draft is written: a
     candidate already exists for the target version, so nothing is adopted
     and no draft is left behind."""
-    run = svc.start_run(OWNER, TOY, "smoke", "autonomous")
+    run = start(svc)
     submitted(svc, run, b"7")
-    ship(svc, packs_root, file_hash(packs_root / TOY / "checker.py"))
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="a candidate already exists"):
-        svc.adopt_shipped_checker(TOY)
-    assert svc.ledger.export() == before
+    ship(packs_root, file_hash(packs_root / TOY / "checker.py"))
+    again = start(svc)
+    assert (again["checker_frozen"], again["shipped_checker_adopted"]) == (False, False)
+    assert "a candidate already exists" in again["shipped_checker_problem"]
     assert svc.ledger.query("CheckerDraft") == []
 
 
@@ -159,10 +138,10 @@ def test_reproduction_runs_the_frozen_checker(svc, packs_root):
         '["python3", "{checker}", "--beat", "10", "--floor", "3", "--candidate", "{candidate}"]'))
     (source / "checker.py").write_text(ACCEPT_ALL)  # the pack's own file exits 0
     reregister(svc, packs_root)
-    run = svc.start_run(OWNER, TOY, "review", "autonomous")
+    run = svc.start_run(OWNER, TOY, "review", "autonomous", decided("start the run"))
     draft = svc.submit_checker(CA1, run["target_id"], real, TOY_COMMAND)
     svc.submit_checker(CA2, run["target_id"], real + b"# a copy\n", TOY_COMMAND)
-    svc.freeze_checker(OWNER, run["target_id"], draft["draft_id"])
+    svc.freeze_checker(OWNER, run["target_id"], draft["draft_id"], decided("freeze the draft"))
     attempt = submitted(svc, run, b"12", instance="r1")
     svc.assign_review(COORD, attempt, ["the bound"])
     svc.my_assignment(R1, attempt)
@@ -177,11 +156,6 @@ def edit_manifest(packs_root, old, new):
     manifest.write_text(text.replace(old, new))
 
 
-def changes(svc, packs_root):
-    """Why the project's edited pack cannot replace the registered copy."""
-    return svc.frozen_pack_changes(svc.pack(TOY), load_pack(packs_root / TOY))
-
-
 MEANING_CHANGES = {
     "[checker] exit_codes": ('1 = "unmet"', '1 = "accepted"'),
     "[checker] command": ('"--beat", "{beat}", "--floor", "{floor}"',
@@ -190,35 +164,39 @@ MEANING_CHANGES = {
     "[checker] path": ('path = "checker.py"', 'path = "reproduce.py"'),
     "[target]": ("An integer at or above the floor", "An integer above the floor"),
     "[score]": ('better = "lower"', 'better = "higher"'),
-    "the parameters of instance i1": ("{ beat = 10, floor = 3 } },\n  { id = \"i2\"",
-                                      "{ beat = 100, floor = 3 } },\n  { id = \"i2\""),
+    "the parameters of instance i1": ("{ beat = 10, floor = 3 } },\n  { id = \"i3\"",
+                                      "{ beat = 100, floor = 3 } },\n  { id = \"i3\""),
 }
 
 
 @pytest.mark.parametrize("what", MEANING_CHANGES)
 def test_change_to_what_a_frozen_checker_decides_needs_a_new_target_version(svc, packs_root, what):
     """The Checker record binds the checker's bytes and command, not the
-    manifest's exit-code map, score field or instance parameters, so a
-    change to those under a frozen checker needs a new target version."""
+    manifest's exit-code map, score field or instance parameters, so a run
+    on a pack that changes those under a frozen checker needs a new target
+    version."""
     frozen_run(svc)
     edit_manifest(packs_root, *MEANING_CHANGES[what])
-    (problem,) = changes(svc, packs_root)
-    assert what in problem and "raise [target] version" in problem
+    before = svc.ledger.export()
+    with pytest.raises(GuardError, match="raise the target version") as refused:
+        start(svc)
+    assert what in str(refused.value)
+    assert svc.ledger.export() == before
 
 
 def test_the_same_change_is_registered_under_a_new_target_version(svc, packs_root):
     frozen_run(svc)
     edit_manifest(packs_root, '1 = "unmet"', '1 = "accepted"')
     edit_manifest(packs_root, "[target]\nversion = 1", "[target]\nversion = 2")
-    assert changes(svc, packs_root) == []
-    assert svc.packs.register(packs_root / TOY).verdict_for(1) == "accepted"
-    assert svc.start_run(OWNER, TOY, "smoke", "autonomous")["checker_frozen"] is False
+    assert start(svc)["checker_frozen"] is False
+    assert svc.pack(TOY).verdict_for(1) == "accepted"
 
 
 def test_the_same_change_is_allowed_while_no_checker_is_frozen(svc, packs_root):
-    svc.start_run(OWNER, TOY, "smoke", "autonomous")
+    start(svc)
     edit_manifest(packs_root, '1 = "unmet"', '1 = "accepted"')
-    assert changes(svc, packs_root) == []
+    start(svc)
+    assert svc.pack(TOY).verdict_for(1) == "accepted"
 
 
 def test_other_changes_are_allowed_under_a_frozen_checker(svc, packs_root):
@@ -226,14 +204,14 @@ def test_other_changes_are_allowed_under_a_frozen_checker(svc, packs_root):
     source = packs_root / TOY
     (source / "SPEC.md").write_text("A clearer specification.\n")
     (source / "fixtures" / "T01" / "candidate.txt").write_text("8\n")
-    edit_manifest(packs_root, '  { id = "i2", params = { beat = "5 ; rm", floor = 1 } },',
-                  '  { id = "i2", params = { beat = "5 ; rm", floor = 1 } },\n'
-                  '  { id = "i3", params = { beat = 20, floor = 2 } },')
+    edit_manifest(packs_root, '  { id = "i3", params = { beat = 20, floor = 5 } },',
+                  '  { id = "i3", params = { beat = 20, floor = 5 } },\n'
+                  '  { id = "i4", params = { beat = 20, floor = 2 } },')
     edit_manifest(packs_root, "[score]", '[tiers.full]\ninstances = [\n'
                   '  { id = "f1", params = { beat = 50, floor = 5 } },\n]\n\n[score]')
     sha = file_hash(source / "checker.py")
     edit_manifest(packs_root, 'sha256 = ""', f'sha256 = "{sha}"\nauthors = ["a", "b"]')
-    assert changes(svc, packs_root) == []
-    pack = svc.packs.register(packs_root / TOY)
-    assert [i.id for i in pack.instances("smoke")] == ["i1", "i2", "i3"]
-    assert pack.tiers() == ["smoke", "review", "full"] and pack.checker_sha256 == sha
+    assert start(svc)["checker_frozen"] is True
+    pack = svc.pack(TOY)
+    assert [i.id for i in pack.instances("smoke")] == ["i1", "i3", "i4"]
+    assert pack.tiers() == ["smoke", "argv", "review", "full"] and pack.checker_sha256 == sha

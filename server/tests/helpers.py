@@ -99,6 +99,11 @@ EVERYONE = (OWNER, COORD, W1, R1, CA1)
 TOY = "toy-pack"
 
 
+def decided(what="go ahead"):
+    """The owner's decision to `what`, as the coordinator passes it to an owner tool."""
+    return {"question": f"Shall I {what}?", "answer": f"Yes, {what}."}
+
+
 def freeze_toy(svc, target_id, pack=TOY):
     """Freeze the registered pack's own checker file through the ledger, with
     two authors. Its bytes go into the artifact store, where checks run it from."""
@@ -121,7 +126,7 @@ def frozen_checker_file(svc, run):
 
 
 def frozen_run(svc, tier="smoke", mode="autonomous", pack=TOY):
-    run = svc.start_run(OWNER, pack, tier, mode)
+    run = svc.start_run(OWNER, pack, tier, mode, decided("start the run"))
     if not run["checker_frozen"]:
         freeze_toy(svc, run["target_id"], pack)
     return run
@@ -190,7 +195,7 @@ def author_and_freeze(svc, run):
     assert a["self_test"]["failed"] == b["self_test"]["failed"] == []
     report = svc.compare_checkers(COORD, target)
     assert len(report["drafts"]) == 2 and report["disagreements"] == []
-    svc.freeze_checker(OWNER, target, a["draft_id"])
+    svc.freeze_checker(OWNER, target, a["draft_id"], decided("freeze draft A"))
 
 
 def work(svc, run, instance, worker, data):
@@ -205,7 +210,8 @@ def toy_run(svc):
     """A whole run on the toy pack through the service: two attempts on one
     instance, one revised by a second worker after an unmet check, both
     accepted."""
-    run = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", budget={"tokens": 1000})
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", decided("start the run"),
+                        budget={"tokens": 1000})
     assert run["checker_frozen"] is False
     svc.log_message(run["run_id"], "owner", "main-session", b"Find a small integer.")
     author_and_freeze(svc, run)
@@ -219,9 +225,9 @@ def toy_run(svc):
     assert svc.submit_candidate(W3, second, b"6", "revised", "cat candidate")["revision"] == 2
     assert svc.request_check(COORD, second)["state"] == "verified"
 
-    svc.set_mode(OWNER, run["run_id"], "autonomous")
+    svc.set_mode(OWNER, run["run_id"], "autonomous", decided("work on alone"))
     for attempt in (first, second):
-        assert svc.accept_result(OWNER, attempt) == "accepted"
+        assert svc.accept_result(OWNER, attempt, decided("accept it"))["state"] == "accepted"
     svc.record_usage(run["run_id"], "worker-1", "worker", {"input": 10, "output": 2}, 1.0, first)
 
     view = svc.run_state(COORD, run["run_id"])
@@ -229,12 +235,14 @@ def toy_run(svc):
     assert [a["state"] for a in view["attempts"]] == ["accepted", "accepted"]
     assert svc.ledger.get("Attempt", second, 1)["author"] == "worker-2"
     assert svc.ledger.get("Attempt", second, 2)["author"] == "worker-3"
+    ended = svc.end_run(OWNER, run["run_id"], decided("end the run"))
+    assert ended["final_score"] == 6
 
 
 def review_run(svc):
     """A run on the toy pack's review tier: one attempt refuted by a defect
     the service reproduces, another verified after two passing reviews."""
-    run = svc.start_run(OWNER, "toy-pack", "review", "autonomous")
+    run = svc.start_run(OWNER, "toy-pack", "review", "autonomous", decided("start the run"))
     author_and_freeze(svc, run)
 
     flawed = work(svc, run, "r1", W1, b"7")
@@ -254,7 +262,74 @@ def review_run(svc):
         svc.submit_review(referee, sound, "pass")
     assert state(svc, sound) == "in_review"
     assert svc.request_check(COORD, sound)["state"] == "verified"
-    assert svc.accept_result(OWNER, sound) == "accepted"
+    assert svc.accept_result(OWNER, sound, decided("accept it"))["state"] == "accepted"
 
     assert svc.run_state(COORD, run["run_id"])["best"] == {
         "r1": {"attempt_id": sound, "score": 6}}
+
+
+# A branch target's definition: an even integer at or above the floor and
+# below the number to beat, checked under the toy pack's command.
+EVEN = "An even integer below ten."
+EVEN_TOML = """claim_format = "A text file holding one even integer."
+
+[checker]
+command = ["python3", "{checker}", "--beat", "{beat}", "--floor", "{floor}", "--candidate", "{candidate}"]
+score_field = "score"
+
+[checker.exit_codes]
+0 = "accepted"
+1 = "unmet"
+3 = "malformed"
+"""
+EVEN_CASES = {"E01": ("An even integer", "8", 0, '{"score": 8}'),
+              "E02": ("An odd integer", "7", 1, "{}"),
+              "E03": ("Not an integer", "eight", 3, "{}")}
+EVEN_CHECKER = b"""import argparse, json, re, sys
+parser = argparse.ArgumentParser()
+parser.add_argument("--beat", type=int, required=True)
+parser.add_argument("--floor", type=int, required=True)
+parser.add_argument("--candidate", required=True)
+opts = parser.parse_args()
+raw = open(opts.candidate, "rb").read()
+if not re.fullmatch(rb"-?[0-9]+\\n?", raw):
+    print(json.dumps({"verdict": "malformed"}))
+    sys.exit(3)
+n = int(raw)
+even = n % 2 == 0 and opts.floor <= n < opts.beat
+print(json.dumps({"verdict": "even" if even else "unmet", "score": n}))
+sys.exit(0 if even else 1)
+"""
+
+
+def branch_definition(root, toml=EVEN_TOML, cases=EVEN_CASES):
+    """Write a branch definition into the directory `root` and return it."""
+    root = pathlib.Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    if toml is not None:
+        (root / "branch.toml").write_text(toml)
+    for name, (description, candidate, exit_code, expected) in cases.items():
+        case = root / "fixtures" / name
+        case.mkdir(parents=True)
+        (case / "case.toml").write_text(
+            f'description = "{description}"\n'
+            'args = ["--beat", "10", "--floor", "0", "--candidate", "{dir}/candidate.txt"]\n'
+            f"expected_exit = {exit_code}\n")
+        (case / "candidate.txt").write_text(candidate)
+        (case / "expected.json").write_text(expected)
+    return root
+
+
+def open_branch(svc, run, statement=EVEN, name="even"):
+    """Open a branch target whose definition is written into the project's
+    `branches/<name>`, named by its path relative to the project."""
+    branch_definition(svc.project_dir / "branches" / name)
+    return svc.open_branch_target(COORD, run["run_id"], statement, "special_case",
+                                  "Parity may make the search easier.", f"branches/{name}")
+
+
+def even_drafts(svc, target):
+    """Two drafts by distinct authors that implement the even-integer branch."""
+    a = svc.submit_checker(CA1, target, EVEN_CHECKER, TOY_COMMAND)
+    b = svc.submit_checker(CA2, target, EVEN_CHECKER + b"# an independent copy\n", TOY_COMMAND)
+    return a, b

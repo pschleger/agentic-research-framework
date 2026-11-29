@@ -3,7 +3,8 @@ import pytest
 
 from arf.ledger import Actor, GuardError
 
-from helpers import CA1, COORD, OWNER, R1, R2, R3, W1, W2, frozen_run, reregister, state, submitted
+from helpers import (CA1, COORD, OWNER, R1, R2, R3, W1, W2, decided, frozen_run, reregister, state,
+                     submitted)
 
 
 @pytest.fixture
@@ -234,7 +235,7 @@ def verified_with_defect(svc, run):
 def test_defect_reproduced_after_verification_stops_acceptance(svc, review_run):
     attempt = verified_with_defect(svc, review_run)
     with pytest.raises(GuardError, match="reproduced defect"):
-        svc.accept_result(OWNER, attempt)
+        svc.accept_result(OWNER, attempt, decided("accept it"))
     assert state(svc, attempt) == "verified"
     assert svc.close_attempt(COORD, attempt, "refuted", {}) == "refuted"
 
@@ -259,4 +260,4 @@ def test_verified_attempt_without_a_defect_is_neither_refuted_nor_reopened(svc, 
     with pytest.raises(GuardError):
         svc.assign_revision(COORD, attempt)
     assert state(svc, attempt) == "verified"
-    assert svc.accept_result(OWNER, attempt) == "accepted"
+    assert svc.accept_result(OWNER, attempt, decided("accept it"))["state"] == "accepted"
