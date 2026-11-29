@@ -1,5 +1,33 @@
-{
-  "ledger_id": "artifact-000001",
-  "kind": "Artifact",
-  "record": "{\"id\": \"artifact-000001\"}"
-}
+[
+  {
+    "ledger_id": "artifact-000001",
+    "kind": "Artifact",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"artifact-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 25,
+    "sha256": "e9a97b28979ff324b16db7ac039d4c0f8c54764f1206fa1758c1af62d5f550c9"
+  },
+  {
+    "ledger_id": "artifact-000001",
+    "kind": "Artifact",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "e9a97b28979ff324b16db7ac039d4c0f8c54764f1206fa1758c1af62d5f550c9"
+  }
+]

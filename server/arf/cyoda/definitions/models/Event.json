@@ -1,7 +1,27 @@
-{
-  "seq": 1,
-  "prev": "",
-  "kind": "Attempt",
-  "ledger_id": "attempt-000001",
-  "record": "{\"seq\": 1, \"prev\": \"\", \"op\": \"create\", \"kind\": \"Attempt\", \"id\": \"attempt-000001\"}"
-}
+[
+  {
+    "seq": 1,
+    "prev": "",
+    "kind": "Attempt",
+    "ledger_id": "attempt-000001",
+    "record": "{\"seq\": 1, \"prev\": \"\", \"op\": \"create\", \"kind\": \"Attempt\", \"id\": \"attempt-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 81,
+    "sha256": "8f91d29b18b28a974856a085e5cd301ed06189ae716d11c9535493f1b108422d"
+  },
+  {
+    "seq": 1,
+    "prev": "",
+    "kind": "Attempt",
+    "ledger_id": "attempt-000001",
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "8f91d29b18b28a974856a085e5cd301ed06189ae716d11c9535493f1b108422d"
+  }
+]

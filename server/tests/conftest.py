@@ -3,11 +3,17 @@ import shutil
 
 import pytest
 
+from arf.cyoda.instance import CyodaInstance
 from arf.ledger import FileLedger
 from arf.registry import PackRegistry
 from arf.service import LedgerService
+from helpers import TenantPool, free_ports
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "slow: moves enough data to stand out in --durations")
 
 
 @pytest.fixture
@@ -33,3 +39,36 @@ def registry(tmp_path, packs_root):
 @pytest.fixture
 def svc(tmp_path, registry):
     return LedgerService(FileLedger(tmp_path / "ledger"), registry)
+
+
+@pytest.fixture(scope="session")
+def cyoda(tmp_path_factory):
+    """One provisioned cyoda-go instance for the whole test session, in a
+    temporary data directory, on free ports. Tests share its tenant."""
+    http_port, grpc_port, admin_port = free_ports(3)
+    instance = CyodaInstance(tmp_path_factory.mktemp("data"), http_port=http_port,
+                             grpc_port=grpc_port, admin_port=admin_port)
+    try:
+        instance.provision()
+        yield instance
+    finally:
+        instance.stop()
+
+
+@pytest.fixture(scope="session")
+def tenant_pool(cyoda, tmp_path_factory):
+    return TenantPool(cyoda, tmp_path_factory.mktemp("tenants"))
+
+
+@pytest.fixture
+def new_tenant(tenant_pool):
+    """Lends this test empty tenants of the session's instance: each call
+    returns a client of another one. They go back to the pool afterwards."""
+    lent = []
+
+    def take():
+        lent.append(tenant_pool.take())
+        return lent[-1]
+
+    yield take
+    tenant_pool.free.extend(lent)

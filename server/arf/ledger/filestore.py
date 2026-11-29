@@ -14,14 +14,38 @@ from typing import Any
 
 from .eventstore import ChainError, EventLedger, event_hash, verify_chain
 
-__all__ = ["ChainError", "FileLedger", "event_hash", "verify_chain"]
+__all__ = ["ArtifactFiles", "ChainError", "FileLedger", "event_hash", "verify_chain"]
 
 
-class FileLedger(EventLedger):
+class ArtifactFiles:
+    """Artifact bytes in a content-addressed folder, `artifacts_root`."""
+
+    artifacts_root: pathlib.Path
+
+    def artifact_path(self, sha256: str) -> pathlib.Path:
+        return self.artifacts_root / sha256[:2] / sha256
+
+    def put_artifact(self, data: bytes) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        path = self.artifact_path(digest)
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return digest
+
+    def get_artifact(self, sha256: str) -> bytes:
+        try:
+            return self.artifact_path(sha256).read_bytes()
+        except OSError:
+            raise KeyError(f"no artifact with hash {sha256!r}") from None
+
+
+class FileLedger(ArtifactFiles, EventLedger):
     def __init__(self, root: str | pathlib.Path) -> None:
         self.root = pathlib.Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / "artifacts").mkdir(exist_ok=True)
+        self.artifacts_root = self.root / "artifacts"
+        self.artifacts_root.mkdir(exist_ok=True)
         self.events_path = self.root / "events.jsonl"
         super().__init__()
 
@@ -47,21 +71,3 @@ class FileLedger(EventLedger):
             f.write(line)
             f.flush()
             os.fsync(f.fileno())
-
-    # ---- artifacts ----------------------------------------------------
-    def artifact_path(self, sha256: str) -> pathlib.Path:
-        return self.root / "artifacts" / sha256[:2] / sha256
-
-    def put_artifact(self, data: bytes) -> str:
-        digest = hashlib.sha256(data).hexdigest()
-        path = self.artifact_path(digest)
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        return digest
-
-    def get_artifact(self, sha256: str) -> bytes:
-        try:
-            return self.artifact_path(sha256).read_bytes()
-        except OSError:
-            raise KeyError(f"no artifact with hash {sha256!r}") from None

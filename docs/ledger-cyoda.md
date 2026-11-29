@@ -24,14 +24,26 @@ cyoda-go has no per-role permissions. Any client token reaches every data operat
 
 | Ledger concept | cyoda-go concept |
 | --- | --- |
-| Run, Target, Checker, CheckerDraft, Attempt, Artifact, CheckRun, Review, Defect, Message, Usage | One entity model each, kept in step with the event log so that Cyoda's own history and workflow states show the run |
-| Attempt and Target states | One workflow on each model, holding the allowed transition graph |
+| Run, Target, Checker, CheckerDraft, Attempt, Artifact, CheckRun, Review, Defect, Message, Usage | One entity model each, and one entity per ledger record, kept in step with the event log so that Cyoda's own history and workflow states show the run. The entity holds the record's ledger ID (`ledger_id`), the record itself, the `seq` of the event that last changed it, and that event's acting agent (`actor`), since Cyoda records the ledger service's client as the actor of every change |
+| Attempt and Target states | One workflow on each model, holding the allowed transition graph. A state change in the ledger fires `to_<state>` |
 | Guards and the binding rule | Evaluated by the ledger service before it names the transition |
 | Attempt revisions | Entity history, plus an explicit `revision` field, because the binding rule compares it directly |
 | Timebox expiry | The service's own timer, which names the transition like any other |
-| Event log | An `Event` entity per ledger operation, holding the hash-chained event in the format of `server/arf/ledger/filestore.py`. It is the record the ledger's state is rebuilt from |
+| Event log | An `Event` entity per ledger operation, holding its `seq`, `prev` and the hash-chained event in the format of `server/arf/ledger/filestore.py`. It is the record the ledger's state is rebuilt from: the entities are ordered by `seq`, and a gap or a repeated `seq` is reported as a damaged log |
 | Export | The `Event` entities in order, written as JSON Lines |
 | Artifact bytes | Outside cyoda-go, in a content-addressed store. Entities hold only the hash and URI. |
+
+## Content and large content
+
+An event or a record is kept as its JSON text, with every non-ASCII character escaped, in a string field. cyoda-go then stores it exactly, whatever it holds: quotes, newlines, NUL, unpaired surrogates or very long text. No reshaping of values by cyoda-go reaches the ledger.
+
+cyoda-go refuses any single write over 10 MiB. No ledger event or record is refused for its size. Text whose JSON would carry more than a threshold (4 MiB by default) is split into pieces, and each piece is the string payload of one edge message. The entity then holds, in place of the inline text, the message IDs in order, the number of chunks, the total length in characters and the SHA-256 of the whole text. Inline and chunked content are two forms of the same fields (`record`, `chunks`, `chunk_count`, `length`, `sha256`), and every model's sample shows both.
+
+The chunks are written first and the entity that names them last. For the event log, the `Event` entity is the commit point: a failure before it leaves only messages nothing names, and the operation is refused with nothing changed. On reading, the chunks are joined in order and checked against the length and hash. A missing chunk or a mismatch is reported as a damaged log.
+
+## When an entity falls behind
+
+The event log is the record, so an operation whose `Event` entity is stored has happened. If the record's own entity cannot be written afterwards, the operation still succeeds, the entity is counted as behind (`CyodaLedger.behind()`) and a warning is logged. `CyodaLedger.resync()` runs whenever the ledger is opened, and can be called at any time. It reads the entities cyoda-go holds and writes each version an entity has missed, in order, firing the transitions between them, so that the entity's history in cyoda-go follows the event log.
 
 ## Replay parity
 

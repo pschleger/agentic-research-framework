@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -193,6 +194,46 @@ def test_token_is_renewed(cyoda):
     client._expires_at = time.monotonic() + 10
     client.get(entity)
     assert client._token != current
+
+
+def test_edge_message_round_trips(cyoda):
+    client = cyoda.client()
+    payload = 'quotes " \\ newline\n' + "x" * 100_000
+    message = client.create_message("arf.Event", payload, {"ledger_id": "event-1", "chunk": 0})
+    stored = client.get_message(message)
+    assert stored["content"] == payload
+    assert stored["metaData"] == {"ledger_id": "event-1", "chunk": 0}
+    client.delete_message(message)
+    with pytest.raises(CyodaError) as missing:
+        client.get_message(message)
+    assert missing.value.status == 404
+
+
+def test_token_is_renewed_once_for_concurrent_callers(monkeypatch):
+    """Threads that find no token wait for one renewal instead of each
+    making their own."""
+    client = CyodaClient("http://127.0.0.1:1/api", "arf", "id", "secret")
+    renewals = []
+    gate = threading.Barrier(8)
+
+    def renew():
+        renewals.append(threading.get_ident())
+        time.sleep(0.2)
+        client._token, client._expires_at = f"token-{len(renewals)}", time.monotonic() + 3600
+
+    monkeypatch.setattr(client, "_renew", renew)
+
+    def call():
+        gate.wait()
+        return client._bearer()
+
+    threads = [threading.Thread(target=lambda: tokens.append(call())) for _ in range(8)]
+    tokens = []
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(renewals) == 1 and tokens == ["token-1"] * 8
 
 
 def test_list_returns_every_entity(cyoda):

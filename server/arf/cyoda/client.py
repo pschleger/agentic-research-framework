@@ -3,12 +3,14 @@
 It obtains a `client_credentials` token, renews it shortly before it expires
 and once more when a call answers 401. The client secret travels only in the
 Basic header of the token request and the token only in the Bearer header.
-Requests never go through a proxy.
+Requests never go through a proxy. One client may be used from several
+threads.
 """
 from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -68,6 +70,7 @@ class CyodaClient:
         self._basic = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
         self._token: str | None = None
         self._expires_at = 0.0  # time.monotonic() at which the token expires
+        self._token_lock = threading.Lock()
 
     # ---- tokens -------------------------------------------------------
     def _renew(self) -> None:
@@ -82,9 +85,17 @@ class CyodaClient:
         self._expires_at = time.monotonic() + answer["expires_in"]
 
     def _bearer(self) -> str:
-        if self._token is None or time.monotonic() >= self._expires_at - self.RENEW_BEFORE_S:
-            self._renew()
-        return self._token  # type: ignore[return-value]
+        with self._token_lock:
+            if self._token is None or time.monotonic() >= self._expires_at - self.RENEW_BEFORE_S:
+                self._renew()
+            return self._token  # type: ignore[return-value]
+
+    def _refused(self, token: str) -> None:
+        """Drop a token the instance refused, unless another thread has
+        already replaced it."""
+        with self._token_lock:
+            if self._token == token:
+                self._token = None
 
     # ---- requests -----------------------------------------------------
     def request(self, method: str, path: str, body: Any = None,
@@ -96,13 +107,14 @@ class CyodaClient:
             url += "?" + urllib.parse.urlencode(params)
         data = None if body is None else json.dumps(body).encode("utf-8")
         for renewed in (False, True):
-            headers = {"Authorization": f"Bearer {self._bearer()}", "Accept": "application/json"}
+            token = self._bearer()
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
             if data is not None:
                 headers["Content-Type"] = "application/json"
             status, answer = http(method, url, data, headers)
             if status != 401 or renewed:
                 break
-            self._token = None
+            self._refused(token)
         if not 200 <= status < 300:
             raise CyodaError(status, answer.decode("utf-8", "replace"))
         return json.loads(answer) if answer.strip() else None
@@ -150,3 +162,18 @@ class CyodaClient:
             if not pagination.get("hasNext"):
                 return events
             params["cursor"] = pagination["nextCursor"]
+
+    # ---- edge messages ------------------------------------------------
+    def create_message(self, subject: str, payload: Any, metadata: dict[str, Any]) -> str:
+        """Store `payload` as an edge message with flat `metadata`, and return
+        its ID. A message is found only by its ID."""
+        answer = self.request("POST", f"/message/new/{_quote(subject)}",
+                              {"payload": payload, "metaData": metadata})
+        return answer[0]["entityIds"][0]
+
+    def get_message(self, message_id: str) -> dict[str, Any]:
+        """The message: its `header`, `metaData` and `content`."""
+        return self.request("GET", f"/message/{_quote(message_id)}")
+
+    def delete_message(self, message_id: str) -> None:
+        self.request("DELETE", f"/message/{_quote(message_id)}")

@@ -1,10 +1,16 @@
-"""Actors and steps shared by the service and conformance tests."""
+"""Actors and steps shared by the service and conformance tests, and the
+ledger stores the ledger tests run on."""
+import copy
+import pathlib
 import shutil
 import socket
 
 import pytest
 
-from arf.ledger import Actor
+from arf.cyoda.client import MODEL_VERSION
+from arf.cyoda.instance import MODELS
+from arf.cyoda.ledger import CyodaLedger
+from arf.ledger import Actor, FileLedger
 
 # (C): tests that run a local cyoda-go instance.
 needs_cyoda = pytest.mark.skipif(shutil.which("cyoda") is None, reason="cyoda is not on PATH")
@@ -20,6 +26,64 @@ def free_ports(count: int) -> list[int]:
     finally:
         for s in sockets:
             s.close()
+
+
+class TenantPool:
+    """Tenants on one running cyoda-go instance, each with its own M2M client,
+    models and workflows. A tenant is lent to one test at a time and is
+    emptied of entities before each loan."""
+
+    def __init__(self, instance, directory: pathlib.Path) -> None:
+        self.instance = instance
+        self.directory = directory
+        self.free = []
+        self.made = 0
+
+    def take(self):
+        if self.free:
+            client = self.free.pop()
+            for model in MODELS:
+                client.request("DELETE", f"/entity/{model}/{MODEL_VERSION}")
+            return client
+        self.made += 1
+        tenant = copy.copy(self.instance)
+        tenant.tenant = f"test-{self.made}"
+        tenant.client_path = self.directory / f"{tenant.tenant}.json"
+        tenant._provision_client()
+        tenant._import_definitions()
+        return tenant.client()
+
+
+class FileStores:
+    """Ledgers kept in files under `root`, one directory per name."""
+
+    def __init__(self, root: pathlib.Path) -> None:
+        self.root = root
+
+    def open(self, name="ledger"):
+        return FileLedger(self.root / name)
+
+    def reopen(self, ledger):
+        """A new ledger object on the same store."""
+        return FileLedger(ledger.root)
+
+
+class CyodaStores:
+    """Ledgers kept in cyoda-go, one tenant per name, taken with `new_tenant`."""
+
+    def __init__(self, new_tenant, root: pathlib.Path) -> None:
+        self.new_tenant = new_tenant
+        self.root = root
+        self.clients = {}
+
+    def open(self, name="ledger"):
+        if name not in self.clients:
+            self.clients[name] = self.new_tenant()
+        return CyodaLedger(self.clients[name], self.root / name / "artifacts")
+
+    def reopen(self, ledger):
+        return CyodaLedger(ledger.client, ledger.artifacts_root)
+
 
 OWNER = Actor("owner", "human_owner")
 COORD = Actor("main-session", "coordinator")
@@ -113,3 +177,84 @@ def toy_checker(svc, variant="good"):
     if variant == "subtle":
         return source.replace("if n >= opts.beat:", "if n >= opts.beat and n != 11:").encode()
     return (source + "# an independent copy\n" if variant == "copy" else source).encode()
+
+
+W3 = Actor("worker-3", "worker")
+
+
+def author_and_freeze(svc, run):
+    target = run["target_id"]
+    assert svc.target_spec(CA1, target)["statement"]
+    a = svc.submit_checker(CA1, target, toy_checker(svc), TOY_COMMAND)
+    b = svc.submit_checker(CA2, target, toy_checker(svc, "copy"), TOY_COMMAND)
+    assert a["self_test"]["failed"] == b["self_test"]["failed"] == []
+    report = svc.compare_checkers(COORD, target)
+    assert len(report["drafts"]) == 2 and report["disagreements"] == []
+    svc.freeze_checker(OWNER, target, a["draft_id"])
+
+
+def work(svc, run, instance, worker, data):
+    attempt = svc.open_attempt(COORD, run["run_id"], instance, f"route of {worker.id}", "brief")
+    svc.my_brief(worker, attempt)
+    svc.self_check(worker, attempt, data)
+    svc.submit_candidate(worker, attempt, data, "the integer in the file", "cat candidate")
+    return attempt
+
+
+def toy_run(svc):
+    """A whole run on the toy pack through the service: two attempts on one
+    instance, one revised by a second worker after an unmet check, both
+    accepted."""
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", budget={"tokens": 1000})
+    assert run["checker_frozen"] is False
+    svc.log_message(run["run_id"], "owner", "main-session", b"Find a small integer.")
+    author_and_freeze(svc, run)
+
+    first = work(svc, run, "i1", W1, b"7")
+    assert svc.request_check(COORD, first)["state"] == "verified"
+
+    second = work(svc, run, "i1", W2, b"12")
+    assert svc.request_check(COORD, second)["verdict"] == "unmet"
+    svc.my_brief(W3, second)  # the claim was released; a second worker revises
+    assert svc.submit_candidate(W3, second, b"6", "revised", "cat candidate")["revision"] == 2
+    assert svc.request_check(COORD, second)["state"] == "verified"
+
+    svc.set_mode(OWNER, run["run_id"], "autonomous")
+    for attempt in (first, second):
+        assert svc.accept_result(OWNER, attempt) == "accepted"
+    svc.record_usage(run["run_id"], "worker-1", "worker", {"input": 10, "output": 2}, 1.0, first)
+
+    view = svc.run_state(COORD, run["run_id"])
+    assert view["best"] == {"i1": {"attempt_id": second, "score": 6}}
+    assert [a["state"] for a in view["attempts"]] == ["accepted", "accepted"]
+    assert svc.ledger.get("Attempt", second, 1)["author"] == "worker-2"
+    assert svc.ledger.get("Attempt", second, 2)["author"] == "worker-3"
+
+
+def review_run(svc):
+    """A run on the toy pack's review tier: one attempt refuted by a defect
+    the service reproduces, another verified after two passing reviews."""
+    run = svc.start_run(OWNER, "toy-pack", "review", "autonomous")
+    author_and_freeze(svc, run)
+
+    flawed = work(svc, run, "r1", W1, b"7")
+    svc.assign_review(COORD, flawed, ["assumptions", "arithmetic"])
+    assert svc.request_check(COORD, flawed)["state"] == "in_review"
+    svc.my_assignment(R1, flawed)
+    svc.submit_review(R1, flawed, "pass", b"the assumptions hold")
+    svc.my_assignment(R2, flawed)
+    assert svc.file_defect(R2, flawed, "the integer is the trace", b"7")["reproduced"] is True
+    svc.submit_review(R2, flawed, "fail")
+    assert svc.close_attempt(COORD, flawed, "refuted", {}) == "refuted"
+
+    sound = work(svc, run, "r1", W2, b"6")
+    svc.assign_review(COORD, sound, ["assumptions", "arithmetic"])
+    for referee in (R1, R2):
+        svc.my_assignment(referee, sound)
+        svc.submit_review(referee, sound, "pass")
+    assert state(svc, sound) == "in_review"
+    assert svc.request_check(COORD, sound)["state"] == "verified"
+    assert svc.accept_result(OWNER, sound) == "accepted"
+
+    assert svc.run_state(COORD, run["run_id"])["best"] == {
+        "r1": {"attempt_id": sound, "score": 6}}

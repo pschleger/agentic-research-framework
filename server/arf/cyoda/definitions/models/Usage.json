@@ -1,5 +1,33 @@
-{
-  "ledger_id": "usage-000001",
-  "kind": "Usage",
-  "record": "{\"id\": \"usage-000001\"}"
-}
+[
+  {
+    "ledger_id": "usage-000001",
+    "kind": "Usage",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"usage-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 22,
+    "sha256": "970799812e28c1b3094e35bbcbcd44418b00f320a734544dbc88e6bab92a10c4"
+  },
+  {
+    "ledger_id": "usage-000001",
+    "kind": "Usage",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "970799812e28c1b3094e35bbcbcd44418b00f320a734544dbc88e6bab92a10c4"
+  }
+]

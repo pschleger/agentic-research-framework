@@ -1,6 +1,35 @@
-{
-  "ledger_id": "attempt-000001",
-  "kind": "Attempt",
-  "state": "open",
-  "record": "{\"id\": \"attempt-000001\"}"
-}
+[
+  {
+    "ledger_id": "attempt-000001",
+    "kind": "Attempt",
+    "state": "open",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"attempt-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 24,
+    "sha256": "5861f65f667010ca5726dbc6625d3443a23dac6a4660f6d8369c59fe975c1494"
+  },
+  {
+    "ledger_id": "attempt-000001",
+    "kind": "Attempt",
+    "state": "open",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "5861f65f667010ca5726dbc6625d3443a23dac6a4660f6d8369c59fe975c1494"
+  }
+]

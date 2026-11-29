@@ -1,5 +1,33 @@
-{
-  "ledger_id": "review-000001",
-  "kind": "Review",
-  "record": "{\"id\": \"review-000001\"}"
-}
+[
+  {
+    "ledger_id": "review-000001",
+    "kind": "Review",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"review-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 23,
+    "sha256": "b3b763f83db7063fcfeaa1ef1cb6ca46953ecb79edcb19107d0470021dc51aca"
+  },
+  {
+    "ledger_id": "review-000001",
+    "kind": "Review",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "b3b763f83db7063fcfeaa1ef1cb6ca46953ecb79edcb19107d0470021dc51aca"
+  }
+]
