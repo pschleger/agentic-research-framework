@@ -6,10 +6,12 @@ content-addressed folder. Intended for pilots and tests, not concurrent writers.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import pathlib
+import tempfile
 from typing import Any
 
 from .eventstore import ChainError, EventLedger, event_hash, verify_chain
@@ -26,11 +28,24 @@ class ArtifactFiles:
         return self.artifacts_root / sha256[:2] / sha256
 
     def put_artifact(self, data: bytes) -> str:
+        """Store `data` under its SHA-256. The bytes are written to a file
+        beside the address, synced, and moved there in one step, so a file
+        under a content address always holds all of its bytes."""
         digest = hashlib.sha256(data).hexdigest()
         path = self.artifact_path(digest)
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+            fd, partial = tempfile.mkstemp(dir=path.parent, prefix=f".{digest}.")
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(partial, path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(partial)
+                raise
         return digest
 
     def get_artifact(self, sha256: str) -> bytes:

@@ -1,8 +1,12 @@
 """The event-sourced base: a store decides where events go, and the base keeps
 the ledger's state, guards and ordering the same for every store."""
+import hashlib
+import os
+import pathlib
+
 import pytest
 
-from arf.ledger import Actor, GuardError
+from arf.ledger import Actor, FileLedger, GuardError
 from arf.ledger.eventstore import EventLedger
 from arf.ledger.interface import KINDS
 
@@ -103,3 +107,34 @@ def test_loading_stored_events_projects_nothing():
     assert reopened.export() == first.export()
     assert reopened.projected == []
     assert {k: reopened.query(k) for k in KINDS} == {k: first.query(k) for k in KINDS}
+
+
+def test_artifact_appears_under_its_address_only_whole(tmp_path, monkeypatch):
+    """The bytes are written beside the address and moved there in one step,
+    so a crash part-way leaves nothing under a content address."""
+    import arf.ledger.filestore as filestore
+
+    led = FileLedger(tmp_path / "ledger")
+    data = b"x" * 100_000
+    digest = hashlib.sha256(data).hexdigest()
+    moves = []
+    real_replace = os.replace
+
+    def replace(source, target):
+        # At the moment of the move the address holds nothing, and the file
+        # moved there holds every byte.
+        moves.append((pathlib.Path(source).read_bytes() == data,
+                      pathlib.Path(target).exists()))
+        raise OSError("the machine stopped here")
+    monkeypatch.setattr(filestore.os, "replace", replace)
+    with pytest.raises(OSError, match="stopped here"):
+        led.put_artifact(data)
+    assert moves == [(True, False)]
+    assert not led.artifact_path(digest).exists()
+    assert list(led.artifact_path(digest).parent.iterdir()) == []  # no partial file is left
+    with pytest.raises(KeyError):
+        led.get_artifact(digest)
+
+    monkeypatch.setattr(filestore.os, "replace", real_replace)
+    assert led.put_artifact(data) == digest and led.get_artifact(digest) == data
+    assert [p.name for p in led.artifact_path(digest).parent.iterdir()] == [digest]
