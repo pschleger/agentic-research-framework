@@ -172,6 +172,15 @@ def _status(svc: LedgerService, actor: Actor, args: dict, context: CallContext) 
             "open_runs": svc.open_runs(), "packs": project.packs()}
 
 
+def status_before_record(project: Project, actor: Actor) -> dict:
+    """`status` in a project whose record has not been created, answered
+    without creating it: the store a new record would be kept on, and the
+    packs in the project with the problems of any that cannot be used."""
+    _for_the_coordinator("status", actor)
+    return {"project": str(project.root), "store": None, "store_if_started": project.store,
+            "attached_run": None, "last_run": None, "open_runs": [], "packs": project.packs()}
+
+
 def _export(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
     """Write the run's export into `<project>/runs/<run_id>/export/`."""
     run_id = args["run_id"]

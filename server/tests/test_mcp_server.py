@@ -60,14 +60,35 @@ async def test_tool_list_matches_the_service(project, path):
             TOOLS[name].input_schema["properties"])
 
 
-async def test_first_tool_call_creates_the_record(project, path):
+def tree(directory):
+    """Every path under `directory`, with the bytes of each file."""
+    return {str(p.relative_to(directory)): p.read_bytes() if p.is_file() else None
+            for p in sorted(directory.rglob("*"))}
+
+
+async def test_status_before_any_run_creates_nothing(project, path):
+    """status in a project that has never had a run answers from the
+    project's packs, and the first start_run creates the record."""
+    before = tree(project)
     async with arf_mcp(project, path) as ledger:
         await ledger.session.list_tools()
-        assert not (project / ".arf").exists()
         status = await ledger.ok("status")
+        assert "not a tool for role 'worker'" in await ledger.refused("status", actor=WORKER)
+        assert tree(project) == before
+        run = await started(ledger)
         assert (project / ".arf" / "store").read_text().strip() == "file"
-    assert status == {"project": str(project), "store": "file", "attached_run": None,
-                      "last_run": None, "open_runs": [], "packs": [{"name": "toy-pack"}]}
+        again = await ledger.ok("status")
+    assert status == {"project": str(project), "store": None, "store_if_started": "file",
+                      "attached_run": None, "last_run": None, "open_runs": [],
+                      "packs": [{"name": "toy-pack"}]}
+    assert again == {"project": str(project), "store": "file",
+                     "attached_run": {"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                      "mode": "autonomous", "state": "open"},
+                     "last_run": {"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                  "mode": "autonomous", "state": "open"},
+                     "open_runs": [{"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                    "mode": "autonomous"}],
+                     "packs": [{"name": "toy-pack"}]}
 
 
 async def test_status_names_a_pack_with_problems(project, path):
@@ -279,7 +300,7 @@ async def test_a_server_asked_to_terminate_closes_the_project(project, path):
 
 async def test_second_server_on_the_project_reports_it_busy(project, path):
     async with arf_mcp(project, path) as first:
-        await first.ok("status")
+        await started(first)
         async with arf_mcp(project, path) as second:
             text = await second.refused("status")
             assert "another session" in text

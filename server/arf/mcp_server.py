@@ -2,7 +2,8 @@
 
 The plugin starts it with the session, in the project `CLAUDE_PROJECT_DIR`
 (or the working directory), and it ends when its input does. Listing the
-tools touches nothing; the first tool call opens the project's record,
+tools touches nothing, and neither does `status` in a project whose record
+has not been created; any other tool call opens the project's record,
 creating it if need be. Before each call the service reads the inbox and
 expires attempts whose timebox has passed, and it reads the inbox once more
 as it ends.
@@ -42,7 +43,8 @@ from .cyoda.client import CyodaError
 from .cyoda.ledger import LedgerHalted
 from .ledger import Actor, GuardError
 from .project import Project, ProjectBusy, StoreUnavailable
-from .tools import OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOLS, CallContext, arguments
+from .tools import (OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOLS, CallContext, arguments,
+                    status_before_record)
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +142,9 @@ class Session:
         if "_actor" not in given:
             raise Refused(NOT_STAMPED)
         session_id, actor = caller_of(name, given.pop("_actor"))
+        if name == "status" and self.project.service is None and not self.project.created():
+            arguments(spec, given, self.project.root)
+            return status_before_record(self.project, actor)
         try:
             service = self._service(session_id, given)
             args = arguments(spec, given, self.project.root)

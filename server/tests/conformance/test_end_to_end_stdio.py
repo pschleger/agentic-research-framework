@@ -240,7 +240,9 @@ def worked(session, worker, attempt, candidate, claim):
 
 def test_toy_run_end_to_end(start, store, project, tmp_path):
     session = start()
-    assert session.call("status")["store"] == store["ARF_STORE"]
+    status = session.call("status")
+    assert (status["store"], status["store_if_started"]) == (None, store["ARF_STORE"])
+    assert not (project / ".arf").exists()
     run = session.call("start_run", pack="toy-pack", tier="smoke", mode="checkpoint",
                        decision=START)
     run_id = run["run_id"]
@@ -283,6 +285,7 @@ def test_toy_run_end_to_end(start, store, project, tmp_path):
                                "coordinator": MAIN_TOKENS}
     ended = session.call("end_run", run_id=run_id, decision=END)
     assert (ended["final_score"], ended["covered"], ended["instances"]) == (6, 1, 2)
+    assert session.call("status")["store"] == store["ARF_STORE"]
     export = Path(session.call("export", run_id=run_id)["path"])
     report = Path(session.call("report", run_id=run_id)["path"]).read_text(encoding="utf-8")
     decisions = session.call("query", kind="Decision", fields=["action", "question", "answer"],

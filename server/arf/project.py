@@ -90,7 +90,8 @@ class Project:
         """Whether the project has a record."""
         return self.arf.is_dir()
 
-    def _created(self) -> bool:
+    def created(self) -> bool:
+        """Whether the record has been created: it has opened on its store."""
         return (self.arf / "store").exists()
 
     @property
@@ -120,13 +121,13 @@ class Project:
         try:
             store = self.store
             if store not in STORES:
-                named = (self.arf / "store") if self._created() else "ARF_STORE"
+                named = (self.arf / "store") if self.created() else "ARF_STORE"
                 raise StoreUnavailable(f"{named} names the store {store!r}, which is not one "
                                        f"of {', '.join(STORES)}")
             ledger = self._cyoda_ledger() if store == "cyoda" else FileLedger(
                 self.arf / "ledger", artifacts_root=self.arf / "artifacts", clock=self.clock)
             # The record exists once it has opened on its store.
-            if not self._created():
+            if not self.created():
                 _write(self.arf / "store", store + "\n")
             packs = PackRegistry(self.arf, sources=self.root / "packs")
             self.service = LedgerService(ledger, packs, clock=self.clock, project_dir=self.root)
@@ -148,7 +149,7 @@ class Project:
         self._lock = fd
 
     def _cyoda_ledger(self) -> CyodaLedger:
-        created = self._created()
+        created = self.created()
         binary = shutil.which("cyoda")
         if binary is None:
             if created:
