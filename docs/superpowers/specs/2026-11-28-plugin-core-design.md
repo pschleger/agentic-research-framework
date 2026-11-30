@@ -1,6 +1,6 @@
 # Plugin core: design
 
-Status: design. The ledger service, its tools, the Cyoda store and the role instructions exist; the plugin as described here is partly built.
+Status: built. The plugin described here exists and is covered by the test suite: the ledger service and its tools, the file and Cyoda stores, the hooks, the skills and agents, the verifier, replay and the report. Not yet done: the covering-designs pack's frozen smoke-tier checker and a first session with the owner (section 10), and bringing `packs/event-totals` to the manifest schema (section 5).
 
 This document designs the first piece of the agentic research framework: a Claude Code plugin that provides the problem-agnostic core and an example pack. The framework's rules, roles and pilots are described in [`docs/BRIEF.md`](../../BRIEF.md). This document describes how the plugin implements them.
 
@@ -53,7 +53,7 @@ Claude Code session in a research project (coordinator, guided by the plugin's s
               └─ packs: the copy of each pack that a run was started with
 ```
 
-**Everything runs inside the session.** The plugin's `.mcp.json` starts the ledger service as a stdio MCP server when the session starts, and it stops with the session. The person runs nothing else. If they run Claude Code in a sandbox, the service runs inside it too.
+**Everything runs inside the session.** The plugin's manifest, `.claude-plugin/plugin.json`, declares the ledger service as a stdio MCP server (`mcpServers`), so Claude Code starts it when the session starts, and it stops with the session. The person runs nothing else. If they run Claude Code in a sandbox, the service runs inside it too.
 
 **The record lives with the work.** The service keeps the run record in `.arf/` at the project root (`${CLAUDE_PROJECT_DIR}`): the ledger, the artifacts and the pack copies. Moving or archiving the project takes its record along. `.arf/` is not committed by default; an export is the thing to share (section 7).
 
@@ -95,7 +95,7 @@ This keeps honest agents in their lanes. It is not a barrier: a field in a tool 
 | Review | As in the brief. Created only by the referee it names. |
 | Defect | Created only by a referee or by the service, never by the attempt's own author. `reproduced` is set only by the service after it re-runs the replay command. |
 | Decision | Every decision the owner made: what was asked, the options and the information shown, the owner's answer in their own words, and the action taken on it. |
-| Message | Every message from the owner to the coordinator and every brief sent to a subagent, with sender, recipient and content hash. |
+| Message | Every message from the owner to the coordinator, and the brief of each attempt as the coordinator gives it to `open_attempt`, with sender, recipient and content hash. |
 | Usage | Tokens by type (input, cache read, cache creation, output) and wall-clock time per agent, with its role and the attempt it served. |
 
 All run entities carry `run_id`. A fresh run is a fresh ledger scope.
@@ -169,7 +169,7 @@ The design fixes a small number of things and leaves the rest to the coordinator
 - A target's checker is frozen before candidates for it exist. If the target version has no frozen checker, two `checker-author` subagents each write one from the target statement and spec alone. The service runs both on the pack's fixtures and reports each draft's self-test and every case where the two disagree. The owner decides which to freeze.
 - Only the service's check of the exact revision can verify a claim, and only the owner's decision can accept it.
 - Where a pack requires reviews, referees are fresh agents that see the artifact and their assigned check, never a peer's verdict.
-- Briefs to agents, the owner's messages and the owner's decisions are recorded.
+- The owner's messages, the owner's decisions and the brief of each attempt are recorded. The brief recorded is the one given to `open_attempt`, so its substance belongs there; a referee's assigned check is recorded with its review slot. The prompt with which the coordinator dispatches an agent is not recorded: it names the ledger ID the agent works on and its directory, and the agent reads its brief, its assignment or the target's specification from the ledger.
 
 **Open**
 
@@ -177,7 +177,7 @@ Everything else is the coordinator's judgement, shaped by the owner's steering: 
 
 ### Branch targets
 
-When the work shows that a different question is the one worth answering, the coordinator opens a branch target: a special case, a weaker claim, a generalisation or a related question, with the reason. A branch is its own small problem, so it carries its own definition, which the coordinator writes into the run's folder under `branches/<target id>/` and puts to the owner with the branch for approval:
+When the work shows that a different question is the one worth answering, the coordinator opens a branch target: a special case, a weaker claim, a generalisation or a related question, with the reason. A branch is its own small problem, so it carries its own definition, which the coordinator writes into a directory it names in the run's folder, `runs/<run id>/branches/<name>/` (the target's ID does not exist until the branch is opened), and puts to the owner with the branch for approval:
 
 - a short specification: the statement, and the format of a claim;
 - the checker's command template and its exit codes, with their verdicts;
@@ -248,7 +248,7 @@ These are properties of the plumbing. None of them is a limit, a target or somet
 - **Briefs point to files** and put shared role instructions first, so parallel agents reuse the cached prefix.
 - **Tools do bulk work.** Solvers and scripts enumerate; agents read the results.
 - **A model per role.** Every dispatch names its model and effort.
-- **No session-start injection.** The plugin adds nothing to context until a run command is used, and is absent from projects where it is not switched on.
+- **No session-start injection.** No hook adds context, and the skills' instructions are loaded only when a command is used. The ledger's tool definitions and the plugin agents' descriptions are in context from the session's start, as every MCP server's tools and every plugin's agents are. The plugin is absent from projects where it is not switched on.
 - **Prose by instruction.** Role instructions ask for writing that is concise, accurate and understandable, and state that completeness wins over brevity. The ledger imposes no length limits.
 
 **Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks note each agent's ID, type and transcript path, and the service reads usage from the transcripts into Usage records by token type, counting each API message once. The hooks, and the one that hands over the owner's messages, write to an inbox in `.arf/` only while a ledger service serves the project, and the service empties the inbox as it reads it. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
@@ -258,8 +258,8 @@ These are properties of the plumbing. None of them is a limit, a target or somet
 The repository is the plugin.
 
 ```
-.claude-plugin/   plugin.json, marketplace.json
-.mcp.json         starts the ledger service for the session
+.claude-plugin/   plugin.json, which declares the ledger service as the session's MCP server
+                  (mcpServers), and marketplace.json
 skills/           run (coordinator), status, pack, report
 agents/           worker.md, referee.md, checker-author.md
 hooks/            hooks.json and two small scripts: the role stamp, and the inbox for messages and usage
