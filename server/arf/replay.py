@@ -56,7 +56,8 @@ class Replayed:
     """One recorded check run again. `outcome` is `reproduced` (the verdict
     and score recorded), `different` (the check ran and gave another verdict
     or score) or `could_not_run` (with the reason in `detail`). `target` is
-    `scoring target` or `branch target <name> (<id>)`."""
+    `scoring target` or `branch target <name> (<id>)`. `recorded_at` is when
+    the check was recorded (None for a record that carries no time)."""
     checkrun_id: str
     attempt_id: str
     verdict_then: str
@@ -68,6 +69,7 @@ class Replayed:
     target: str
     score_then: float | None
     score_now: float | None
+    recorded_at: str | None = None
 
 
 class ExportRefused(Exception):
@@ -174,13 +176,15 @@ def _replay(export_dir: Path, timeout: float,
     run again."""
     loaded = load_export(export_dir)
     ledger, run = loaded.ledger, loaded.run
+    times = {e["id"]: e.get("at") for e in ledger.export()
+             if e["op"] == "create" and e["kind"] == "CheckRun"}
     checks = []
     for checkrun in ledger.query("CheckRun"):
         attempt = ledger.get("Attempt", checkrun["attempt_id"])
         if run is not None and attempt["run_id"] != run["id"]:
             continue
         target = ledger.get("Target", attempt["target_id"])
-        checks.append((checkrun, attempt["instance"], _target_label(target)))
+        checks.append((checkrun, attempt["instance"], target_label(target)))
     results = []
     for checkrun, instance, target in checks:
         def result(outcome: str, detail: str, outcome_now: CheckOutcome | None = None,
@@ -189,7 +193,8 @@ def _replay(export_dir: Path, timeout: float,
             return Replayed(checkrun["id"], checkrun["attempt_id"], checkrun["verdict"],
                             outcome_now.verdict if outcome_now else None, outcome, detail,
                             instance, checkrun["attempt_revision"], target,
-                            checkrun.get("score"), outcome_now.score if outcome_now else None)
+                            checkrun.get("score"), outcome_now.score if outcome_now else None,
+                            times.get(checkrun["id"]))
         try:
             results.append(_replay_check(export_dir, checkrun, timeout, heldout, result))
         except Exception as exc:  # one check's failure is that check's result
@@ -198,7 +203,9 @@ def _replay(export_dir: Path, timeout: float,
     return run, results
 
 
-def _target_label(target: dict[str, Any]) -> str:
+def target_label(target: dict[str, Any]) -> str:
+    """How a target is named to a reader: `scoring target`, or `branch
+    target <name> (<id>)` after its definition's directory."""
     if target["role"] != "branch":
         return "scoring target"
     return f"branch target {Path(target.get('definition_path') or '').name} ({target['id']})"
@@ -380,8 +387,9 @@ def _line(r: Replayed) -> str:
     """One check: what was checked, the verdict then and now, and the outcome.
     The detail is added where the verdicts alone do not explain it."""
     now = "not run now" if r.verdict_now is None else f"{_shown(r.verdict_now, r.score_now)} now"
+    recorded = f"when recorded at {r.recorded_at}" if r.recorded_at else "when recorded"
     line = (f"{r.attempt_id} revision {r.revision}, instance {r.instance}, {r.target}: "
-            f"{_shown(r.verdict_then, r.score_then)} when recorded, {now} "
+            f"{_shown(r.verdict_then, r.score_then)} {recorded}, {now} "
             f"\N{EM DASH} {LABELS[r.outcome]}")
     if r.outcome == "could_not_run" or "error" in (r.verdict_then, r.verdict_now):
         line += f": {r.detail}"

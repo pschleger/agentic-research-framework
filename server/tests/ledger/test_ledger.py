@@ -6,6 +6,8 @@ from arf.ledger import Actor, FileLedger, GuardError
 from arf.ledger.filestore import ChainError, event_hash
 from arf.ledger.interface import KINDS
 
+from helpers import Clock
+
 OWNER = Actor("alice", "human_owner")
 COORD = Actor("coord-1", "coordinator")
 WORKER = Actor("worker-1", "worker")
@@ -246,16 +248,6 @@ def test_guards_still_checked_on_replay(setup, tmp_path):
         prev = event_hash(e)
     with pytest.raises(GuardError):
         FileLedger(tmp_path / "audit").replay(rebuilt)
-
-
-class Clock:
-    """A clock the test moves by hand."""
-
-    def __init__(self, now):
-        self.now = now
-
-    def __call__(self):
-        return self.now
 
 
 def test_every_event_carries_the_time_it_was_recorded(ledgers, tmp_path):

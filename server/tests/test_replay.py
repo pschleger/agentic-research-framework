@@ -17,7 +17,11 @@ from arf.replay import ExportRefused, main, replay
 from arf.service import LedgerService
 
 from helpers import (COORD, OWNER, W1, W2, W3, decided, even_drafts, freeze_toy, frozen_run,
-                     needs_cyoda, open_branch, submitted, work)
+                     held_pack, needs_cyoda, open_branch, submitted, work)
+
+
+# The time the project's clock gives every event.
+AT = "2027-01-15T08:00:00Z"
 
 
 def recorded_run(svc):
@@ -40,7 +44,7 @@ def recorded_run(svc):
 def project(packs_root, monkeypatch):
     """The service on a project's own record, kept in a plain file."""
     monkeypatch.setenv("ARF_STORE", "file")
-    p = Project(packs_root.parent)
+    p = Project(packs_root.parent, clock=lambda: 1_800_000_000.0)
     yield p
     p.close()
 
@@ -113,7 +117,7 @@ def test_every_check_is_reproduced(exported, project, capsys):
     assert main([str(exported)]) == 0
     out = capsys.readouterr().out.splitlines()
     lines = [f"{r.attempt_id} revision {r.revision}, instance {r.instance}, scoring target: "
-             f"{shown(r.verdict_then, r.score_then)} when recorded, "
+             f"{shown(r.verdict_then, r.score_then)} when recorded at {AT}, "
              f"{shown(r.verdict_now, r.score_now)} now \u2014 reproduced [{r.checkrun_id}]"
              for r in results]
     assert out == [f"Run {index['run_id']}, pack toy-pack, tier smoke: open", *lines,
@@ -187,7 +191,8 @@ def test_installed_command_replays_an_export(exported):
     assert [r["outcome"] for r in listed] == ["reproduced"] * 4
     assert list(listed[0]) == ["checkrun_id", "attempt_id", "verdict_then", "verdict_now",
                                "outcome", "detail", "instance", "revision", "target",
-                               "score_then", "score_now"]
+                               "score_then", "score_now", "recorded_at"]
+    assert listed[0]["recorded_at"] == AT
     assert listed[0]["score_now"] == 7
 
 
@@ -273,7 +278,7 @@ def test_checker_that_now_disagrees_is_different(exported, tmp_path, capsys):
     assert (results[0].verdict_then, results[0].verdict_now) == ("accepted", "unmet")
     assert main([str(copy)]) == 1
     out = capsys.readouterr().out.splitlines()
-    assert out[1].endswith(f"accepted (score 7) when recorded, unmet (score 7) now "
+    assert out[1].endswith(f"accepted (score 7) when recorded at {AT}, unmet (score 7) now "
                            f"\u2014 different [{results[0].checkrun_id}]")
 
 
@@ -405,38 +410,6 @@ def test_export_from_cyoda_replays(new_tenant, registry, packs_root, tmp_path):
     assert outcomes(replay(dest)) == ["reproduced"] * 4
 
 
-HELD_CHECKER = b"""import argparse, json, pathlib, re, sys
-parser = argparse.ArgumentParser()
-parser.add_argument("--beat", type=int, required=True)
-parser.add_argument("--floor", type=int, required=True)
-parser.add_argument("--heldout", required=True)
-parser.add_argument("--candidate", required=True)
-opts = parser.parse_args()
-raw = open(opts.candidate, "rb").read()
-if not re.fullmatch(rb"-?[0-9]+\\n?", raw):
-    print(json.dumps({"verdict": "malformed"}))
-    sys.exit(3)
-n = int(raw)
-limit = int((pathlib.Path(opts.heldout) / "limit.txt").read_text())
-print(json.dumps({"score": n}))
-sys.exit(0 if opts.floor <= n < min(opts.beat, limit) else 1)
-"""
-
-
-def held_pack(packs_root, heldout):
-    """A copy of the toy pack whose checker also reads held-out data, kept in
-    `heldout` outside the pack."""
-    pack = packs_root / "held-pack"
-    shutil.copytree(packs_root / "toy-pack", pack)
-    manifest = (pack / "pack.toml").read_text()
-    manifest = manifest.replace('name = "toy-pack"', 'name = "held-pack"').replace(
-        '"--floor", "{floor}",', '"--floor", "{floor}", "--heldout", "{heldout}",')
-    (pack / "pack.toml").write_text(manifest + f'\n[heldout]\npath = "{heldout}"\n')
-    (pack / "checker.py").write_bytes(HELD_CHECKER)
-    heldout.mkdir()
-    (heldout / "limit.txt").write_text("9\n")
-
-
 def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):
     heldout = tmp_path / "heldout"
     held_pack(packs_root, heldout)
@@ -466,3 +439,14 @@ def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):
     assert "does not match" in results[0].detail and str(wrong) in results[0].detail
     missing = replay(dest, heldout=tmp_path / "nowhere")
     assert "does not exist" in missing[0].detail
+
+
+def test_a_check_recorded_without_a_time_says_when_recorded(exported, tmp_path, capsys):
+    copy = tmp_path / "copy"
+    shutil.copytree(exported, copy)
+    events = [{k: v for k, v in e.items() if k != "at"} for e in read_events(copy)]
+    write_events(copy, rechained(events))
+    results = replay(copy)
+    assert [r.recorded_at for r in results] == [None] * 4
+    assert main([str(copy)]) == 0
+    assert "accepted (score 7) when recorded, accepted (score 7) now" in capsys.readouterr().out

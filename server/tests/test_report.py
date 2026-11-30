@@ -16,8 +16,7 @@ from arf.service import LedgerService
 from arf.tools import TOOLS, arguments
 
 from helpers import (COORD, OWNER, W1, W2, claimed, decided, even_drafts, freeze_toy,
-                     frozen_run, open_branch, review_run, submitted, toy_run, work)
-from test_replay import held_pack
+                     frozen_run, held_pack, open_branch, review_run, submitted, toy_run, work)
 
 GENERATED = {"## The question", "## The owner's decisions", "## Routes tried",
              "## What was verified", "## What did not work", "## Branch targets",

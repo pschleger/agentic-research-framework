@@ -345,6 +345,48 @@ def even_drafts(svc, target):
     return a, b
 
 
+HELD_CHECKER = b"""import argparse, json, pathlib, re, sys
+parser = argparse.ArgumentParser()
+parser.add_argument("--beat", type=int, required=True)
+parser.add_argument("--floor", type=int, required=True)
+parser.add_argument("--heldout", required=True)
+parser.add_argument("--candidate", required=True)
+opts = parser.parse_args()
+raw = open(opts.candidate, "rb").read()
+if not re.fullmatch(rb"-?[0-9]+\\n?", raw):
+    print(json.dumps({"verdict": "malformed"}))
+    sys.exit(3)
+n = int(raw)
+limit = int((pathlib.Path(opts.heldout) / "limit.txt").read_text())
+print(json.dumps({"score": n}))
+sys.exit(0 if opts.floor <= n < min(opts.beat, limit) else 1)
+"""
+
+
+def held_pack(packs_root, heldout):
+    """A copy of the toy pack whose checker also reads held-out data, kept in
+    `heldout` outside the pack."""
+    pack = packs_root / "held-pack"
+    shutil.copytree(packs_root / "toy-pack", pack)
+    manifest = (pack / "pack.toml").read_text()
+    manifest = manifest.replace('name = "toy-pack"', 'name = "held-pack"').replace(
+        '"--floor", "{floor}",', '"--floor", "{floor}", "--heldout", "{heldout}",')
+    (pack / "pack.toml").write_text(manifest + f'\n[heldout]\npath = "{heldout}"\n')
+    (pack / "checker.py").write_bytes(HELD_CHECKER)
+    heldout.mkdir()
+    (heldout / "limit.txt").write_text("9\n")
+
+
+class Clock:
+    """A clock a test moves by hand: `now` is the time it gives."""
+
+    def __init__(self, now=1_800_000_000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
 def path_without_cyoda(directory) -> str:
     """A PATH on which `python3` is found (the toy checker's command runs it)
     and `cyoda` is not, with its one directory of its own under `directory`."""
