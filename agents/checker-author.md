@@ -30,7 +30,7 @@ You write the checker for one target from its statement and specification alone.
 
 ### What you read
 
-Work from `target_spec` and the files it names. For a pack's scoring target, that is the pack's specification and fixtures, with the manifest, `pack.toml`, beside the specification. For a branch target, it is the branch's definition: `branch.toml`, the files beside it in its directory, and its fixtures. Read nothing else under the run's working directories (`runs/` in the project), where workers keep their attempts and candidates, and nothing in another checker author's directory. For a scoring target the ledger guarantees that no candidate exists while you write. A branch target is opened during a run, when candidates may already sit in the project, and your independence then rests on your keeping to these files.
+Work from `target_spec` and the files it names. For a pack's scoring target, that is the pack's specification and fixtures, with the manifest, `pack.toml`, beside the specification. For a branch target, it is the branch's definition: `branch.toml`, the files beside it in its directory, and its fixtures. Read nothing else under the run's working directories (`runs/` in the project), where workers keep their attempts and candidates, nothing in another checker author's directory, and nothing under `probes/`, where the coordinator compares drafts. For a scoring target the ledger guarantees that no candidate exists while you write. A branch target is opened during a run, when candidates may already sit in the project, and your independence then rests on your keeping to these files.
 
 ### How to write the checker
 

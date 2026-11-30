@@ -1,6 +1,6 @@
 # agentic-research-framework
 
-A Claude Code plugin for agentic research with independent verification. In a project that holds a problem pack, your session becomes the coordinator of a research run: it pursues competing lines of inquiry through subagents, talks the work through with you in plain language, and keeps a record of every attempt. A claim counts only when a checker written independently and frozen before the claim existed has passed the exact revision, and you have accepted it. Each run leaves a record from which its results can be explained and every check run again. Each research problem plugs in as a self-contained problem pack. The framework is modelled on Anthropic's August 2026 zeta experiment; [`docs/BRIEF.md`](docs/BRIEF.md) gives the case, the rules and the evaluation, and the [design](docs/superpowers/specs/2026-11-28-plugin-core-design.md) describes the plugin.
+A Claude Code plugin for agentic research with independent verification. In a project that holds a problem pack, your session becomes the coordinator of a research run: it pursues competing lines of inquiry through subagents, talks the work through with you in plain language, and keeps a record of every attempt. A claim is verified only when the ledger service's own check passes the exact revision, using a checker written independently and frozen before the claim existed; it becomes final once you accept it. Each run leaves a record from which its results can be explained and every check run again. Each research problem plugs in as a self-contained problem pack. The framework is modelled on Anthropic's August 2026 zeta experiment; [`docs/BRIEF.md`](docs/BRIEF.md) gives the case, the rules and the evaluation, and the [design](docs/superpowers/specs/2026-11-28-plugin-core-design.md) describes the plugin.
 
 ## Install
 
@@ -8,8 +8,10 @@ Requires Claude Code, [uv](https://docs.astral.sh/uv/) and `python3`. Add the re
 
 ```
 claude plugin marketplace add <repository>
-claude plugin install arf@arf --scope project
+claude plugin install arf@arf --scope local
 ```
+
+`--scope project` instead shares the setting with collaborators through the project's repository.
 
 Then open Claude Code in the project and run `/arf:run <pack>`. [`docs/USING.md`](docs/USING.md) covers a first run, the decisions you will be asked to make, reports, replaying a result and writing a pack.
 
@@ -17,6 +19,7 @@ Then open Claude Code in the project and run `/arf:run <pack>`. [`docs/USING.md`
 
 ```
 .claude-plugin/         plugin.json (with the ledger's MCP server) and marketplace.json
+.github/workflows/      ci.yml: the test suite on Linux and macOS
 agents/                 worker, referee and checker-author: the plugin's subagents
 skills/                 run (the coordinator), status, pack and report
 hooks/                  hooks.json; stamp.py, which names the caller of each ledger call,
@@ -50,6 +53,7 @@ server/                 The Python package, run with uv
   arf/replay.py         arf-replay: runs every check of an export again
   arf/report.py         arf-report: writes a run's report from its export
   tests/                The test suite, with the toy pack in fixtures/toy-pack
+LICENSE                 MIT
 ```
 
 ## Working on the framework

@@ -17,7 +17,7 @@ Report where a research run stands, from the ledger.
 
 Then report, in this order:
 
-- The project, the ledger store (`cyoda` or `file`), and the run's ID, pack, tier, state (`open` or `ended`), mode and budget.
+- The project, the ledger store (`cyoda` or `file`), and the run's ID, pack, tier, state (`open` or `ended`), mode and budget. `run_state` gives the state, mode and budget; the pack and tier are in `status`'s summaries of the attached and last runs and in its open runs, and for any other run `query("Run", ["pack", "tier"], {"id": "<run id>"})` gives them.
 - Each target: its ID, whether it is the scoring target or a branch, its version, its state, whether its checker is frozen, and its statement.
 - The attempts, grouped by state, each with its ID, instance, route and revision.
 - The best verified result per instance, with the attempt that holds it, and the run's score with how many of the tier's instances it covers (`covered` of `instances`).

@@ -18,12 +18,12 @@ The framework is a Claude Code plugin, switched on per project. Add its reposito
 
 ```
 claude plugin marketplace add <repository>
-claude plugin install arf@arf --scope project
+claude plugin install arf@arf --scope local
 ```
 
-`<repository>` is the framework's GitHub repository (`owner/name`), a git URL, or the path of a checkout. `--scope project` records the setting in the project's `.claude/settings.json`, shared with anyone who works on the project; `--scope local` records it for you alone.
+`<repository>` is the framework's GitHub repository (`owner/name`), a git URL, or the path of a checkout. `--scope local` switches the plugin on in this project for you alone. `--scope project` instead records the setting in the project's `.claude/settings.json`, so that it is shared, through the repository, with everyone who works on the project.
 
-To try the plugin for one session without installing it, start Claude Code from a checkout:
+To try the plugin for one session without installing it, start Claude Code in the project's directory and load the plugin from a checkout of the framework:
 
 ```
 claude --plugin-dir <checkout>
@@ -68,7 +68,7 @@ Six decisions are yours. The coordinator puts each to you in plain language, wit
 - **Accepting a result:** whether a verified result stands. An accepted result is final: it cannot be revised or refuted after that.
 - **Approving a branch target:** whether a related question found during the run may have its results accepted and reported, beside the run's score and never in it.
 - **Changing the mode:** how often the coordinator stops for you. It never changes what counts as verified.
-- **Ending the run:** the run's score is fixed at its best verified results, and its record does not change after that.
+- **Ending the run:** the run's score is fixed at its best verified results, and nothing more can be done in the run.
 
 The modes are:
 
@@ -94,17 +94,17 @@ uvx --from <checkout>/server arf-replay runs/<run id>/export
 
 ## Sharing an export
 
-The export is what you share with a reviewer or archive: the run's whole event log, each event with the time it was recorded and the hash of the one before, with every candidate, checker, output and pack copy its checks used. A reviewer runs `arf-replay` on it; an export altered after the fact fails replay. Held-out data is not in an export; a reviewer who has it passes it with `--heldout`.
+The export is what you share with a reviewer or archive: the project's whole event log, each event with the time it was recorded and the hash of the one before, with every candidate, checker, output and pack copy the run's checks used. The log covers every run in the project, because it is one hash chain, so sharing one run's export also shares the other runs' briefs, claims and decisions; to share a run on its own, keep it in a project of its own. A reviewer runs `arf-replay` on it; an export altered after the fact fails replay. Held-out data is not in an export; a reviewer who has it passes it with `--heldout`.
 
 ## Where the record lives
 
-Everything a run records is in `.arf/` in the project: the ledger, every artifact by its content hash, and the copy of each pack a run started with. `.arf/` keeps itself out of git, so the export is the thing to share. Moving or archiving the project takes the record along. The working files of agents and the reports are under `runs/` in the project.
+Everything a run records is in `.arf/` in the project: the ledger, every artifact by its content hash, and the copy of each pack a run started with. `.arf/` keeps itself out of git, so the export is the thing to share. Moving or archiving the project takes the record along. Workers' and referees' files, exports and reports are under `runs/` in the project, and checker authors work in directories outside it.
 
-One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended its record does not change, and it can still be reported on, exported and replayed.
+One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended nothing more can be done in it, and it can still be reported on, exported and replayed.
 
 ## Cyoda
 
-The ledger is kept in a local [cyoda-go](https://github.com/cyoda/cyoda-go) instance when the `cyoda` binary is on your `PATH` at the moment the project's record is first created, and in a plain event log file otherwise. Cyoda adds an entity database with a workflow state per record and a full audit history, so the run can also be inspected there. Both stores replay to the same state, and both export the same way. `ARF_STORE=file` or `ARF_STORE=cyoda` in the environment chooses the store when the record is first created; after that a record keeps its store, and `/arf:status` says which. A record kept in Cyoda needs `cyoda` on your `PATH` in later sessions too. The instance runs under `.arf/cyoda/` and stops with the session.
+The ledger is kept in a local [cyoda-go](https://github.com/cyoda/cyoda-go) instance when the `cyoda` binary is on your `PATH` at the moment the project's record is first created, and in a plain event log file otherwise. Cyoda adds an entity database with a workflow state per record and a full audit history, so the run can also be inspected there. Both stores replay to the same state, and both export the same way. `ARF_STORE=file` or `ARF_STORE=cyoda` in the environment chooses the store when the record is first created; after that a record keeps its store, and `/arf:status` says which. Provisioning the instance also needs `openssl` on your `PATH`, for its signing key. A record kept in Cyoda needs `cyoda` on your `PATH` in later sessions too. The instance runs under `.arf/cyoda/` and stops with the session.
 
 To install cyoda-go 0.9.1, the version the framework is tested with (the script needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and installs to `~/.local/bin`):
 
