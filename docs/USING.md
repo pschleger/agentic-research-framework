@@ -43,19 +43,21 @@ The toy pack's claim is a text file holding one integer, which must be at or abo
    cd ~/arf-try
    ```
 
-2. Install the plugin there as above, or use `--plugin-dir`, and open Claude Code.
-3. Start a run:
+2. Install the plugin there as above, or use `--plugin-dir`, and open Claude Code. The first session needs network access once: uv builds the ledger service's environment, with its Python dependencies, as the session starts. If that fails, the ledger tools are missing and `/mcp` shows the plugin's `ledger` server as failed; connect to the network and reconnect the server from `/mcp`, or start Claude Code again.
+3. Start a run on the pack's smoke tier, its smallest instances:
 
    ```
-   /arf:run toy-pack
+   /arf:run toy-pack --tier smoke
    ```
 
-4. The coordinator asks which tier to use (choose `smoke`), how involved you want to be, and whether to set a budget, and then asks you to start the run.
+4. The coordinator asks how involved you want to be and whether to set a budget, and then asks you to start the run.
 5. The toy pack has no frozen checker, so two checker-author agents each write one. The coordinator tells you how each decides, how they did on the pack's test cases, where it probed them for disagreements, and which it recommends. You choose one to freeze.
 6. Workers try routes to the target, and the coordinator has each candidate checked. A candidate that passes is verified, and the coordinator asks whether you accept it.
 7. When you are done, tell the coordinator to end the run, then run `/arf:report`.
 
 `/arf:status` shows the run at any time.
+
+Ledger calls never ask for permission. The agents' own work, writing files and running scripts in the project, follows the session's permission mode, so in the default mode each such step can stop the run with a prompt. For a run that should go on unattended, start the session with permissions that let the agents write and run in the project: `claude --permission-mode acceptEdits` approves file edits without asking, while commands still ask, and allow rules such as `--allowed-tools "Bash(python3 *)"`, or the same rules under `permissions.allow` in `.claude/settings.local.json`, approve the commands they match. `claude --dangerously-skip-permissions` approves every action anywhere on the machine, and Claude Code recommends it only inside a sandbox with no internet access.
 
 The toy pack also holds a reference `checker.py`, which the framework's own tests use. Agents can read it, so a run on the toy pack shows how the process works, not how independent its checkers are.
 

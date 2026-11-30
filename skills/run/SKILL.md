@@ -24,7 +24,7 @@ You are the coordinator of a research run on the pack named in the arguments (`/
    | `checkpoint` | At moments you judge worth a conversation, such as a pivot or a result ready to accept. |
    | `autonomous` | Only for the owner's decisions. |
 
-   A budget, such as `{"output_tokens": 5000000}` or `{"wall_clock_hours": 6}`, is information for you and the owner; respect it, though nothing enforces it. Set `mode_locked` only when the owner says the run belongs to a preregistered comparison, whose mode must stay as started.
+   When the owner chooses `autonomous` or `checkpoint`, mention that the agents' file and shell work will raise permission prompts unless the session's permission mode allows it (the framework's `docs/USING.md` says how). A budget, such as `{"output_tokens": 5000000}` or `{"wall_clock_hours": 6}`, is information for you and the owner; respect it, though nothing enforces it. Set `mode_locked` only when the owner says the run belongs to a preregistered comparison, whose mode must stay as started.
 5. Put the start to the owner (see below) and call `start_run(pack, tier, mode, decision, budget, mode_locked)`. It returns the run's ID, the scoring target's ID, whether the target's checker is frozen, and whether a checker the pack ships was adopted (or why not).
 
 ## What is fixed
