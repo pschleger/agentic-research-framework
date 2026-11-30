@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -118,7 +119,23 @@ def test_verified_results_carry_their_reproduction(toy, review):
                     f"{artifact(candidate)}") in reproduce
             assert f"check {check['id']}" in reproduce
             assert checker in verified and f"attempt {att['id']}" in verified
-        assert "arf-replay <export directory>" in reproduce
+        assert "uvx --from <checkout>/server arf-replay <export directory>" in reproduce
+        assert "uvx --from <checkout>/server arf-report <export directory>" in reproduce
+        assert (f"This export was written by version {version('arf-ledger')} of the "
+                "framework's package, arf-ledger.") in reproduce
+
+
+def test_an_export_that_names_no_version_is_reported(toy, tmp_path):
+    _, run_id, dest = toy
+    copy = tmp_path / "unversioned"
+    shutil.copytree(dest, copy)
+    index = json.loads((copy / "export.json").read_text())
+    del index["arf_version"]
+    (copy / "export.json").write_text(json.dumps(index))
+    reproduce = section(render(copy), "How to reproduce")
+    assert "The export does not record which version of the framework's package wrote it." in (
+        reproduce)
+    assert render(copy) == render(copy)
 
 
 def test_failures_are_reported_with_their_evidence(toy, review):

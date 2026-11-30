@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
 from .ledger import guards
@@ -1101,7 +1102,8 @@ class LedgerService:
         (`events.jsonl`), every artifact the run's records name (`artifacts/`,
         in the store's layout), each pack copy the run's checks used
         (`packs/<name>/<hash>/`), each branch definition of the run
-        (`branches/<hash>/`), and `export.json`, which names the run."""
+        (`branches/<hash>/`), and `export.json`, which names the run and the
+        version of the framework's package that wrote the export."""
         run = self._get("Run", run_id)
         events = self.ledger.export()
         records = self._records_of(run)
@@ -1140,7 +1142,8 @@ class LedgerService:
             exported_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
             (staging / "export.json").write_text(json.dumps(
                 {"run_id": run_id, "exported_at": exported_at, "events": len(events),
-                 "artifacts": len(hashes), "format": 1}, indent=2) + "\n", encoding="utf-8")
+                 "artifacts": len(hashes), "format": 1, "arf_version": arf_version()},
+                indent=2) + "\n", encoding="utf-8")
             _replace_directory(staging, dest)
         finally:
             shutil.rmtree(staging, ignore_errors=True)

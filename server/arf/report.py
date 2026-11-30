@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import DISTRIBUTION
 from .ledger import ChainError, guards
 from .pack import PackError, aggregate, load_pack, placeholders
 from .replay import (EARLIER_VERSION, HASH, REPLAYABLE, Export, ExportRefused, artifact_name,
@@ -1539,15 +1540,25 @@ class _Report:
         location = self.prefix.rstrip("/")
         where = (f" The export directory of this report is [{location}/]({location}/)."
                  if location else "")
+        written = (self.index or {}).get("arf_version")
+        by = (f"This export was written by version {written} of the framework's package, "
+              f"{DISTRIBUTION}." if isinstance(written, str) and written else
+              "The export does not record which version of the framework's package wrote it.")
         lines = [REPRODUCE, "",
                  "This section says how to run the run's checks again from the export alone, "
-                 "with no ledger, no plugin and no Claude: only the arf package and the "
-                 "programs the checkers' commands run.", "",
-                 "To run every check the run recorded again:", "",
-                 *_fenced("arf-replay <export directory>"), "",
+                 "with no ledger, no plugin and no Claude: only the framework's package and "
+                 "the programs the checkers' commands run.", "",
+                 "The package is the `server/` directory of a checkout of the framework, the "
+                 "repository the arf plugin is installed from, and "
+                 "[uv](https://docs.astral.sh/uv/) runs its commands from there. " + by, "",
+                 "To run every check the run recorded again, with `<checkout>` the checkout's "
+                 "directory:", "",
+                 *_fenced("uvx --from <checkout>/server arf-replay <export directory>"), "",
                  "It reports each check as reproduced (it gave the recorded verdict and score "
                  "again), different (it ran and gave another verdict or score), or could not be "
-                 f"run (with the reason, such as a missing program or file).{where}", ""]
+                 f"run (with the reason, such as a missing program or file).{where}", "",
+                 "To write this report again from the export alone:", "",
+                 *_fenced("uvx --from <checkout>/server arf-report <export directory>"), ""]
         checks = [c for a in self.attempts for c in self.ledger.query("CheckRun",
                                                                       attempt_id=a["id"])]
         held = [c for c in checks if c.get("heldout_hash")]

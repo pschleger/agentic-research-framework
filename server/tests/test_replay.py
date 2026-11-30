@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -102,6 +103,7 @@ def test_every_check_is_reproduced(exported, project, capsys):
     events = read_events(exported)
     assert index["run_id"] == exported.parent.name
     assert index["format"] == 1 and index["events"] == len(events)
+    assert index["arf_version"] == version("arf-ledger")
     assert events == project.service.ledger.export()  # the whole log
     stored = [p for p in (exported / "artifacts").rglob("*") if p.is_file()]
     assert index["artifacts"] == len(stored)
@@ -155,6 +157,15 @@ def test_truncated_event_log_is_refused(exported, tmp_path, capsys):
         replay(copy)
     assert main([str(copy)]) == 2
     assert capsys.readouterr().out == ""
+
+
+def test_export_that_names_no_version_is_replayed(exported, tmp_path):
+    copy = tmp_path / "copy"
+    shutil.copytree(exported, copy)
+    index = json.loads((copy / "export.json").read_text())
+    del index["arf_version"]
+    (copy / "export.json").write_text(json.dumps(index))
+    assert outcomes(replay(copy)) == ["reproduced"] * 4
 
 
 def test_export_naming_a_run_not_in_the_log_is_refused(exported, tmp_path):
