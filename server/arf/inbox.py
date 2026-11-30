@@ -27,16 +27,23 @@ handles each tool call, and once more as it ends, keeping the byte offset it
 has read up to in `.arf/inbox.offset`. When it has read the inbox to its
 end, it empties the file and resets the offset, under the same lock taken
 without waiting, and only if the file holds no more than it read; when the
-lock is held, it leaves the file for a later drain.
+lock is held, it leaves the file for a later drain. A server leaving the
+project, whether or not it opened the record, drops its shared lock on
+`.arf/live` and then tries an exclusive one without waiting: holding it
+means no server is running, so no running session has a line to lose, and
+it empties the inbox and resets the offset under the inbox's lock.
 
 A line is recorded for the run its session is attached to, while that run
 is open. Once the run has ended, only usage from a transcript the run
-already counts is recorded, so the session's last turn is kept. A session
-is attached to a run by its first ledger call that names an open run (see
-arf.mcp_server). Until then, the lines of the session making the call wait
-in the inbox, with every line after them, so that what it sent before that
-call is recorded with it; as the server ends they are read with the rest.
-Every other line is read and passed over.
+already counts is recorded, so the session's last turn is kept. How a
+session is attached is described in arf.mcp_server. Until it is attached,
+the lines of the session making a call wait in the inbox, with every line
+after them. A call that attaches the session by changing an open run's
+record records them for that run, so that a session carrying on after its
+server restarted loses nothing; `start_run` and `run_state` read past them,
+so the owner's messages are recorded from the moment the session starts or
+resumes a run. As the server ends they are read with the rest. Every other
+line is read and passed over.
 """
 from __future__ import annotations
 
@@ -79,9 +86,34 @@ def announce(arf: Path) -> int | None:
         log.warning("the project cannot be marked as served, so the hooks will not write "
                     "to its inbox: %s", exc)
         return None
-    # A hook holds its exclusive lock for a moment only.
-    fcntl.flock(fd, fcntl.LOCK_SH)
+    try:
+        # A hook holds its exclusive lock for a moment only.
+        fcntl.flock(fd, fcntl.LOCK_SH)
+    except OSError as exc:
+        os.close(fd)
+        log.warning("the project cannot be marked as served, so the hooks will not write "
+                    "to its inbox: %s", exc)
+        return None
     return fd
+
+
+def leave(arf: Path, served: int) -> None:
+    """Stop marking the project as served by this process (`served` is what
+    `announce` returned). If no other server serves it now, empty the inbox:
+    no running session has a line in it that a server could still record."""
+    os.close(served)
+    try:
+        fd = os.open(arf / LIVE, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:  # another server serves the project
+            return
+        _empty(arf / "inbox.jsonl", arf / "inbox.offset")
+    finally:
+        os.close(fd)
 
 
 def append(project_root: str | Path, record: dict) -> None:
@@ -162,10 +194,11 @@ def _write_offset(offset_path: Path, offset: int) -> None:
     os.replace(partial, offset_path)
 
 
-def _empty(inbox: Path, offset_path: Path, offset: int) -> None:
-    """Empty the inbox, read up to `offset`, if no hook holds it and it holds
-    nothing more. The offset is reset first: a failure between the two steps
-    reads lines again rather than losing any."""
+def _empty(inbox: Path, offset_path: Path, offset: int | None = None) -> None:
+    """Empty the inbox if no hook holds it and, when `offset` is given, it
+    holds nothing beyond `offset`, the point it was read to. The offset is
+    reset first: a failure between the two steps reads lines again rather
+    than losing any."""
     try:
         fd = os.open(inbox, os.O_WRONLY)
     except OSError:
@@ -175,7 +208,7 @@ def _empty(inbox: Path, offset_path: Path, offset: int) -> None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        if os.fstat(fd).st_size != offset:
+        if offset is not None and os.fstat(fd).st_size != offset:
             return
         _write_offset(offset_path, 0)
         os.ftruncate(fd, 0)

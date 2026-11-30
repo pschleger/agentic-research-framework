@@ -59,7 +59,7 @@ Claude Code session in a research project (coordinator, guided by the plugin's s
 
 **The ledger is in Cyoda when Cyoda is there.** If the `cyoda` binary is on `PATH`, the service provisions and runs a local cyoda-go instance under `.arf/cyoda/`, as [`docs/ledger-cyoda.md`](../../ledger-cyoda.md) describes, and keeps the event log and one entity per record there, with large content chunked into edge messages. Otherwise it keeps the same event log in a file. `status` says which. Both replay to the same state.
 
-**One session per project at a time.** The service takes a lock in `.arf/`; a second session in the same project is told that another session holds the project's ledger. A run survives across sessions: a new session attaches to it with `run_state`, or with its first call that names the run, one of its attempts or one of its branch targets, and what the owner wrote in that session before the call is recorded with it.
+**One session per project at a time.** The service takes a lock in `.arf/`; a second session in the same project is told that another session holds the project's ledger. A run survives across sessions: a new session attaches to it with `run_state`. The owner's messages are recorded from the moment the session starts or resumes a run. After an interruption, such as a restart of the ledger service, the coordinator's next call that works on the run, through the run, one of its attempts or one of its branch targets, attaches the session again, and the messages sent before that call are recorded with it.
 
 **Language.** Python 3.11+, the official Python MCP SDK, run with `uv` so dependencies need no manual install. The service's environment is kept in the plugin's data directory (`${CLAUDE_PLUGIN_DATA}`).
 
@@ -234,7 +234,7 @@ Full checker output is always stored as an artifact. Agents see a compact view f
 
 **Repeating a result.** A CheckRun names everything it ran: the candidate's hash, the checker's hash, the pack copy and the command. `arf-replay <export>` reads an export and its artifacts, runs every check again, and reports each one as reproduced or not, with the verdict then and now. It needs no ledger service, no Cyoda and no Claude: it is the tool a reviewer uses.
 
-**Explaining a run.** `/arf:report` writes `REPORT.md` in the run's folder from the record: the question and the target, the owner's decisions and the reasons recorded with them, each route tried and what it found, what failed and why, what was verified with which check, and the commands that reproduce it. It can be written at any time, including long after the run.
+**Explaining a run.** `/arf:report` writes `REPORT.md` in the run's folder from the record: the question and the target, the owner's decisions and the reasons recorded with them, each route tried and what it found, what failed and why, what was verified with which check, and the commands that reproduce it. It can be written at any time, including long after the run. Text up to 100,000 characters is given in full in the report; a longer artifact is given by its beginning and end, its size and hash, and a link to its file in the export, which holds it whole. Text a record holds, such as a claim or a brief, is always given in full.
 
 **Export.** `export` writes the run's event log and the artifacts it refers to into one directory in the project, which is what is shared with a reviewer or archived.
 
@@ -251,7 +251,7 @@ These are properties of the plumbing. None of them is a limit, a target or somet
 - **No session-start injection.** No hook adds context, and the skills' instructions are loaded only when a command is used. The ledger's tool definitions and the plugin agents' descriptions are in context from the session's start, as every MCP server's tools and every plugin's agents are. The plugin is absent from projects where it is not switched on.
 - **Prose by instruction.** Role instructions ask for writing that is concise, accurate and understandable, and state that completeness wins over brevity. The ledger imposes no length limits.
 
-**Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks note each agent's ID, type and transcript path, and the service reads usage from the transcripts into Usage records by token type, counting each API message once. The hooks, and the one that hands over the owner's messages, write to an inbox in `.arf/` only while a ledger service serves the project, and the service empties the inbox as it reads it. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
+**Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks note each agent's ID, type and transcript path, and the service reads usage from the transcripts into Usage records by token type, counting each API message once. The hooks, and the one that hands over the owner's messages, write to an inbox in `.arf/` only while a ledger service serves the project; the service empties the inbox as it reads it, and the last service to leave the project empties what is left. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
 
 ## 9. Layout
 

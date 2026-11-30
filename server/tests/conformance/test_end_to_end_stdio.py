@@ -467,15 +467,14 @@ def test_run_continues_in_a_new_session(start_on_file, project, ending):
         first.server.kill()
 
     later = start_on_file("session-2")
-    # A prompt sent before the session names the run is recorded with the
-    # call that names it; status names none.
-    before = "Where did the run get to?"
+    # The owner's messages are recorded from the moment the session resumes
+    # the run; what they wrote before is not part of it.
+    before = "Fix the typo in the README first."
     later.prompt(before)
     status = later.call("status")
     assert status["attached_run"] is None
     assert status["last_run"]["id"] == run_id
     assert [r["id"] for r in status["open_runs"]] == [run_id]
-    assert later.call("query", kind="Message", fields=["id"], filters={"run_id": run_id}) == []
     assert later.call("run_state", run_id=run_id)["state"] == "open"
     after = "Carry on with the run on i1."
     later.prompt(after)
@@ -488,8 +487,7 @@ def test_run_continues_in_a_new_session(start_on_file, project, ending):
     messages = later.call("query", kind="Message", fields=["content_sha256"],
                           filters={"run_id": run_id, "sender": "owner"})
     assert later.server.stop() == 0
-    assert [m["content_sha256"] for m in messages] == [
-        hashlib.sha256(text.encode()).hexdigest() for text in (before, after)]
+    assert [m["content_sha256"] for m in messages] == [hashlib.sha256(after.encode()).hexdigest()]
 
 
 def owner_messages(session, run_id):
@@ -545,6 +543,57 @@ def test_a_session_that_only_asks_for_status_records_nothing(start_on_file, proj
     assert later.call("run_state", run_id=run_id)["state"] == "open"
     assert owner_messages(later, run_id) == []
     assert later.server.stop() == 0
+
+
+def test_prompts_before_a_new_run_are_not_part_of_it(start_on_file, project):
+    """In a project that already has a record, what the owner wrote before
+    starting a run belongs to no run; what they write after it does."""
+    first = start_on_file("session-1")
+    earlier = first.call("start_run", pack="toy-pack", tier="smoke", mode="autonomous",
+                         decision=START)["run_id"]
+    assert first.server.stop() == 0
+    later = start_on_file("session-2")
+    unrelated = "Fix the typo in the README."
+    later.prompt(unrelated)
+    later.call("status")
+    run_id = later.call("start_run", pack="toy-pack", tier="smoke", mode="autonomous",
+                        decision=START)["run_id"]
+    after = "Start with i1."
+    later.prompt(after)
+    assert owner_messages(later, run_id) == [hashlib.sha256(after.encode()).hexdigest()]
+    assert owner_messages(later, earlier) == []
+    assert later.server.stop() == 0
+
+
+def inbox_size(project):
+    path = project / ".arf" / "inbox.jsonl"
+    return path.stat().st_size if path.exists() else 0
+
+
+def test_the_last_server_to_leave_empties_the_inbox(start_on_file, project, tmp_path):
+    """Sessions that never call the ledger leave nothing in the inbox once
+    their servers have ended, and a server still running keeps its
+    session's lines."""
+    first = start_on_file("session-1")
+    first.call("start_run", pack="toy-pack", tier="smoke", mode="autonomous", decision=START)
+    assert first.server.stop() == 0
+    main = transcript(tmp_path, "main", "main.jsonl")
+    for n in range(3):
+        idle = start_on_file(f"session-idle-{n}")
+        idle.prompt("Fix the typo in the README.")
+        idle.stops(main)
+        assert inbox_size(project) > 0
+        assert idle.server.stop() == 0
+        assert inbox_size(project) == 0
+    one, other = start_on_file("session-a"), start_on_file("session-b")
+    one.prompt("one")
+    other.prompt("other")
+    assert one.server.stop() == 0
+    assert inbox_size(project) > 0
+    other.server.kill()  # an abrupt end is cleaned up by the next to leave
+    last = start_on_file("session-c")
+    assert last.server.stop() == 0
+    assert inbox_size(project) == 0
 
 
 def tree(directory):

@@ -2,6 +2,7 @@
 plugin's hooks and recorded for the run their session is attached to."""
 import fcntl
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -269,3 +270,14 @@ def test_the_inbox_is_not_emptied_while_a_hook_appends(project, run_id):
     assert inbox.drain(project, svc, attached(run_id), caller=SESSION) == 0
     assert inbox_bytes(project) == b""
     assert [m[2] for m in messages(svc, run_id)] == [b"first"]
+
+
+def test_a_filesystem_without_locks_leaves_the_project_unmarked(tmp_path, monkeypatch):
+    (tmp_path / ".arf").mkdir()
+    open_fds = len(os.listdir("/dev/fd"))
+
+    def no_locks(fd, operation):
+        raise OSError(45, "Operation not supported")
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    assert inbox.announce(tmp_path / ".arf") is None
+    assert len(os.listdir("/dev/fd")) == open_fds

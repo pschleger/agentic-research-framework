@@ -102,7 +102,7 @@ The export is what you share with a reviewer or archive: the project's whole eve
 
 Everything a run records is in `.arf/` in the project: the ledger, every artifact by its content hash, and the copy of each pack a run started with. `.arf/` keeps itself out of git, so the export is the thing to share. Moving or archiving the project takes the record along. Workers' and referees' files, exports and reports are under `runs/` in the project, and checker authors work in directories outside it.
 
-Your messages in a session reach the ledger through `.arf/inbox.jsonl` while that session's ledger service runs. The service records those of a session that is working on a run, passes over the rest, and empties the file as it reads it.
+Your messages in a session reach the ledger through `.arf/inbox.jsonl` while that session's ledger service runs. They are recorded from the moment the session starts or resumes a run; what you wrote in the session before that is passed over. If the ledger service restarts during a run, the messages you send before the coordinator's next step on the run are recorded with that step. The file is emptied as it is read, and when the last session's ledger service ends.
 
 One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended nothing more can be done in it, and it can still be reported on, exported and replayed.
 

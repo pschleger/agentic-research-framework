@@ -13,14 +13,23 @@ every call: the Claude Code session's ID, and a subagent's ID and type, or
 neither for the main session, which is the coordinator and acts for the
 owner on the owner's tools.
 
-A session is attached to a run for as long as this process serves it. A
-new session starts attached to no run, and `status` names the run last
-worked on in the project. Its first call that names an open run (by
-`run_id`, or through the attempt or branch target it names) attaches it to
-that run before the inbox is read for the call, so that what the session
-sent before is recorded there; `start_run`, and `run_state` on another run,
-attach it to that run. While the project has `.arf/`, the process marks it
-as served, so that the plugin's hooks write to its inbox (see arf.inbox).
+A session is attached to a run for as long as this process serves it, and
+the owner's messages and the agents' usage in it are recorded for that run.
+A new session starts attached to no run, and `status` names the run last
+worked on in the project. `start_run`, and `run_state`, attach the session
+to the run they start or name; what the owner wrote in the session before
+that is read past, not recorded. A call that changes an open run's record
+(through its `run_id`, or the attempt or branch target it names) attaches
+a session that is attached to no run, before the inbox is read for the
+call, and what the session sent while it waited is recorded with it: that
+is a session carrying on with a run after its ledger server restarted.
+Such a call by the main session on another open run than the attached one
+moves the session to that run, except `end_run`; reads (`usage`, `export`,
+`report`, `query`, `open_output` and the like) never attach or move it.
+
+While the project has `.arf/`, the process marks it as served, so that the
+plugin's hooks write to its inbox, and the last server to leave the project
+empties the inbox (see arf.inbox).
 """
 from __future__ import annotations
 
@@ -114,11 +123,11 @@ class Session:
         self.attached[session_id] = run_id
         self.project.remember_run(run_id)
 
-    def _service(self, session_id: str, given: dict[str, Any]):
-        """The open service, after the calling session is attached to the
-        open run the call names, if it is attached to none, the inbox is
-        read and due attempts expired. A ledger that has stopped taking
-        writes is reopened."""
+    def _service(self, name: str, session_id: str, actor: Actor, given: dict[str, Any]):
+        """The open service, after the calling session's attachment follows
+        the call (see the module's description), the inbox is read and due
+        attempts expired. A ledger that has stopped taking writes is
+        reopened."""
         with self._opening:
             service = self.project.open()
             if getattr(service.ledger, "halted", None):
@@ -126,11 +135,18 @@ class Session:
                 service = self.project.open()
             if self._served is None:
                 self._served = inbox.announce(self.project.arf)
-            if session_id not in self.attached:
-                run_id = service.open_run_named(given)
-                if run_id is not None:
+            attached = self.attached.get(session_id)
+            caller: str | None = session_id
+            if name in ATTACHING:
+                if attached is None:
+                    caller = None  # what the session wrote so far is read past
+            else:
+                run_id = service.open_run_changed(name, given)
+                main = actor.role in ("coordinator", "human_owner")
+                if run_id is not None and (attached is None or (
+                        main and run_id != attached and name != "end_run")):
                     self._attach(session_id, run_id)
-            inbox.drain(self.project, service, self.attached, caller=session_id)
+            inbox.drain(self.project, service, self.attached, caller=caller)
             service.expire_due()
             return service
 
@@ -146,7 +162,7 @@ class Session:
             arguments(spec, given, self.project.root)
             return status_before_record(self.project, actor)
         try:
-            service = self._service(session_id, given)
+            service = self._service(name, session_id, actor, given)
             args = arguments(spec, given, self.project.root)
             result = spec.call(service, actor, args,
                                CallContext(attached_run=self.attached.get(session_id)))
@@ -167,14 +183,14 @@ class Session:
 
     def close(self) -> None:
         """Record what the inbox still holds, close the project, and stop
-        marking it as served."""
+        marking it as served; the last server to leave empties the inbox."""
         with self._opening:
             if self.project.service is not None:
                 inbox.drain(self.project, self.project.service, self.attached)
             self.project.close()
             if self._served is not None:
                 served, self._served = self._served, None
-                os.close(served)
+                inbox.leave(self.project.arf, served)
 
 
 def _text(text: str, error: bool = False) -> types.CallToolResult:

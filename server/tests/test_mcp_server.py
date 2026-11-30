@@ -205,9 +205,9 @@ def inbox_line(project, record):
         f.write(json.dumps(record) + "\n")
 
 
-async def test_a_later_session_is_recorded_into_a_run_once_it_names_it(project, path):
-    """status attaches no run, so a later session's prompts wait; the call
-    that names the run records them there."""
+async def test_a_later_session_is_recorded_into_a_run_once_it_resumes_it(project, path):
+    """status attaches no run, and resuming the run with run_state records
+    the owner's messages from then on, not what they wrote before."""
     async with arf_mcp(project, path) as ledger:
         run = await started(ledger)
     later = stamp(None, None, session_id="session-2")
@@ -221,7 +221,7 @@ async def test_a_later_session_is_recorded_into_a_run_once_it_names_it(project, 
                              "prompt": "Carry on with the run."})
         messages = await ledger.ok("query", actor=later, kind="Message",
                                    fields=["run_id", "sender"])
-    assert [(m["run_id"], m["sender"]) for m in messages] == [(run["run_id"], "owner")] * 2
+    assert [(m["run_id"], m["sender"]) for m in messages] == [(run["run_id"], "owner")]
 
 
 async def test_a_call_naming_an_attempt_attaches_the_session_to_its_run(project, path):
@@ -237,10 +237,39 @@ async def test_a_call_naming_an_attempt_attaches_the_session_to_its_run(project,
     later = stamp(None, None, session_id="session-2")
     worker = stamp("arf:worker", "agent-w1", session_id="session-2")
     async with arf_mcp(project, path) as ledger:
+        # Reads attach nothing, and an ended run attaches nothing.
+        for tool in ("usage", "export"):
+            await ledger.ok(tool, actor=later, run_id=run["run_id"])
         await ledger.ok("usage", actor=later, run_id=ended["run_id"])
         assert (await ledger.ok("status", actor=later))["attached_run"] is None
         await ledger.ok("my_brief", actor=worker, attempt_id=attempt)
         assert (await ledger.ok("status", actor=later))["attached_run"]["id"] == run["run_id"]
+
+
+async def test_the_main_sessions_work_on_another_run_moves_the_session_there(project, path):
+    """With two runs open, the first changing call attaches the session; a
+    changing call of the main session on the other run moves it there, and
+    neither reads nor an agent's calls move it."""
+    async with arf_mcp(project, path) as ledger:
+        a, b = (await started(ledger))["run_id"], (await started(ledger))["run_id"]
+    later = stamp(None, None, session_id="session-2")
+    worker = stamp("arf:worker", "agent-w1", session_id="session-2")
+
+    async def attached():
+        return (await ledger.ok("status", actor=later))["attached_run"]["id"]
+
+    async with arf_mcp(project, path) as ledger:
+        on_a = await ledger.ok("open_attempt", actor=later, run_id=a, instance="i1",
+                               route="direct", brief="Try small numbers.")
+        assert await attached() == a
+        await ledger.ok("usage", actor=later, run_id=b)
+        await ledger.ok("query", actor=later, kind="Run", fields=["id"], filters={"id": b})
+        assert await attached() == a
+        await ledger.ok("open_attempt", actor=later, run_id=b, instance="i1",
+                        route="direct", brief="Try small numbers.")
+        assert await attached() == b
+        await ledger.ok("my_brief", actor=worker, attempt_id=on_a)
+        assert await attached() == b
 
 
 async def test_the_last_turns_usage_is_recorded_as_the_server_ends(project, path, tmp_path):

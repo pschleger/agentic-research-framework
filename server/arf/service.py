@@ -47,6 +47,9 @@ RELATIONS = ("special_case", "weaker_claim", "generalization", "related_question
 
 # Tool name -> roles it is for.
 ENTITLED: dict[str, tuple[str, ...]] = {}
+# Tool name -> the argument naming what it changes, for a tool that changes
+# a run's record.
+CHANGES: dict[str, str] = {}
 
 # The argument that names what a changing tool works on, and its kind.
 CONCERNS = {"run_id": "Run", "attempt_id": "Attempt", "target_id": "Target"}
@@ -60,6 +63,8 @@ def tool(*roles: str, changes: str | None = None) -> Callable:
     has ended."""
     def decorate(method: Callable) -> Callable:
         ENTITLED[method.__name__] = roles
+        if changes is not None:
+            CHANGES[method.__name__] = changes
         signature = inspect.signature(method)
 
         @functools.wraps(method)
@@ -154,17 +159,17 @@ class LedgerService:
         except (KeyError, TypeError):
             return None
 
-    def open_run_named(self, args: Mapping[str, Any]) -> str | None:
-        """The open run that a tool call's arguments name: its `run_id`, or
-        the run of the attempt or branch target it names. None when they
-        name no open run."""
+    def open_run_changed(self, tool: str, args: Mapping[str, Any]) -> str | None:
+        """The open run whose record a call of `tool` with `args` would
+        change: the run it names, or the run of the attempt or branch target
+        it names. None for a tool that changes no run's record, and when the
+        arguments name no open run."""
+        argument = CHANGES.get(tool)
+        if argument is None or not isinstance(args.get(argument), str):
+            return None
         with self._lock:
-            for argument in CONCERNS:
-                if isinstance(args.get(argument), str):
-                    run = self._run_concerned(argument, args[argument])
-                    if run is not None and run.get("state", "open") == "open":
-                        return run["id"]
-        return None
+            run = self._run_concerned(argument, args[argument])
+        return run["id"] if run is not None and run.get("state", "open") == "open" else None
 
     def _get(self, kind: str, entity_id: str) -> dict[str, Any]:
         try:
