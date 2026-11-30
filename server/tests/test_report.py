@@ -15,8 +15,9 @@ from arf.report import ReportError, main, render
 from arf.service import LedgerService
 from arf.tools import TOOLS, arguments
 
-from helpers import (COORD, OWNER, W1, W2, claimed, decided, even_drafts, freeze_toy,
-                     frozen_run, held_pack, open_branch, review_run, submitted, toy_run, work)
+from helpers import (COORD, OWNER, R2, W1, W2, W3, CA1, CA2, TOY_COMMAND, Clock,
+                     author_and_freeze, claimed, decided, even_drafts, freeze_toy, frozen_run,
+                     held_pack, open_branch, review_run, submitted, toy_checker, toy_run, work)
 
 GENERATED = {"## The question", "## The owner's decisions", "## Routes tried",
              "## What was verified", "## What did not work", "## Branch targets",
@@ -28,9 +29,12 @@ def exported(svc, run_id, dest):
     return dest
 
 
-def service(tmp_path, registry, packs_root, name):
-    """A service with a ledger of its own, `name`, on the project."""
-    return LedgerService(FileLedger(tmp_path / name), registry, project_dir=packs_root.parent)
+def service(tmp_path, registry, packs_root, name, clock=None):
+    """A service with a ledger of its own, `name`, on the project. The
+    service and its ledger share `clock`, a fixed one unless given."""
+    clock = clock or Clock()
+    return LedgerService(FileLedger(tmp_path / name, clock=clock), registry, clock=clock,
+                         project_dir=packs_root.parent)
 
 
 @pytest.fixture
@@ -191,8 +195,8 @@ def test_report_tool_writes_into_the_run_folder(toy):
     assert json.loads((folder / "export" / "export.json").read_text())["run_id"] == run_id
     text = (folder / "REPORT.md").read_text(encoding="utf-8")
     assert text == render(folder / "export", run_id, links_from=folder)
-    check = svc.ledger.query("CheckRun")[0]
-    assert f"](export/{artifact(check['output_sha256'])})" in text
+    checker = svc.ledger.query("Checker")[0]["sha256"]
+    assert f"](export/{artifact(checker)})" in text
 
     # The coordinator's account, after the question, stays where it is.
     account = ("## Account\n\nIn my reading, the second route was the better one "
@@ -268,7 +272,7 @@ def test_a_decision_is_quoted_with_what_was_shown_and_what_was_done(toy, svc, tm
     ending = decisions[decisions.index("Ending the run"):]
     order = [ending.index(part) for part in (
         "> Shall we stop here?", "> The best result on each instance.\n> Nothing is verified yet.",
-        "> Yes, we stop.", "What was done: the run was ended.")]
+        "> Yes, we stop.", "the run was ended.")]
     assert order == sorted(order)
 
 
@@ -282,7 +286,7 @@ def test_branch_targets_are_reported_beside_the_score(svc, tmp_path):
     assert svc.request_check(COORD, even)["state"] == "verified"
     text = render(exported(svc, run["run_id"], tmp_path / "export"))
     branches = section(text, "Branch targets")
-    assert f"### Branch target {branch}" in branches
+    assert f"### Branch target even ({branch})" in branches
     assert "> Parity may make the search easier." in branches
     assert "> An even integer below ten." in branches and "a special case of" in branches
     assert f"attempt {even}" in branches and "score 8" in branches
@@ -361,3 +365,236 @@ def test_installed_command_and_help(toy):
     out = subprocess.run([str(command), str(dest)], capture_output=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert out.stdout.decode("utf-8") == render(dest)
+
+
+def outside_fences(text):
+    return "\n".join(top_level(text))
+
+
+def test_a_reopened_attempt_names_what_reopened_it(tmp_path, registry, packs_root):
+    """An accepted check, then a reproduced defect and the coordinator's
+    reassignment: the defect and the reassignment sent it back, not the check."""
+    svc = service(tmp_path, registry, packs_root, "ledger")
+    run = svc.start_run(OWNER, "toy-pack", "review", "hands_on", decided("start the run"))
+    author_and_freeze(svc, run)
+    att = work(svc, run, "r1", W1, b"7")
+    svc.assign_review(COORD, att, ["assumptions", "arithmetic"])
+    assert svc.request_check(COORD, att)["verdict"] == "accepted"
+    svc.my_assignment(R2, att)
+    defect = svc.file_defect(R2, att, "the integer is the trace", b"7")["defect_id"]
+    svc.assign_revision(COORD, att)
+    text = render(exported(svc, run["run_id"], tmp_path / "export"))
+    ending = section(text, "Routes tried").split("#### How it ended")[-1]
+    assert "gave the verdict accepted" not in ending
+    assert f"defect {defect}" in ending and "the coordinator freed it" in ending
+
+
+def test_an_attempt_sent_back_by_its_check_names_the_check(toy):
+    svc, run_id, dest = toy
+    (unmet,) = svc.ledger.query("CheckRun", verdict="unmet")
+    failed = section(render(dest), "What did not work")
+    assert f"check {unmet['id']}" in failed or f"Check {unmet['id']}" in failed
+
+
+def counterexample_run(svc):
+    """A run in which a check finds a counterexample, the owner then writes,
+    and the owner ends the run with that attempt left open."""
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", decided("start the run"))
+    author_and_freeze(svc, run)
+    good = work(svc, run, "i1", W1, b"7")
+    svc.request_check(COORD, good)
+    svc.clock.now += 125
+    counter = work(svc, run, "i3", W2, b"-1")
+    assert svc.request_check(COORD, counter)["verdict"] == "rejected_with_counterexample"
+    svc.log_message(run["run_id"], "owner", "main-session",
+                    b"Negative numbers are not what I meant.")
+    svc.set_mode(OWNER, run["run_id"], "hands_on", decided("talk more"))
+    svc.clock.now += 3600
+    svc.end_run(OWNER, run["run_id"], decided("end the run"))
+    return run["run_id"], good, counter
+
+
+@pytest.fixture
+def counter(tmp_path, registry, packs_root):
+    svc = service(tmp_path, registry, packs_root, "counter-ledger")
+    run_id, good, bad = counterexample_run(svc)
+    return svc, run_id, exported(svc, run_id, tmp_path / "counter-export"), good, bad
+
+
+def test_an_ended_run_calls_nothing_in_progress(counter):
+    _, _, dest, _, bad = counter
+    text = render(dest)
+    assert "still in progress" not in text
+    assert "when the export was taken" not in text
+    assert "left open when the owner ended the run" in section(text, "Routes tried")
+    assert "1 was left open when the owner ended the run" in text.split("\n\n")[2]
+
+
+def test_records_are_given_in_the_order_they_happened(review, counter):
+    svc, run_id, dest = review
+    text = render(dest)
+    assert "a lower number always came earlier" in text.split("## The question")[0]
+    (refuted,) = svc.ledger.query("Attempt", run_id=run_id, state="refuted")
+    labels = {"Review": "Review", "Defect": "Defect", "CheckRun": "Check"}
+    records = sorted([(int(r["id"].rsplit("-", 1)[1]), f"{labels[kind]} {r['id']}")
+                      for kind in labels
+                      for r in svc.ledger.query(kind, attempt_id=refuted["id"])])
+    assert len(records) == 4
+    routes = section(text, "Routes tried")
+    attempt = routes[routes.index(f"### Attempt {refuted['id']}"):]
+    places = [attempt.index(label) for _, label in records]
+    assert places == sorted(places)
+
+    svc, run_id, dest, _, bad = counter
+    routes = section(render(dest), "Routes tried")
+    (check,) = svc.ledger.query("CheckRun", attempt_id=bad)
+    wrote = routes.index("The owner then wrote")
+    assert routes.index(f"Check {check['id']}") < wrote
+    assert routes[wrote:].split("\n\n")[1] == "> Negative numbers are not what I meant."
+
+
+def test_the_checker_s_self_test_and_what_a_checker_is_are_given(tmp_path, registry,
+                                                                  packs_root):
+    svc = service(tmp_path, registry, packs_root, "ledger")
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"))
+    target = run["target_id"]
+    wrong = svc.submit_checker(CA1, target, toy_checker(svc, "wrong"), TOY_COMMAND)
+    assert wrong["self_test"]["failed"] == ["T02"]
+    good = svc.submit_checker(CA1, target, toy_checker(svc), TOY_COMMAND)
+    svc.submit_checker(CA2, target, toy_checker(svc, "copy"), TOY_COMMAND)
+    svc.freeze_checker(OWNER, target, good["draft_id"], decided("freeze the good draft"))
+    assert svc.request_check(COORD, work(svc, run, "i1", W1, b"7"))["state"] == "verified"
+    text = render(exported(svc, run["run_id"], tmp_path / "export"))
+    reading = text.split("## The question")[0]
+    assert "written without sight of any candidate" in reading
+    assert "The ledger service is the program that keeps this record and runs the checks" \
+        in reading
+    verified = section(text, "What was verified")
+    assert f"draft {wrong['draft_id']}" in verified and "failed T02" in verified
+    assert f"draft {good['draft_id']}" in verified and "passed all 5" in verified
+
+
+def test_times_come_from_the_record(counter, tmp_path):
+    svc, run_id, dest, good, bad = counter
+    text = render(dest)
+    first = text.split("\n\n")[1]
+    assert "started at 2027-01-15T08:00:00Z" in first
+    assert "ended the run at 2027-01-15T09:02:05Z" in first
+    decisions = section(text, "The owner's decisions")
+    assert "recorded at 2027-01-15T09:02:05Z" in decisions  # the end of the run
+    assert "received at 2027-01-15T08:02:05Z" in decisions  # the owner's message
+    routes = section(text, "Routes tried")
+    (check,) = svc.ledger.query("CheckRun", attempt_id=good)
+    assert re.search(rf"Check {check['id']} of this revision, at 2027-01-15T08:00:00Z, took "
+                     r"[0-9.]+ s", routes)
+    assert "It was opened at 2027-01-15T08:00:00Z" in routes
+
+    # A record whose events carry no time reads the same, without times.
+    copy = tmp_path / "untimed"
+    shutil.copytree(dest, copy)
+    events = [json.loads(line) for line in (copy / "events.jsonl").read_text().splitlines()]
+    prev = ""
+    from arf.ledger.eventstore import event_hash
+    for event in events:
+        event.pop("at", None)
+        event["prev"] = prev
+        prev = event_hash(event)
+    (copy / "events.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n"
+                                               for e in events))
+    untimed = render(copy)
+    assert "None" not in untimed and " at 2027-01-15T08:00:00Z" not in untimed.replace(
+        "taken at 2027-01-15T09:02:05Z", "")
+
+
+def test_the_report_tool_links_its_export_directory(toy):
+    svc, run_id, _ = toy
+    spec = TOOLS["report"]
+    out = spec.call(svc, COORD, arguments(spec, {"run_id": run_id}, svc.project_dir))
+    text = Path(out["path"]).read_text(encoding="utf-8")
+    assert "[export/](export/)" in section(text, "How to reproduce")
+
+
+def test_no_internal_name_reaches_the_prose(toy, review, counter, svc, tmp_path):
+    run = frozen_run(svc)
+    branch = open_branch(svc, run)
+    draft, _ = even_drafts(svc, branch)
+    svc.freeze_checker(OWNER, branch, draft["draft_id"], decided("freeze the branch's draft"))
+    even = submitted(svc, run, b"8", target_id=branch)
+    svc.assign_review(COORD, even, ["parity"])
+    branched = exported(svc, run["run_id"], tmp_path / "branched")
+    for dest in (toy[2], review[2], counter[2], branched):
+        prose = outside_fences(render(dest))
+        assert not re.findall(r"\b[a-z]+_[a-z_]+\b", prose), dest
+
+
+def test_partial_coverage_says_what_became_of_the_other_instances(toy, counter):
+    verified = section(render(toy[2]), "What was verified")
+    assert "Instance i3 has no verified result: no route was opened on it." in verified
+    _, _, dest, _, bad = counter
+    verified = section(render(dest), "What was verified")
+    assert f"Instance i3 has no verified result: its route, attempt {bad}," in verified
+
+
+def test_who_ended_each_route_and_what_reproduced_means(svc, tmp_path):
+    svc.clock = Clock()
+    run = frozen_run(svc)
+    closed = claimed(svc, run)
+    svc.close_route(W1, closed, "No integer in the range has the property.")
+    known = claimed(svc, run, worker=W2)
+    svc.close_attempt(COORD, known, "known", {"source_ref": "Smith 1990, table 2"})
+    late = svc.open_attempt(COORD, run["run_id"], "i3", "slow route", "Take your time.",
+                            timebox_minutes=1)
+    svc.clock.now += 3600
+    assert svc.expire_due() == [late]
+    text = render(exported(svc, run["run_id"], tmp_path / "export"))
+    failed = section(text, "What did not work")
+    assert "Its worker, worker-1, gave up the route" in failed
+    assert "The coordinator closed it as known" in failed
+    assert "the ledger service expired it" in failed
+    assert "reproduced when the ledger service ran the pack's reproduce command" in \
+        text.split("## The question")[0]
+
+
+def test_usage_is_agent_time(toy):
+    usage = section(render(toy[2]), "Usage by role")
+    assert "| Agent time |" in usage and "overlaps when agents work in parallel" in usage
+    assert "Wall-clock" not in usage
+
+
+def test_a_branch_target_is_named_as_replay_names_it(svc, tmp_path):
+    run = frozen_run(svc)
+    branch = open_branch(svc, run)
+    text = render(exported(svc, run["run_id"], tmp_path / "export"))
+    assert f"### Branch target even ({branch})" in section(text, "Branch targets")
+
+
+def test_the_checker_and_each_defect_are_described_once(toy, review):
+    svc, run_id, dest = toy
+    verified = section(render(dest), "What was verified")
+    checker = svc.ledger.query("Checker")[0]["sha256"]
+    assert verified.count(f"with hash {checker}") == 1
+    text = render(review[2])
+    assert text.count("Its minimal trace:") == 1
+
+
+def test_prose_slips(svc, tmp_path, review):
+    run = frozen_run(svc)
+    svc.end_run(OWNER, run["run_id"], decided("end the run"))
+    first = render(exported(svc, run["run_id"], tmp_path / "export")).split("\n\n")[1]
+    assert first.count("verified") == 1
+    question = section(render(review[2]), "The question")
+    assert "holds 1 instance, a separate case" in question
+
+    svc2, run_id, _ = review
+    slow = work(svc2, {"run_id": run_id}, "r1", W3, b"5")
+    svc2.assign_review(COORD, slow, ["assumptions"])
+    svc2.check_timeout = 0.001
+    svc2.request_check(COORD, slow)
+    text = render(exported(svc2, run_id, tmp_path / "timed-out"))
+    assert "an error, which" not in text and "timeout" in text
+
+
+def test_short_self_check_outputs_are_quoted(toy):
+    routes = section(render(toy[2]), "Routes tried")
+    after = routes[routes.index("Self-check by its worker"):]
+    assert after.split("\n\n")[1] == '```\n{"verdict": "better", "score": 7}\n```'

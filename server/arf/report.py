@@ -12,8 +12,9 @@ Nothing is shortened. Text up to a modest length is quoted where it is
 mentioned: prose as a block quote, files and outputs verbatim in a fenced
 block. Longer text is given in full in an appendix at the end, one entry per
 artifact (by hash) or per record, and the body links to the entry and to the
-artifact's file under `artifacts/`. The report carries no time of its own,
-so two renders of one export are identical.
+artifact's file under `artifacts/`. Times are the ones the events recorded;
+the report carries no time of its own, so two renders of one export are
+identical. An event recorded without a time is reported without one.
 
 `write` puts a report in a file. An `## Account` section in the file it
 replaces, which the coordinator writes after the question section, is kept
@@ -31,12 +32,12 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .ledger import ChainError, guards
 from .pack import PackError, aggregate, load_pack, placeholders
 from .replay import (EARLIER_VERSION, HASH, REPLAYABLE, Export, ExportRefused, artifact_name,
-                     check_command, load_export, pack_copy_name)
+                     check_command, load_export, pack_copy_name, target_label)
 
 # Text longer than this is given in the appendix rather than where it is mentioned.
 INLINE_CHARS = 2000
@@ -86,14 +87,24 @@ STATES = {
     "closed": ("closed", "the route was given up, with what blocked it"),
     "expired": ("expired", "its time ran out before it produced a candidate"),
 }
+# What the states that are not an ending mean once the owner has ended the run.
+STATES_AT_THE_END = {
+    "open": ("open", "it was left open when the owner ended the run"),
+    "candidate": ("candidate", "its candidate was submitted and was not checked before the "
+                               "owner ended the run"),
+    "in_review": ("in review", "its candidate was being checked or reviewed when the owner "
+                               "ended the run"),
+}
+UNFINISHED = ("open", "candidate", "in_review")
+ENDED_WITHOUT_RESULT = ("closed", "refuted", "known", "expired")
 
+MODE_NAMES = {"hands_on": "hands-on", "checkpoint": "checkpoint", "autonomous": "autonomous"}
 MODE_MEANINGS = {
-    "hands_on": "hands-on, in which the coordinator stops for the owner often, to show what "
-                "was learned and decide together what to try next",
-    "checkpoint": "checkpoint, in which the coordinator stops for the owner at moments it "
-                  "judges worth a conversation, such as a pivot or a result ready to accept",
-    "autonomous": "autonomous, in which the coordinator stops for the owner only for the "
-                  "owner's decisions",
+    "hands_on": "in which the coordinator stops for the owner often, to show what was learned "
+                "and decide together what to try next",
+    "checkpoint": "in which the coordinator stops for the owner at moments it judges worth a "
+                  "conversation, such as a pivot or a result ready to accept",
+    "autonomous": "in which the coordinator stops for the owner only for the owner's decisions",
 }
 
 ROLE_NAMES = {"coordinator": "coordinator", "worker": "workers", "referee": "referees",
@@ -111,7 +122,7 @@ ACTIONS = {"start_run": "Starting the run", "freeze_checker": "Freezing a checke
            "accept_result": "Accepting a result", "approve_branch": "Approving a branch target",
            "set_mode": "Changing how involved the owner is", "end_run": "Ending the run"}
 
-ENDED_WITHOUT_RESULT = ("closed", "refuted", "known", "expired")
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class ReportError(Exception):
@@ -187,7 +198,8 @@ def _lines_outside_fences(lines: list[str]) -> Iterator[tuple[int, str]]:
         if fence is None and opening:
             fence = opening.group(1)
         elif fence is not None:
-            if line.rstrip() == fence[0] * len(line.rstrip()) and len(line.rstrip()) >= len(fence):
+            closing = line.rstrip()
+            if closing == fence[0] * len(closing) and len(closing) >= len(fence):
                 fence = None
         else:
             yield number, line
@@ -226,7 +238,20 @@ def _number(value: Any) -> str:
 
 
 def _utc(seconds: float) -> str:
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime(TIME_FORMAT)
+
+
+def _parsed(at: str | None) -> datetime | None:
+    try:
+        return datetime.strptime(at, TIME_FORMAT) if at else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _between(start: str | None, end: str | None) -> float | None:
+    """The seconds from one recorded time to another; None if either is missing."""
+    first, last = _parsed(start), _parsed(end)
+    return (last - first).total_seconds() if first and last else None
 
 
 def _duration(seconds: float) -> str:
@@ -238,6 +263,25 @@ def _duration(seconds: float) -> str:
         return f"{minutes} min {seconds} s"
     hours, minutes = divmod(minutes, 60)
     return f"{hours} h {minutes} min"
+
+
+def _seconds(value: float) -> str:
+    """A check's running time."""
+    if value < 1:
+        return f"{value:.3f} s"
+    if value < 60:
+        return f"{value:.1f} s"
+    return _duration(value)
+
+
+def _when(at: str | None, word: str = "at") -> str:
+    """`" at <time>"`, or nothing for a record without a time."""
+    return f" {word} {at}" if at else ""
+
+
+def _comma(at: str | None, word: str = "at") -> str:
+    """`", at <time>"`, or nothing for a record without a time."""
+    return f", {word} {at}" if at else ""
 
 
 def _fits(text: str) -> bool:
@@ -273,12 +317,6 @@ def _code(text: str) -> str | None:
     return f"{tick}{pad}{text}{pad}{tick}"
 
 
-def _state(state: str) -> str:
-    """An attempt state with what it means."""
-    name, meaning = STATES.get(state, (state, "a state this report does not know"))
-    return f"{name}: {meaning}"
-
-
 def _covering(covered: Any, instances: Any) -> str:
     """How many of the tier's instances a score covers, in words."""
     if instances == 1 and covered == 1:
@@ -307,6 +345,23 @@ def _plural(count: int, one: str, many: str | None = None) -> str:
     return f"{count} {one if count == 1 else (many or one + 's')}"
 
 
+def _counter(record_id: str) -> int:
+    """The number of a record's ID. Every ID is taken from one counter, so a
+    lower number was recorded earlier."""
+    try:
+        return int(str(record_id).rsplit("-", 1)[1])
+    except (IndexError, ValueError):
+        return 0
+
+
+def _mode(mode: str) -> str:
+    return MODE_NAMES.get(mode, mode.replace("_", " "))
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 class _Report:
     def __init__(self, loaded: Export, run: dict[str, Any], prefix: str) -> None:
         self.dir = loaded.directory
@@ -315,14 +370,31 @@ class _Report:
         self.ledger = loaded.ledger
         self.events = self.ledger.export()
         self.run = run
+        self.ended = run.get("state") == "ended"
         self.prefix = prefix
         # Texts too long to quote where they are mentioned: heading -> lines.
         self.appendix: dict[str, list[str]] = {}
+        # Each checker described in full so far, and where.
+        self.described: dict[str, str] = {}
+        # When each record was created, from the event that created it.
+        self.created_at: dict[str, str | None] = {}
+        for event in self.events:
+            if event["op"] == "create":
+                self.created_at[event["id"]] = event.get("at")
+            elif event["op"] == "freeze_checker":
+                self.created_at[event["checker_id"]] = event.get("at")
+        self.ended_at = next((e.get("at") for e in self.events
+                              if e["op"] == "update" and e["kind"] == "Run"
+                              and e["id"] == run["id"]
+                              and e.get("data", {}).get("state") == "ended"), None)
         self.scoring = self.ledger.get("Target", run["scoring_target_id"])
         self.branches = [t for t in self.ledger.query("Target", run_id=run["id"])
                          if t["role"] == "branch"]
         self.attempts = self.ledger.query("Attempt", run_id=run["id"])
         self.decisions = [d for d in self.ledger.query("Decision") if d["run_id"] == run["id"]]
+        self.owner_messages = [m for m in self.ledger.query("Message", run_id=run["id"])
+                               if m["sender"] == "owner"]
+        self.followers = self._messages_by_record()
         self.pack, self.pack_problem = self._pack()
 
     # ---- reading the export ---------------------------------------------
@@ -334,6 +406,12 @@ class _Report:
             return None, (f"The copy of the pack the run started with, {name}, cannot be read "
                           f"from the export ({'; '.join(exc.problems)}), so the report gives "
                           "what the ledger recorded without it.")
+
+    def _state(self, state: str) -> tuple[str, str]:
+        """An attempt state's name and meaning, as they read for this run."""
+        if self.ended and state in STATES_AT_THE_END:
+            return STATES_AT_THE_END[state]
+        return STATES.get(state, (state.replace("_", " "), "a state this report does not know"))
 
     def _link(self, name: str) -> str:
         return f"[{name}]({self.prefix}{name})"
@@ -357,6 +435,11 @@ class _Report:
     def _transitions(self, attempt_id: str) -> list[dict[str, Any]]:
         return [e for e in self.events if e["op"] == "transition" and e["id"] == attempt_id]
 
+    def _ending_move(self, att: dict[str, Any]) -> dict[str, Any] | None:
+        """The transition that put the attempt in its present state."""
+        moves = [t for t in self._transitions(att["id"]) if t["to"] == att["state"]]
+        return moves[-1] if moves else None
+
     def _candidate(self, attempt_id: str, revision: int) -> dict[str, Any] | None:
         arts = self.ledger.query("Artifact", attempt_id=attempt_id, attempt_revision=revision,
                                  kind="candidate")
@@ -368,10 +451,45 @@ class _Report:
                   if c["verdict"] == "accepted" and guards.bound_to_current(self.ledger, att, c)]
         return checks[-1] if checks else None
 
+    def _label(self, target_id: str) -> str:
+        try:
+            return target_label(self.ledger.get("Target", target_id))
+        except KeyError:
+            return f"target {target_id}"
+
     def _target_words(self, target_id: str) -> str:
         if target_id == self.scoring["id"]:
             return "the scoring target"
-        return f"branch target {target_id}"
+        try:
+            return target_label(self.ledger.get("Target", target_id))
+        except KeyError:
+            return f"target {target_id}"
+
+    def _messages_by_record(self) -> dict[str, list[dict[str, Any]]]:
+        """Each owner message under the record of an attempt it came just
+        after: the attempt's record with the highest ID below the message's."""
+        records = []
+        for att in self.attempts:
+            records.append(att["id"])
+            for kind in ("CheckRun", "Review", "Defect"):
+                records += [r["id"] for r in self.ledger.query(kind, attempt_id=att["id"])]
+            records += [a["id"] for a in self.ledger.query("Artifact", attempt_id=att["id"])
+                        if a["kind"] in ("candidate", "self_check_output")]
+        records.sort(key=_counter)
+        followers: dict[str, list[dict[str, Any]]] = {}
+        for message in self.owner_messages:
+            before = [r for r in records if _counter(r) < _counter(message["id"])]
+            if before:
+                followers.setdefault(before[-1], []).append(message)
+        return followers
+
+    def _who(self, actor: dict[str, Any]) -> str:
+        """Who took a step, as the subject of a sentence."""
+        role = actor.get("role")
+        if role == "worker":
+            return f"Its worker, {actor.get('id')},"
+        return {"coordinator": "The coordinator", "human_owner": "The owner",
+                "service": "The ledger service"}.get(role, f"{actor.get('id')} ({role})")
 
     # ---- quoting ----------------------------------------------------------
     def _text(self, text: str, heading: str, prose: bool, what: str,
@@ -384,8 +502,7 @@ class _Report:
             return _quoted(text) if prose else _fenced(text)
         if heading not in self.appendix:
             where = f" Its file is {self._link(file)}." if file else ""
-            self.appendix[heading] = [f"{what[0].upper()}{what[1:]}.{where}", "",
-                                      *_fenced(text)]
+            self.appendix[heading] = [f"{_capital(what)}.{where}", "", *_fenced(text)]
         place = f" and in the file {self._link(file)}" if file else ""
         return [f"It is {len(text):,} characters long, so it is given in full in "
                 f"[the appendix](#{_anchor(heading)}){place}."]
@@ -409,6 +526,9 @@ class _Report:
             return self._text(text, f"### {heading}", False, what)
         return self._text(text, f"### {heading}", True, what)
 
+    def _quoted_inline(self, text: str) -> str:
+        return f'"{text}"' if "\n" not in text else json.dumps(text, ensure_ascii=False)
+
     # ---- the document -----------------------------------------------------
     def text(self) -> str:
         body = [*self._introduction(), *self._question(), *self._decisions(), *self._routes(),
@@ -430,7 +550,7 @@ class _Report:
         """The best verified score per instance, the run's score and its
         coverage: as fixed at the end, for an ended run."""
         run = self.run
-        if run.get("state") == "ended":
+        if self.ended:
             return (run.get("final_best") or {}, run.get("final_score"),
                     {"covered": run.get("covered"), "instances": run.get("instances")})
         if self.pack is None:
@@ -449,44 +569,62 @@ class _Report:
         first = (f"This report explains research run {run['id']}, which worked on the problem "
                  f"pack {run['pack']} at its tier {run['tier']}. It is written from the run's "
                  f"export alone{taken}, so anyone who holds the export can read it, and check "
-                 "it again, without the project, the ledger or the people who did the work. ")
+                 "it again, without the project, the ledger or the people who did the work.")
+        started = self.created_at.get(run["id"])
+        if started:
+            first += f" The run started at {started}."
         best, score, coverage = self._best()
-        if run.get("state") == "ended":
-            first += "The owner ended the run, which fixed its score: "
-            first += (f"{_number(score)}, from verified results on "
-                      f"{_covering(coverage['covered'], coverage['instances'])}. "
-                      if score is not None
-                      else "no result on the scoring target was verified, so it has none. ")
+        if self.ended:
+            first += f" The owner ended the run{_when(self.ended_at)}."
+            if score is not None:
+                first += (f" That fixed its score at {_number(score)}, from verified results "
+                          f"on {_covering(coverage['covered'], coverage['instances'])}.")
         else:
-            first += ("The run had not ended when the export was taken, so this report "
-                      "describes it as it stood then, and its results could still change. ")
+            first += (" It had not ended when the export was taken, so this report describes "
+                      "it as it stood then, and its results could still change.")
         if not verified:
-            first += "No result was verified in this run."
+            first += " No result was verified in this run."
         else:
-            first += (f"{_plural(len(verified), 'result was', 'results were')} verified; "
-                      f"{'it is' if len(verified) == 1 else 'they are'} listed under What was "
-                      "verified.")
-        counts = {state: sum(a["state"] == state for a in self.attempts)
-                  for state in STATES}
+            first += (f" {_capital(_plural(len(verified), 'result was', 'results were'))} "
+                      f"verified; {'it is' if len(verified) == 1 else 'they are'} listed under "
+                      "What was verified.")
+        counts = {state: sum(a["state"] == state for a in self.attempts) for state in STATES}
         failed = sum(counts[s] for s in ENDED_WITHOUT_RESULT)
-        going = sum(counts[s] for s in ("open", "candidate", "in_review"))
+        going = sum(counts[s] for s in UNFINISHED)
+        where = ("left open when the owner ended the run" if self.ended
+                 else "still in progress when the export was taken")
         branches = (_plural(len(self.branches), "branch target") if self.branches
                     else "no branch target")
         second = (f"The run tried {_plural(len(self.attempts), 'route')}: "
                   f"{len(verified)} ended verified or accepted, {failed} ended without a "
-                  f"result, and {going} {'was' if going == 1 else 'were'} still in progress. "
+                  f"result, and {going} {'was' if going == 1 else 'were'} {where}. "
                   f"The owner made {_plural(len(self.decisions), 'decision')} and the run "
                   f"opened {branches}.")
-        lines = [f"# Report on research run {run['id']}", "", first.rstrip(), "", second, ""]
+        lines = [f"# Report on research run {run['id']}", "", first, "", second, ""]
         lines += ["**How to read it.** Every record of the run has an identifier, such as "
                   "attempt-000013, which the report gives beside what it names so that it can "
-                  "be found in the export. An attempt is one route, a line of inquiry, tried "
-                  "on one instance of the problem; a worker submits a candidate for it, and "
-                  "the run's frozen checker checks it. A check gives one of these verdicts:",
-                  ""]
+                  "be found in the export. The identifiers are numbered from one counter "
+                  "across the whole record, so of two records, a lower number always came "
+                  "earlier, even where no time is recorded. Times are in UTC.", "",
+                  "An attempt is one route, a line of inquiry, tried on one instance of the "
+                  "problem. A worker submits a candidate for it, and the run's frozen checker "
+                  "checks it. The frozen checker is the program that judges candidates: it was "
+                  "written without sight of any candidate, by checker authors, tested on "
+                  "fixtures (cases with known answers), and fixed by the owner's decision, so it "
+                  "could not change during the run. The ledger service is the program that "
+                  "keeps this record and runs the checks; no agent records a check's verdict "
+                  "itself. A "
+                  "worker may try its work on the frozen checker before submitting it; such a "
+                  "self-check is for the worker's own use and verifies nothing.", "",
+                  "A defect is a fault that a referee, or a check, found in a candidate. It is "
+                  "reproduced when the ledger service ran the pack's reproduce command on the "
+                  "candidate and the referee's trace and the command showed the failure; a "
+                  "counterexample found by a check is reproduced by that check.", "",
+                  "A check gives one of these verdicts:", ""]
         lines += [f"- **{name}**: {meaning}" for name, meaning in VERDICT_MEANINGS]
-        lines += ["", "An attempt ends in one of these states, or was still under way:", ""]
-        lines += [f"- **{name}**: {meaning}." for name, meaning in STATES.values()]
+        lines += ["", "An attempt ends in one of these states, or had not ended:", ""]
+        lines += [f"- **{name}**: {meaning}." for name, meaning in
+                  (self._state(state) for state in STATES)]
         return lines + [""]
 
     def _question(self) -> list[str]:
@@ -508,9 +646,10 @@ class _Report:
             lines += [self.pack_problem, ""]
         else:
             instances = pack.instances(run["tier"]) if run["tier"] in pack.tiers() else []
-            lines += [f"The tier {run['tier']} holds {_plural(len(instances), 'instance')}, each "
-                      "a separate case of the problem with its own parameters, which the "
-                      "checker is given:", ""]
+            each = "a separate case" if len(instances) == 1 else "each a separate case"
+            lines += [f"The tier {run['tier']} holds {_plural(len(instances), 'instance')}, "
+                      f"{each} of the problem with its own parameters, which the checker is "
+                      "given:", ""]
             for inst in instances:
                 params = ", ".join(f"{k} = {json.dumps(v, ensure_ascii=False)}"
                                    for k, v in inst.params.items())
@@ -526,8 +665,9 @@ class _Report:
                    "before it could be verified."), ""]
         history = run.get("mode_history") or [{"mode": run["mode"]}]
         start = history[0]["mode"]
-        mode = f"The run started in the mode {MODE_MEANINGS.get(start, start)}."
-        changes = [h["mode"] for h in history[1:]]
+        mode = (f"The run started in the mode {_mode(start)}, "
+                f"{MODE_MEANINGS.get(start, 'which this report does not know')}.")
+        changes = [_mode(h["mode"]) for h in history[1:]]
         if changes:
             mode += (" The mode later changed to " + _and(changes) + ", as the owner's "
                      "decisions below record.")
@@ -567,7 +707,7 @@ class _Report:
         action, subject, run = decision["action"], decision.get("subject"), self.run
         if action == "start_run":
             done = (f"run {subject} was started on the pack {run['pack']} at its tier "
-                    f"{run['tier']}, in the mode {run['mode_history'][0]['mode']}"
+                    f"{run['tier']}, in the mode {_mode(run['mode_history'][0]['mode'])}"
                     if subject == run["id"] and run.get("mode_history")
                     else f"run {subject} was started")
             adopted = decision.get("shipped_checker_adopted")
@@ -593,14 +733,14 @@ class _Report:
             except KeyError:
                 return f"attempt {subject} was accepted as a result."
         if action == "approve_branch":
-            return (f"branch target {subject} was approved, so its verified results could be "
-                    "accepted and reported.")
+            return (f"{self._target_words(subject)} was approved, so its verified results "
+                    "could be accepted and reported.")
         if action == "set_mode":
             mode = next(mode_changes, None)
-            return f"the run's mode was changed to {mode}." if mode else \
+            return f"the run's mode was changed to {_mode(mode)}." if mode else \
                 "the run's mode was changed."
         if action == "end_run":
-            if run.get("state") == "ended" and subject == run["id"]:
+            if self.ended and subject == run["id"]:
                 score = run.get("final_score")
                 if score is None:
                     return ("the run was ended. No result on the scoring target was verified, "
@@ -626,7 +766,7 @@ class _Report:
             lines += ["No decision of the owner's is recorded for this run.", ""]
         modes = iter(h["mode"] for h in (self.run.get("mode_history") or [])[1:])
         for number, decision in enumerate(self.decisions, start=1):
-            heading = f"{ACTIONS.get(decision['action'], decision['action'])}"
+            heading = ACTIONS.get(decision["action"], decision["action"].replace("_", " "))
             lines += [f"### {number}. {heading} (decision {decision['id']})", "",
                       "The question put to the owner:", ""]
             lines += self._record_text(decision["question"],
@@ -645,16 +785,18 @@ class _Report:
                                        f"The answer of decision {decision['id']}",
                                        f"the owner's answer in decision {decision['id']}")
             done = self._done(decision, modes)
-            lines += ["", f"What was done: {done[0].lower()}{done[1:]}", ""]
+            recorded = _when(self.created_at.get(decision["id"]), "recorded at")
+            lines += ["", f"What was done{',' + recorded if recorded else ''}: "
+                          f"{done[0].lower()}{done[1:]}", ""]
         lines += ["### Messages from the owner", "",
                   "This lists what the owner wrote to the coordinator during the run, in the "
-                  "order it was received.", ""]
-        messages = [m for m in self.ledger.query("Message", run_id=self.run["id"])
-                    if m["sender"] == "owner"]
-        if not messages:
+                  "order it was received. Each is also given under Routes tried, at the point "
+                  "in the work where it was received.", ""]
+        if not self.owner_messages:
             lines += ["No message from the owner was recorded during the run.", ""]
-        for message in messages:
-            lines += [f"Message {message['id']}:", ""]
+        for message in self.owner_messages:
+            received = _when(self.created_at.get(message["id"]), "received at")
+            lines += [f"Message {message['id']}{',' + received if received else ''}:", ""]
             lines += self._artifact(message["content_sha256"],
                                     f"message {message['id']}, from the owner", prose=True)
             lines.append("")
@@ -664,9 +806,11 @@ class _Report:
     def _routes(self) -> list[str]:
         lines = [ROUTES, "",
                  "This section gives every attempt of the run, in the order it was opened: the "
-                 "instance it addressed, its route, the brief its worker was given, each "
-                 "revision's claim and who wrote it, the checks, reviews and defects of each "
-                 "revision, and how the attempt ended.", ""]
+                 "instance it addressed, its route, the brief its worker was given, and for "
+                 "each revision its claim, who wrote it, and its candidate, checks, reviews and "
+                 "defects in the order they happened, then how the attempt ended. Where the "
+                 "owner wrote to the coordinator during the work, the message is given at that "
+                 "point.", ""]
         if not self.attempts:
             lines += ["The run opened no attempts.", ""]
         for att in self.attempts:
@@ -678,13 +822,26 @@ class _Report:
             return message
         return None
 
+    def _followed_by(self, record_id: str) -> list[str]:
+        """Lines for the owner's messages that came just after a record."""
+        lines = []
+        for message in self.followers.get(record_id, []):
+            at = self.created_at.get(message["id"])
+            lines += [f"The owner then wrote (message {message['id']}{_comma(at)}):", ""]
+            lines += self._artifact(message["content_sha256"],
+                                    f"message {message['id']}, from the owner", prose=True)
+            lines.append("")
+        return lines
+
     def _attempt(self, att: dict[str, Any]) -> list[str]:
         route = f'"{att["route"]}"' if "\n" not in att["route"] else "given below"
         lines = [f"### Attempt {att['id']}: instance {att['instance']}, route {route}", ""]
         if "\n" in att["route"]:
             lines += self._record_text(att["route"], f"Route of attempt {att['id']}",
                                        f"the route of attempt {att['id']}") + [""]
-        lines += [f"It worked on {self._target_words(att['target_id'])}.", ""]
+        opened = self.created_at.get(att["id"])
+        lines += [f"It was opened{_when(opened)} and worked on "
+                  f"{self._target_words(att['target_id'])}.", ""]
         message = self._brief_message(att)
         recorded = f" (recorded as message {message['id']})" if message else ""
         lines += [f"The brief its worker was given{recorded}:", ""]
@@ -697,11 +854,39 @@ class _Report:
             minutes = att["timebox_minutes"]
             lines += [f"It had a timebox of {_number(minutes)} "
                       f"minute{'' if minutes == 1 else 's'}{ends}.", ""]
-        lines += [f"Its state is {_state(att['state'])}.", ""]
+        name, meaning = self._state(att["state"])
+        lines += [f"Its state is {name}: {meaning}.", ""]
+        lines += self._followed_by(att["id"])
         for revision in range(1, att["revision"] + 1):
             lines += self._revision(att, revision)
-        lines += ["#### How it ended", "", *self._ending(att), ""]
-        return lines
+        lines += ["#### How it ended", "", *self._ending(att)]
+        span = self._span(att)
+        if span:
+            lines += ["", span]
+        return lines + [""]
+
+    def _span(self, att: dict[str, Any]) -> str | None:
+        """How long the attempt ran, from its opening to its end."""
+        opened = self.created_at.get(att["id"])
+        if att["state"] in UNFINISHED:
+            end = self.ended_at if self.ended else (self.index or {}).get("exported_at")
+            seconds = _between(opened, end)
+            if seconds is None:
+                return None
+            when = "when the owner ended the run" if self.ended else "when the export was taken"
+            return f"It had been open for {_duration(seconds)} {when}."
+        if att["state"] == "expired" and att.get("expires_at") is not None:
+            seconds = _between(opened, _utc(att["expires_at"]))
+            return (None if seconds is None else f"It ran for {_duration(seconds)}, from its "
+                    "opening until its timebox ran out.")
+        move = self._ending_move(att)
+        if att["state"] == "accepted":
+            move = next((t for t in self._transitions(att["id"]) if t["to"] == "verified"),
+                        move)
+        seconds = _between(opened, move.get("at") if move else None)
+        if seconds is None:
+            return None
+        return f"It ran for {_duration(seconds)}, from its opening to its end."
 
     def _revision(self, att: dict[str, Any], revision: int) -> list[str]:
         rev = self.ledger.get("Attempt", att["id"], revision)
@@ -723,66 +908,94 @@ class _Report:
             lines.append("")
         if candidate is None:
             lines += ["No candidate was submitted for this revision.", ""]
-        else:
-            replay = candidate.get("replay_command") or ""
-            code = _code(replay)
-            given = f", with the command its worker gave for replaying it, {code}" if code else ""
-            lines += [f"The candidate, artifact {candidate['sha256']}{given}:", ""]
-            lines += self._artifact(candidate["sha256"],
-                                    f"the candidate of attempt {att['id']}, revision {revision}")
-            lines.append("")
-            if replay and code is None:
-                lines += ["The command its worker gave for replaying it:", ""]
-                lines += self._record_text(replay, f"Replay command of attempt {att['id']}, "
-                                                   f"revision {revision}",
-                                           f"the replay command of attempt {att['id']}, "
-                                           f"revision {revision}")
-                lines.append("")
-        self_checks = self.ledger.query("Artifact", attempt_id=att["id"],
-                                        attempt_revision=revision, kind="self_check_output")
-        if self_checks:
-            outputs = _and([self._link(artifact_name(a["sha256"])) for a in self_checks])
-            times = {1: "once", 2: "twice"}.get(len(self_checks), f"{len(self_checks)} times")
-            their = "Its output is" if len(self_checks) == 1 else "Their outputs are"
-            lines += [f"Its worker tried its work on the frozen checker {times} before "
-                      "submitting. Such a self-check is for the worker's own use and verifies "
-                      f"nothing. {their} {outputs}.", ""]
+        # The revision's records, in the order they were recorded.
+        items: list[tuple[int, str, Callable[[], list[str]]]] = []
+        for art in self.ledger.query("Artifact", attempt_id=att["id"],
+                                     attempt_revision=revision):
+            if art["kind"] == "self_check_output":
+                items.append((_counter(art["id"]), art["id"],
+                              lambda art=art: self._self_check(art)))
+            elif art["kind"] == "candidate":
+                items.append((_counter(art["id"]), art["id"],
+                              lambda art=art: self._candidate_lines(att, revision, art)))
         for check in self.ledger.query("CheckRun", attempt_id=att["id"],
                                        attempt_revision=revision):
-            lines += [f"Check {check['id']} of this revision: {self._verdict(check)}. "
-                      "Its output:", ""]
-            lines += self._artifact(check.get("output_sha256"),
-                                    f"the output of check {check['id']}")
-            lines.append("")
-        lines += self._reviews(att, revision)
+            items.append((_counter(check["id"]), check["id"],
+                          lambda check=check: self._check(check)))
+        for review in self.ledger.query("Review", attempt_id=att["id"],
+                                        attempt_revision=revision):
+            items.append((_counter(review["id"]), review["id"],
+                          lambda review=review: self._review(review)))
         for defect in self.ledger.query("Defect", attempt_id=att["id"],
                                         attempt_revision=revision):
-            lines += self._defect(defect)
+            items.append((_counter(defect["id"]), defect["id"],
+                          lambda defect=defect: self._defect(defect)))
+        for _, record_id, describe in sorted(items, key=lambda item: item[0]):
+            lines += describe()
+            lines += self._followed_by(record_id)
+        lines += self._unfilled_slots(att, revision)
         return lines
 
+    def _self_check(self, art: dict[str, Any]) -> list[str]:
+        at = self.created_at.get(art["id"])
+        return [f"Self-check by its worker{_comma(at)}. Its output:", "",
+                *self._artifact(art["sha256"], f"the output of a self-check, artifact "
+                                               f"{art['id']}"), ""]
+
+    def _candidate_lines(self, att: dict[str, Any], revision: int,
+                         candidate: dict[str, Any]) -> list[str]:
+        replay = candidate.get("replay_command") or ""
+        code = _code(replay)
+        given = f", with the command its worker gave for replaying it, {code}" if code else ""
+        at = self.created_at.get(candidate["id"])
+        lines = [f"The candidate, artifact {candidate['sha256']}, submitted{_when(at)}{given}:",
+                 "", *self._artifact(candidate["sha256"],
+                                     f"the candidate of attempt {att['id']}, revision "
+                                     f"{revision}"), ""]
+        if replay and code is None:
+            lines += ["The command its worker gave for replaying it:", ""]
+            lines += self._record_text(replay, f"Replay command of attempt {att['id']}, "
+                                               f"revision {revision}",
+                                       f"the replay command of attempt {att['id']}, "
+                                       f"revision {revision}")
+            lines.append("")
+        return lines
+
+    def _check(self, check: dict[str, Any]) -> list[str]:
+        at = self.created_at.get(check["id"])
+        took = (f", took {_seconds(check['duration_s'])}"
+                if isinstance(check.get("duration_s"), (int, float)) else "")
+        return [f"Check {check['id']} of this revision{_comma(at)}{took}: "
+                f"{self._verdict(check)}. Its output:", "",
+                *self._artifact(check.get("output_sha256"), f"the output of check {check['id']}"),
+                ""]
+
     def _verdict(self, check: dict[str, Any]) -> str:
-        words = VERDICT_NAMES.get(check["verdict"], check["verdict"])
+        words = VERDICT_NAMES.get(check["verdict"], check["verdict"].replace("_", " "))
         if check.get("timed_out"):
             limit = check.get("timeout_s")
-            words = (f"timeout, after {_number(limit)} s, which counts as an error"
-                     if limit else "timeout, which counts as an error")
+            words = (f"timeout (after {_number(limit)} s; it counts as an error)"
+                     if limit else "timeout (it counts as an error)")
         if check.get("score") is not None:
             words += f", score {_number(check['score'])}"
         return words
 
-    def _reviews(self, att: dict[str, Any], revision: int) -> list[str]:
+    def _review(self, review: dict[str, Any]) -> list[str]:
+        at = self.created_at.get(review["id"])
+        lines = [f"Review {review['id']}{_comma(at)}, by referee {review['referee_id']}, "
+                 f"who was asked to check {self._quoted_inline(review['assigned_check'])}: "
+                 f"{review['result']}.", ""]
+        if review.get("evidence_artifact"):
+            lines += ["The referee's evidence:", ""]
+            lines += self._artifact(review["evidence_artifact"],
+                                    f"the evidence of review {review['id']}", prose=True)
+            lines.append("")
+        return lines
+
+    def _unfilled_slots(self, att: dict[str, Any], revision: int) -> list[str]:
+        reviewed = {r.get("slot_id") for r in self.ledger.query("Review", attempt_id=att["id"],
+                                                                attempt_revision=revision)}
         lines = []
-        reviews = self.ledger.query("Review", attempt_id=att["id"], attempt_revision=revision)
-        for review in reviews:
-            lines += [f"Review {review['id']} by referee {review['referee_id']}, who was asked to "
-                      f"check {self._quoted_inline(review['assigned_check'])}: "
-                      f"{review['result']}.", ""]
-            if review.get("evidence_artifact"):
-                lines += ["The referee's evidence:", ""]
-                lines += self._artifact(review["evidence_artifact"],
-                                        f"the evidence of review {review['id']}", prose=True)
-                lines.append("")
-        reviewed = {r.get("slot_id") for r in reviews}
         for slot in att.get("review_slots") or []:
             if slot["revision"] == revision and slot["id"] not in reviewed:
                 who = (f"taken by referee {slot['referee']}" if slot.get("referee")
@@ -791,19 +1004,18 @@ class _Report:
                           f"{who}; no review was submitted.", ""]
         return lines
 
-    def _quoted_inline(self, text: str) -> str:
-        return f'"{text}"' if "\n" not in text else json.dumps(text, ensure_ascii=False)
-
-    def _defect(self, defect: dict[str, Any], named: bool = True) -> list[str]:
+    def _filed_by(self, defect: dict[str, Any]) -> str:
         by = defect["created_by"]
-        who = ("the ledger service, when the check found a counterexample"
-               if by["role"] == "service" else f"referee {by['id']}")
+        return ("the ledger service, when the check found a counterexample"
+                if by["role"] == "service" else f"referee {by['id']}")
+
+    def _defect(self, defect: dict[str, Any]) -> list[str]:
+        at = self.created_at.get(defect["id"])
         reproduced = ("The ledger service reproduced it." if defect.get("reproduced")
                       else "The ledger service did not reproduce it.")
-        subject = f"Defect {defect['id']} was" if named else "It was"
         stage = self._quoted_inline(str(defect["stage_caught"]))
-        lines = [f"{subject} filed by {who}, at the stage {stage}. {reproduced} Its root cause, "
-                 "as filed:", ""]
+        lines = [f"Defect {defect['id']} was filed{_when(at)} by {self._filed_by(defect)}, at "
+                 f"the stage {stage}. {reproduced} Its root cause, as filed:", ""]
         lines += self._record_text(defect["root_cause"], f"Root cause of defect {defect['id']}",
                                    f"the root cause of defect {defect['id']}")
         lines += ["", "Its minimal trace:", ""]
@@ -817,22 +1029,64 @@ class _Report:
             lines.append("")
         return lines
 
+    def _back_to_open(self, att: dict[str, Any]) -> str | None:
+        """What sent an attempt back to open the last time it went there."""
+        moves = [t for t in self._transitions(att["id"]) if t["to"] == "open"]
+        if not moves:
+            return None
+        move = moves[-1]
+        at = _when(move.get("at"))
+        earlier = [e for e in self.events if e["seq"] < move["seq"]]
+        last_check = next((e for e in reversed(earlier) if e["op"] == "create"
+                           and e["kind"] == "CheckRun"
+                           and e["data"].get("attempt_id") == att["id"]), None)
+        moved_since = last_check is not None and any(
+            t["seq"] > last_check["seq"] for t in self._transitions(att["id"])
+            if t["seq"] < move["seq"])
+        if (last_check is not None and last_check["data"].get("verdict") != "accepted"
+                and not moved_since):
+            check = self.ledger.get("CheckRun", last_check["id"])
+            return (f"Check {check['id']} of revision {check['attempt_revision']} gave the "
+                    f"verdict {self._verdict(check)}, which sent it back to open{at}")
+        defects = [e["id"] for e in earlier if e["op"] == "mark_reproduced"
+                   and self._defect_of(e["id"]) == att["id"]]
+        named = _and([f"defect {d}" for d in defects]) or "a reproduced defect"
+        release = next((e for e in self.events if e["seq"] > move["seq"]
+                        and e["op"] == "release" and e["id"] == att["id"]), None)
+        by = ("the coordinator freed it for a new revision"
+              if release is not None and release["actor"]["role"] == "coordinator"
+              else "it was freed for a new revision")
+        return (f"After {named} was reproduced against it, {by}, which sent it back to "
+                f"open{at}")
+
+    def _defect_of(self, defect_id: str) -> str | None:
+        try:
+            return self.ledger.get("Defect", defect_id)["attempt_id"]
+        except KeyError:
+            return None
+
     def _ending(self, att: dict[str, Any]) -> list[str]:
         state = att["state"]
-        moves = [t for t in self._transitions(att["id"]) if t["to"] == state]
-        evidence = dict(moves[-1]["evidence"]) if moves else {}
+        move = self._ending_move(att)
+        evidence = dict(move["evidence"]) if move else {}
+        at = _when(move.get("at")) if move else ""
+        who = self._who(move["actor"]) if move else "It"
         if state in ("verified", "accepted"):
             check = self._accepted_check(att)
+            verified = next((t for t in self._transitions(att["id"]) if t["to"] == "verified"),
+                            None)
+            when = _when(verified.get("at")) if verified else ""
             lines = [(f"Check {check['id']} accepted revision {check['attempt_revision']}"
                       + (f" with score {_number(check['score'])}"
                          if check.get("score") is not None else "")
-                      + ", and every rule for verification held, so the attempt was verified.")
-                     if check else "It was verified."]
+                      + f", and every rule for verification held, so the ledger service "
+                        f"verified it{when}.")
+                     if check else f"The ledger service verified it{when}."]
             if state == "accepted":
                 decision = next((d for d in self.decisions if d["action"] == "accept_result"
                                  and d.get("subject") == att["id"]), None)
-                lines.append(f"The owner accepted it as a result in decision {decision['id']}."
-                             if decision else "The owner accepted it as a result.")
+                lines.append(f"The owner accepted it as a result in decision {decision['id']}"
+                             f"{at}." if decision else f"The owner accepted it as a result{at}.")
             stands = [d for d in self.ledger.query("Defect", attempt_id=att["id"],
                                                    attempt_revision=att["revision"])
                       if d.get("reproduced")]
@@ -841,9 +1095,11 @@ class _Report:
                              + _and([f"defect {d['id']}" for d in stands]) + ".")
             return [" ".join(lines)]
         if state == "closed":
-            lines = ["Its route was given up."]
             blocker = evidence.pop("blocker", None)
             artifact = evidence.pop("blocker_artifact", None)
+            gave_up = ("gave up the route" if move and move["actor"]["role"] == "worker"
+                       else "closed the route")
+            lines = [f"{who} {gave_up}{at}."]
             if blocker:
                 lines += ["What blocked it, as stated:", "",
                           *self._record_text(blocker, f"Blocker of attempt {att['id']}",
@@ -859,8 +1115,8 @@ class _Report:
             return lines + self._more_evidence(evidence)
         if state == "known":
             source = evidence.pop("source_ref", None)
-            lines = ["Its result turned out to be known already. The source of the prior "
-                     "result, as recorded:", ""]
+            lines = [f"{who} closed it as known{at}: its result turned out to be known "
+                     "already. The source of the prior result, as recorded:", ""]
             lines += self._record_text(source or "", f"Prior art of attempt {att['id']}",
                                        f"the prior-art reference of attempt {att['id']}")
             return lines + self._more_evidence(evidence)
@@ -869,8 +1125,8 @@ class _Report:
                                                     attempt_revision=att["revision"])
                        if d.get("reproduced")]
             named = _and([f"defect {d['id']}" for d in defects]) or "a reproduced defect"
-            lines = [f"It was refuted by {named}, which the ledger service reproduced against "
-                     f"revision {att['revision']}. Its root cause, as filed:"]
+            lines = [f"{who} refuted it{at} on {named}, which the ledger service reproduced "
+                     f"against revision {att['revision']}. Its root cause, as filed:"]
             for defect in defects:
                 lines += ["", *self._record_text(defect["root_cause"],
                                                  f"Root cause of defect {defect['id']}",
@@ -882,16 +1138,14 @@ class _Report:
             minutes = att.get("timebox_minutes")
             box = f"{_number(minutes)}-minute " if minutes is not None else ""
             return [f"Its {box}timebox ran out{when} before it produced a candidate, and the "
-                    "ledger service expired it."]
-        checks = self.ledger.query("CheckRun", attempt_id=att["id"])
-        if state == "open" and checks:
-            last = checks[-1]
-            return [f"It had not ended. Its last check, check {last['id']} of revision "
-                    f"{last['attempt_revision']}, gave the verdict {self._verdict(last)}, "
-                    "which sent it "
-                    "back to open; no later revision had been checked when the export was "
-                    "taken."]
-        return [f"It had not ended. Its state was {_state(state)}."]
+                    f"ledger service expired it{at}."]
+        name, meaning = self._state(state)
+        stopped = ("before the owner ended the run" if self.ended
+                   else "before the export was taken")
+        back = self._back_to_open(att) if state == "open" else None
+        if back:
+            return [f"It had not ended. {back}; no later revision was checked {stopped}."]
+        return [f"It had not ended. Its state was {name}: {meaning}."]
 
     def _more_evidence(self, evidence: dict[str, Any]) -> list[str]:
         if not evidence:
@@ -900,27 +1154,50 @@ class _Report:
                 *_fenced(json.dumps(evidence, indent=2, sort_keys=True, ensure_ascii=False))]
 
     # ---- verified ---------------------------------------------------------
-    def _checker_lines(self, target: dict[str, Any]) -> list[str]:
+    def _checker_lines(self, target: dict[str, Any], where: str) -> list[str]:
+        """The target's checker: in full the first time, `where` being where
+        that is, and by reference afterwards."""
         checker = self._checker_of(target["id"])
         if checker is None or not target.get("checker_hash"):
             return ["No checker was frozen for it, so no claim on it could be verified."]
-        drafts = [d for d in self.ledger.query("CheckerDraft", target_id=target["id"])]
-        written = _and([f"draft {d['id']} by checker author {d['author']}" for d in drafts])
-        frozen = self._freezing_decision(target, checker)
-        if frozen is None:
-            by = "No decision of the owner's that froze it is recorded."
-        else:
-            where = ("" if frozen["run_id"] == self.run["id"]
-                     else f", made during run {frozen['run_id']}")
-            by = f"The owner froze it in decision {frozen['id']}{where}, answering:"
+        if checker["id"] in self.described:
+            return [f"Its checker is checker {checker['id']} (hash {checker['sha256']}), "
+                    f"described above under {self.described[checker['id']]}."]
+        self.described[checker["id"]] = where
+        fixtures = "the pack's fixtures" if target["role"] != "branch" else \
+            "the branch's fixtures"
         lines = [f"Its checker is checker {checker['id']}, with hash {checker['sha256']} (the "
-                 f"file {self._link(artifact_name(checker['sha256']))}). Its drafts were "
-                 f"{written or 'not recorded'}; the frozen one is draft "
-                 f"{checker.get('draft_id')}. {by}"]
-        if frozen is not None:
-            lines += ["", *self._record_text(frozen["answer"],
-                                             f"The answer of decision {frozen['id']}",
-                                             f"the owner's answer in decision {frozen['id']}")]
+                 f"file {self._link(artifact_name(checker['sha256']))}). It was frozen from "
+                 f"draft {checker.get('draft_id')}. The drafts written for it, each tested on "
+                 f"{fixtures} when it was submitted:", ""]
+        for draft in self.ledger.query("CheckerDraft", target_id=target["id"]):
+            test = draft.get("self_test") or {}
+            passed, failed = test.get("passed"), test.get("failed") or []
+            if not test:
+                result = "no self-test is recorded"
+            elif failed:
+                result = (f"its self-test passed {_plural(passed or 0, 'fixture')} and failed "
+                          f"{', '.join(failed)}")
+            else:
+                result = f"its self-test passed all {_plural(passed or 0, 'fixture')}"
+            frozen = " (the frozen one)" if draft["id"] == checker.get("draft_id") else ""
+            at = self.created_at.get(draft["id"])
+            lines.append(f"- draft {draft['id']}{frozen}, by checker author {draft['author']}"
+                         f"{_comma(at, 'submitted at')}: {result}")
+        lines.append("")
+        frozen_by = self._freezing_decision(target, checker)
+        if frozen_by is None:
+            lines += ["No comparison of the drafts beyond these self-tests is recorded, and no "
+                      "decision of the owner's that froze it is recorded."]
+            return lines
+        elsewhere = ("" if frozen_by["run_id"] == self.run["id"]
+                     else f", made during run {frozen_by['run_id']}")
+        lines += [f"No comparison of the drafts beyond these self-tests is recorded; what the "
+                  f"owner was shown is quoted with decision {frozen_by['id']}{elsewhere}, in "
+                  "which the owner froze it, answering:", "",
+                  *self._record_text(frozen_by["answer"],
+                                     f"The answer of decision {frozen_by['id']}",
+                                     f"the owner's answer in decision {frozen_by['id']}")]
         return lines
 
     def _verified(self) -> list[str]:
@@ -944,13 +1221,12 @@ class _Report:
             accepted = (f"yes, decision {decision['id']}" if decision
                         else "yes" if att["state"] == "accepted" else "no")
             score = _number(check["score"]) if check and check.get("score") is not None else "none"
-            target = ("scoring target" if att["target_id"] == self.scoring["id"]
-                      else f"branch target {att['target_id']}")
             lines.append(f"| {_cell(att['instance'])} | {att['id']} | {att['revision']} | "
-                         f"{score} | {target} | {check['id'] if check else 'none'} | "
-                         f"{accepted} |")
+                         f"{score} | {_cell(self._label(att['target_id']))} | "
+                         f"{check['id'] if check else 'none'} | {accepted} |")
         lines.append("")
         lines += [self._score_sentence(), ""]
+        lines += self._uncovered()
         for att in verified:
             lines += self._verified_detail(att)
         return lines
@@ -968,12 +1244,47 @@ class _Report:
         how = (f"the {self.pack.aggregate} of the best verified score on each instance, where "
                f"{self.pack.better} is better" if self.pack else "the pack's aggregate of the "
                "best verified score on each instance")
-        fixed = ("It was fixed when the owner ended the run." if self.run.get("state") == "ended"
+        fixed = ("It was fixed when the owner ended the run." if self.ended
                  else "The run had not ended, so this is its score so far.")
         return (f"The run's score is {_number(score)}: {how}, from {holders}. It covers "
                 f"{_covering(coverage['covered'], coverage['instances'])} {self.run['tier']}. "
                 f"{fixed} Results on branch targets are reported beside the score, never in "
                 "it.")
+
+    def _uncovered(self) -> list[str]:
+        """Why each instance of the tier that has no verified result has none."""
+        best, score, _ = self._best()
+        if best is None or score is None or self.pack is None \
+                or self.run["tier"] not in self.pack.tiers():
+            return []
+        lines = []
+        for inst in self.pack.instances(self.run["tier"]):
+            if inst.id in best:
+                continue
+            routes = [a for a in self.attempts if a["instance"] == inst.id
+                      and a["target_id"] == self.scoring["id"]]
+            if not routes:
+                why = "no route was opened on it."
+            elif len(routes) == 1:
+                why = f"its route, attempt {routes[0]['id']}, {self._outcome(routes[0])}."
+            else:
+                listed = _and([f"attempt {a['id']} ({self._state(a['state'])[0]})"
+                               for a in routes])
+                why = f"its routes, {listed}, produced none."
+            lines.append(f"Instance {inst.id} has no verified result: {why}")
+        return [" ".join(lines), ""] if lines else []
+
+    def _outcome(self, att: dict[str, Any]) -> str:
+        """What became of an attempt, as the end of a sentence."""
+        state = att["state"]
+        if state == "open":
+            return ("was left open when the owner ended the run" if self.ended
+                    else "was still open when the export was taken")
+        return {"candidate": "had a candidate that was not checked",
+                "in_review": "was in review", "verified": "was verified",
+                "accepted": "was accepted", "refuted": "was refuted",
+                "known": "turned out to be known already", "closed": "was closed",
+                "expired": "expired"}.get(state, f"ended {state.replace('_', ' ')}")
 
     def _verified_detail(self, att: dict[str, Any]) -> list[str]:
         check = self._accepted_check(att)
@@ -986,7 +1297,7 @@ class _Report:
                   f"check {check['id'] if check else 'none'}. Its claim and candidate are "
                   "given under Routes tried.", ""]
         target = self.ledger.get("Target", att["target_id"])
-        lines += [*self._checker_lines(target), ""]
+        lines += [*self._checker_lines(target, f"attempt {att['id']} in What was verified"), ""]
         reviews = [r for r in self.ledger.query("Review", attempt_id=att["id"],
                                                 attempt_revision=att["revision"])]
         if reviews:
@@ -1021,37 +1332,50 @@ class _Report:
         if ended:
             lines += ["### Routes that ended without a result", ""]
             for att in ended:
-                lines += [f"#### Attempt {att['id']}: instance {att['instance']}, "
-                          f"{att['state']}", "",
+                name = self._state(att["state"])[0]
+                lines += [f"#### Attempt {att['id']}: instance {att['instance']}, {name}", "",
                           f"Its route was {self._quoted_inline(att['route'])}, on "
                           f"{self._target_words(att['target_id'])}.", "", *self._ending(att), ""]
         if checks:
             lines += ["### Checks that did not pass", ""]
             for check in checks:
                 att = self.ledger.get("Attempt", check["attempt_id"])
+                at = self.created_at.get(check["id"])
+                later = (" A later revision followed." if att["revision"] >
+                         check["attempt_revision"] else "")
                 lines += [f"#### Check {check['id']}: {self._verdict(check)}", "",
                           f"It checked revision {check['attempt_revision']} of attempt "
-                          f"{att['id']} (instance {att['instance']}), and sent the attempt "
-                          f"back to open. The attempt's state is now "
-                          f"{STATES.get(att['state'], (att['state'],))[0]}. The check's "
-                          "output:", ""]
+                          f"{att['id']} (instance {att['instance']}){_when(at)}, and sent the "
+                          f"attempt back to open.{later} The attempt's state is now "
+                          f"{self._state(att['state'])[0]}. The check's output:", ""]
                 lines += self._artifact(check.get("output_sha256"),
                                         f"the output of check {check['id']}")
                 lines.append("")
         if defects:
             lines += ["### Defects found", ""]
             for defect in defects:
+                at = self.created_at.get(defect["id"])
+                reproduced = ("The ledger service reproduced it." if defect.get("reproduced")
+                              else "The ledger service did not reproduce it.")
                 lines += [f"#### Defect {defect['id']}, against revision "
-                          f"{defect['attempt_revision']} of attempt {defect['attempt_id']}", ""]
-                lines += self._defect(defect, named=False)
+                          f"{defect['attempt_revision']} of attempt {defect['attempt_id']}", "",
+                          f"It was filed{_when(at)} by {self._filed_by(defect)}. {reproduced} "
+                          "Its trace and the output of its reproduction are given with attempt "
+                          f"{defect['attempt_id']} under Routes tried. Its root cause, as "
+                          "filed:", ""]
+                lines += self._record_text(defect["root_cause"],
+                                           f"Root cause of defect {defect['id']}",
+                                           f"the root cause of defect {defect['id']}")
+                lines.append("")
         if reviews:
             lines += ["### Reviews that failed", ""]
             for review in reviews:
+                at = self.created_at.get(review["id"])
                 lines += [f"#### Review {review['id']}, of revision {review['attempt_revision']} "
                           f"of attempt {review['attempt_id']}", "",
                           f"Referee {review['referee_id']} was asked to check "
-                          f"{self._quoted_inline(review['assigned_check'])}, and found that it "
-                          "does not hold.", ""]
+                          f"{self._quoted_inline(review['assigned_check'])}, and found{_when(at)} "
+                          "that it does not hold.", ""]
                 if review.get("evidence_artifact"):
                     lines += ["The referee's evidence:", ""]
                     lines += self._artifact(review["evidence_artifact"],
@@ -1069,7 +1393,9 @@ class _Report:
             return lines + ["The run opened no branch targets.", ""]
         for target in self.branches:
             relation = RELATIONS.get(target.get("relation"), "related to")
-            lines += [f"### Branch target {target['id']}", "", "Its question:", ""]
+            label = target_label(target)
+            at = self.created_at.get(target["id"])
+            lines += [f"### {_capital(label)}", "", f"It was opened{_when(at)}. Its question:", ""]
             lines += self._record_text(target["statement"],
                                        f"Statement of branch target {target['id']}",
                                        f"the statement of branch target {target['id']}")
@@ -1086,7 +1412,7 @@ class _Report:
             lines += ["", f"Its definition, with its specification, its checker's command and "
                           f"exit codes, and its fixtures, is in the export at "
                           f"{self._link(definition)}.", ""]
-            lines += [*self._checker_lines(target), ""]
+            lines += [*self._checker_lines(target, f"{label} in Branch targets"), ""]
             approval = next((d for d in self.decisions if d["action"] == "approve_branch"
                              and d.get("subject") == target["id"]), None)
             if approval:
@@ -1108,7 +1434,7 @@ class _Report:
                 score = (f", score {_number(check['score'])}"
                          if check and check.get("score") is not None else "")
                 lines.append(f"- attempt {att['id']}, instance {att['instance']}: "
-                             f"{att['state']}{score}")
+                             f"{self._state(att['state'])[0]}{score}")
             lines.append("")
         return lines
 
@@ -1116,38 +1442,40 @@ class _Report:
     def _usage(self) -> list[str]:
         lines = [USAGE, "",
                  "This section shows the tokens and the time the run's agents used, by role, as "
-                 "read from their transcripts. An agent's time is the span between the first "
-                 "and the last of its recorded messages.", ""]
+                 "read from their transcripts. Agent time is, for each agent, the span between "
+                 "the first and the last of its recorded messages, summed over the agents of a "
+                 "role; it overlaps when agents work in parallel, so it can be longer than the "
+                 "run took.", ""]
         records = self.ledger.query("Usage", run_id=self.run["id"])
         if not records:
             return lines + ["No usage was recorded for this run.", ""]
         tokens: dict[str, dict[str, int]] = {}
-        wall: dict[str, float] = {}
+        spans: dict[str, float] = {}
         for usage in records:
             by_type = tokens.setdefault(usage["role"], {})
             for kind, count in usage["tokens"].items():
                 by_type[kind] = by_type.get(kind, 0) + count
-            wall[usage["role"]] = wall.get(usage["role"], 0.0) + usage.get("wall_clock_s", 0.0)
+            spans[usage["role"]] = spans.get(usage["role"], 0.0) + usage.get("wall_clock_s", 0.0)
         known = [kind for kind, _ in TOKEN_COLUMNS]
         extra = sorted({kind for by_type in tokens.values() for kind in by_type} - set(known))
         columns = [*TOKEN_COLUMNS, *((kind, f"{kind.replace('_', ' ').capitalize()} tokens")
                                     for kind in extra)]
         roles = [r for r in ROLE_ORDER if r in tokens] + sorted(set(tokens) - set(ROLE_ORDER))
-        lines += ["| Role | " + " | ".join(name for _, name in columns) + " | Wall-clock time |",
+        lines += ["| Role | " + " | ".join(name for _, name in columns) + " | Agent time |",
                   "| --- |" + " --- |" * (len(columns) + 1)]
         for role in roles:
             counts = " | ".join(f"{tokens[role].get(kind, 0):,}" for kind, _ in columns)
-            lines.append(f"| {_cell(ROLE_NAMES.get(role, role))} | {counts} | "
-                         f"{_duration(wall[role])} |")
+            name = ROLE_NAMES.get(role, role.replace("_", " "))
+            lines.append(f"| {_cell(name)} | {counts} | {_duration(spans[role])} |")
         totals = " | ".join(f"{sum(t.get(kind, 0) for t in tokens.values()):,}"
                             for kind, _ in columns)
-        lines.append(f"| all roles | {totals} | {_duration(sum(wall.values()))} |")
+        lines.append(f"| all roles | {totals} | {_duration(sum(spans.values()))} |")
         return lines + [""]
 
     # ---- reproducing ------------------------------------------------------
     def _reproduce(self) -> list[str]:
         location = self.prefix.rstrip("/")
-        where = (f" The export directory of this report is {self._link(location + '/')}."
+        where = (f" The export directory of this report is [{location}/]({location}/)."
                  if location else "")
         lines = [REPRODUCE, "",
                  "This section says how to run the run's checks again from the export alone, "
@@ -1187,7 +1515,7 @@ class _Report:
 
     def _by_hand(self, check: dict[str, Any]) -> list[str]:
         if any(field not in check for field in REPLAYABLE):
-            return [EARLIER_VERSION[0].upper() + EARLIER_VERSION[1:] + ".", ""]
+            return [_capital(EARLIER_VERSION) + ".", ""]
         checker = artifact_name(check["checker_hash"])
         reads_heldout = "heldout" in placeholders(check["command_template"])
         argv = check_command(check, artifact_name(check["candidate_sha256"]), checker,
@@ -1210,8 +1538,9 @@ class _Report:
         branch = (f" This check's command and verdicts come from the branch definition in "
                   f"{self._link('branches/' + str(check['definition_hash']))}."
                   if check.get("definition_hash") else "")
-        lines += [f"When it was recorded, the check exited with code {check['exit_code']}, "
-                  f"which the checker's verdict map reads as "
+        at = self.created_at.get(check["id"])
+        lines += [f"When it was recorded{_when(at)}, the check exited with code "
+                  f"{check['exit_code']}, which the checker's verdict map reads as "
                   f"{VERDICT_NAMES.get(check['verdict'], check['verdict'])}{score}. The map "
                   f"reads exit codes as {mapping}; any other code, or output that is not one "
                   f"JSON object, is an error. The check was given "
