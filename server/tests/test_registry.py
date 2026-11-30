@@ -5,7 +5,7 @@ import shutil
 import pytest
 
 from arf.pack import PackError, tree_hash
-from arf.registry import DirectoryPacks, PackRegistry
+from arf.registry import PackRegistry
 
 TOY = pathlib.Path(__file__).resolve().parent / "fixtures" / "toy-pack"
 
@@ -36,7 +36,6 @@ def test_register_copies_the_tree(registry, source):
     assert copy.tree_hash() == digest
     assert registry.current("toy-pack").root == copy.root
     assert registry.source("toy-pack") == source
-    assert registry.names() == ["toy-pack"]
 
 
 def test_changed_pack_is_a_new_copy(registry, source):
@@ -49,7 +48,7 @@ def test_changed_pack_is_a_new_copy(registry, source):
 
 
 def test_invalid_pack_is_not_registered(registry, source, tmp_path):
-    registry.register(source)
+    first = registry.register(source)
     broken = tmp_path / "broken"
     shutil.copytree(TOY, broken)
     manifest = broken / "pack.toml"
@@ -57,7 +56,9 @@ def test_invalid_pack_is_not_registered(registry, source, tmp_path):
                         .replace('spec = "SPEC.md"', 'spec = "MISSING.md"'))
     with pytest.raises(PackError):
         registry.register(broken)
-    assert registry.names() == ["toy-pack"]
+    assert registry.current("toy-pack").root == first.root
+    with pytest.raises(KeyError):
+        registry.current("other")
 
 
 def test_unknown_names_raise_key_error(registry, source):
@@ -76,22 +77,13 @@ def test_tree_hash_covers_every_file(source):
     assert tree_hash(source) != before
 
 
-def test_directory_packs_read_from_disk(source):
-    packs = DirectoryPacks(source.parent)
-    assert packs.names() == ["toy-pack"]
-    assert packs.current("toy-pack").root == packs.source("toy-pack") == source
-    (source / "SPEC.md").write_text("edited")
-    assert packs.at("toy-pack", "0" * 64).spec_path.read_text() == "edited"
-    with pytest.raises(KeyError):
-        packs.current("other")
-
-
 def test_a_named_pipe_in_a_pack_is_refused_without_waiting(registry, source):
     import os
     os.mkfifo(source / "fixtures" / "pipe")
     with pytest.raises(PackError, match="cannot be copied"):
         registry.register(source)
-    assert registry.names() == []
+    with pytest.raises(KeyError):
+        registry.current("toy-pack")
 
 
 def test_copy_keeps_which_files_are_executable(registry, source):

@@ -95,36 +95,3 @@ class PackRegistry:
                 raise KeyError(f"{name!r} is not a pack name")
             return self.sources / name
         return Path(self._record(name)["source"])
-
-    def names(self) -> list[str]:
-        if not self.root.is_dir():
-            return []
-        return sorted(p.name for p in self.root.iterdir() if (p / "current.json").is_file())
-
-
-class DirectoryPacks:
-    """Packs read directly from a directory of pack directories, with no copies.
-    `at` returns the pack as it is on disk, whatever hash is asked for."""
-
-    def __init__(self, root: str | Path) -> None:
-        self.root = Path(root)
-
-    def _dir(self, name: str) -> Path:
-        path = self.root / name
-        if not (_is_name(name) and (path / "pack.toml").is_file()):
-            raise KeyError(f"no pack named {name!r} in {self.root}")
-        return path
-
-    def current(self, name: str) -> Pack:
-        return load_pack(self._dir(name))
-
-    def at(self, name: str, tree_hash: str) -> Pack:
-        return load_pack(self._dir(name))
-
-    def source(self, name: str) -> Path:
-        return self._dir(name)
-
-    def names(self) -> list[str]:
-        if not self.root.is_dir():
-            return []
-        return sorted(p.name for p in self.root.iterdir() if (p / "pack.toml").is_file())

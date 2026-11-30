@@ -26,7 +26,6 @@ from .crosscheck import cross_check
 from .ledger import guards
 from .pack import (Branch, Pack, PackError, aggregate, load_branch, load_pack, placeholders,
                    tree_hash)
-from .registry import PackRegistry
 from .report import write as write_report
 from .selftest import run_fixtures
 from .verifier import CheckerTampered, CheckOutcome, run_check, run_reproduce
@@ -118,9 +117,8 @@ def _still_open(run: dict[str, Any]) -> None:
 
 
 class LedgerService:
-    """`packs` is a PackRegistry, or a DirectoryPacks where no copies are needed:
-    anything with `current`, `at`, `source` and `names`. `project_dir` is the
-    directory a relative branch definition path is taken from."""
+    """`packs` is the service's PackRegistry. `project_dir` is the directory a
+    relative branch definition path is taken from."""
 
     def __init__(self, ledger, packs, clock: Callable[[], float] = time.time,
                  project_dir: Path | None = None) -> None:
@@ -265,10 +263,7 @@ class LedgerService:
         return out
 
     def _project_pack(self, name: str) -> Pack:
-        """The pack as it now is in the project: the registry's source for
-        it, or the pack itself where packs are read in place."""
-        if not isinstance(self.packs, PackRegistry):
-            return self.pack(name)
+        """The pack as it now is in the project: the registry's source for it."""
         _require(isinstance(name, str) and name not in ("", ".", "..")
                  and Path(name).name == name, f"{name!r} is not a pack name")
         try:
@@ -297,8 +292,6 @@ class LedgerService:
 
     def _register(self, pack: Pack) -> Pack:
         """The service's copy of `pack`, registered as the current one."""
-        if not isinstance(self.packs, PackRegistry):
-            return pack
         try:
             return self.packs.register(pack.root)
         except PackError as exc:
