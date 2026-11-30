@@ -60,7 +60,6 @@ def _quote(segment: str) -> str:
 
 class CyodaClient:
     PAGE_SIZE = 100  # entities per page when listing
-    AUDIT_PAGE_SIZE = 1000
     RENEW_BEFORE_S = 60  # renew a token this long before it expires
 
     def __init__(self, base_url: str, tenant: str, client_id: str, client_secret: str) -> None:
@@ -151,18 +150,6 @@ class CyodaClient:
                 return entities
             page += 1
 
-    def audit(self, entity_id: str) -> list[dict[str, Any]]:
-        """Every audit event of the entity, newest first."""
-        events: list[dict[str, Any]] = []
-        params: dict[str, Any] = {"limit": self.AUDIT_PAGE_SIZE}
-        while True:
-            answer = self.request("GET", f"/audit/entity/{_quote(entity_id)}", params=params)
-            events.extend(answer["items"])
-            pagination = answer.get("pagination") or {}
-            if not pagination.get("hasNext"):
-                return events
-            params["cursor"] = pagination["nextCursor"]
-
     # ---- edge messages ------------------------------------------------
     def create_message(self, subject: str, payload: Any, metadata: dict[str, Any]) -> str:
         """Store `payload` as an edge message with flat `metadata`, and return
@@ -174,6 +161,3 @@ class CyodaClient:
     def get_message(self, message_id: str) -> dict[str, Any]:
         """The message: its `header`, `metaData` and `content`."""
         return self.request("GET", f"/message/{_quote(message_id)}")
-
-    def delete_message(self, message_id: str) -> None:
-        self.request("DELETE", f"/message/{_quote(message_id)}")

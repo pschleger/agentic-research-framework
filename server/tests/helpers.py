@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 import pytest
 from mcp.client.session import ClientSession
@@ -26,6 +27,27 @@ from arf.ledger import Actor, FileLedger
 
 # (C): tests that run a local cyoda-go instance.
 needs_cyoda = pytest.mark.skipif(shutil.which("cyoda") is None, reason="cyoda is not on PATH")
+
+# The prefix of the ledger's tool names as Claude Code's hooks see them.
+TOOL_PREFIX = "mcp__plugin_arf_ledger__"
+
+
+def cyoda_audit(client, entity_id):
+    """Every audit event cyoda-go holds for the entity, newest first."""
+    events, params = [], {"limit": 1000}
+    while True:
+        answer = client.request("GET", f"/audit/entity/{urllib.parse.quote(entity_id, safe='')}",
+                                params=params)
+        events.extend(answer["items"])
+        pagination = answer.get("pagination") or {}
+        if not pagination.get("hasNext"):
+            return events
+        params["cursor"] = pagination["nextCursor"]
+
+
+def delete_message(client, message_id):
+    """Delete an edge message from cyoda-go."""
+    client.request("DELETE", f"/message/{urllib.parse.quote(message_id, safe='')}")
 
 
 def free_ports(count: int) -> list[int]:

@@ -17,8 +17,6 @@ from .ledger import Actor, GuardError
 from .project import Project
 from .service import LedgerService, ask_the_owner
 
-# The prefix of the ledger's tool names as Claude Code's hooks see them.
-TOOL_PREFIX = "mcp__plugin_arf_ledger__"
 # The plugin's agent types and the role each acts in.
 ROLE_OF_AGENT_TYPE = {
     "arf:worker": "worker",

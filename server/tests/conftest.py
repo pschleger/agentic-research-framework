@@ -35,7 +35,7 @@ def packs_root(tmp_path):
 def registry(tmp_path, packs_root):
     """The service's registry, with every pack in `packs_root` registered (other
     fixture directories, such as transcripts, are not packs)."""
-    packs = PackRegistry(tmp_path / "data")
+    packs = PackRegistry(tmp_path / "data", sources=packs_root)
     for source in sorted(packs_root.iterdir()):
         if (source / "pack.toml").is_file():
             packs.register(source)

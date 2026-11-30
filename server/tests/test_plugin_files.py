@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from arf.service import ENTITLED
-from arf.tools import OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOL_PREFIX
+from arf.tools import OWNER_TOOLS, ROLE_OF_AGENT_TYPE
+from helpers import TOOL_PREFIX
 
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent.parent

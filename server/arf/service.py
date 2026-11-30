@@ -268,7 +268,7 @@ class LedgerService:
                  and Path(name).name == name, f"{name!r} is not a pack name")
         try:
             source = self.packs.source(name)
-            if self.packs.sources is not None and not (source / "pack.toml").is_file():
+            if not (source / "pack.toml").is_file():
                 raise GuardError(self._no_such_pack(name))
             return load_pack(source)
         except KeyError as exc:

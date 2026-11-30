@@ -14,10 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from arf.tools import TOOL_PREFIX
 
-from helpers import (EVEN, EVEN_CHECKER, TOY_COMMAND, StdioServer, branch_definition,
-                     needs_cyoda, path_without_cyoda, run_hook)
+from helpers import (EVEN, EVEN_CHECKER, TOOL_PREFIX, TOY_COMMAND, StdioServer,
+                     branch_definition, needs_cyoda, path_without_cyoda, run_hook)
 
 TRANSCRIPTS = Path(__file__).resolve().parents[1] / "fixtures" / "transcripts"
 # The usage in the fixture transcripts, as the service reads it.

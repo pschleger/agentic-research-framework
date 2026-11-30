@@ -18,8 +18,8 @@ def source(tmp_path):
 
 
 @pytest.fixture
-def registry(tmp_path):
-    return PackRegistry(tmp_path / "data")
+def registry(tmp_path, source):
+    return PackRegistry(tmp_path / "data", sources=source.parent)
 
 
 def files(root):
@@ -63,7 +63,7 @@ def test_invalid_pack_is_not_registered(registry, source, tmp_path):
 
 def test_unknown_names_raise_key_error(registry, source):
     registry.register(source)
-    for call in (lambda: registry.current("other"), lambda: registry.source("other"),
+    for call in (lambda: registry.current("other"),
                  lambda: registry.at("other", tree_hash(source)),
                  lambda: registry.at("toy-pack", "0" * 64),
                  lambda: registry.current("../toy-pack")):

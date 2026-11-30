@@ -25,14 +25,13 @@ def _is_name(name: object) -> bool:
 
 class PackRegistry:
     """Registered packs under `<data_dir>/packs/<name>/<tree_hash>/`, with
-    `<data_dir>/packs/<name>/current.json` naming the source directory and the
-    hash of the current copy. With `sources`, the directory packs are read
-    from, the source of a pack is `<sources>/<name>` whether or not it has
-    been registered."""
+    `<data_dir>/packs/<name>/current.json` naming the hash of the current
+    copy. `sources` is the directory packs are read from: the source of a
+    pack is `<sources>/<name>` whether or not it has been registered."""
 
-    def __init__(self, data_dir: str | Path, sources: str | Path | None = None) -> None:
+    def __init__(self, data_dir: str | Path, sources: str | Path) -> None:
         self.root = Path(data_dir) / "packs"
-        self.sources = Path(sources) if sources is not None else None
+        self.sources = Path(sources)
 
     def _home(self, name: str) -> Path:
         if not _is_name(name):
@@ -72,8 +71,7 @@ class PackRegistry:
             shutil.rmtree(staging, ignore_errors=True)
         record = home / "current.json"
         partial = home / "current.json.partial"
-        partial.write_text(json.dumps({"source": str(source), "tree_hash": digest}),
-                           encoding="utf-8")
+        partial.write_text(json.dumps({"tree_hash": digest}), encoding="utf-8")
         os.replace(partial, record)
         return load_pack(copy)
 
@@ -88,10 +86,7 @@ class PackRegistry:
         return load_pack(copy)
 
     def source(self, name: str) -> Path:
-        """The project directory of the pack: under `sources`, or the one its
-        current copy was registered from."""
-        if self.sources is not None:
-            if not _is_name(name):
-                raise KeyError(f"{name!r} is not a pack name")
-            return self.sources / name
-        return Path(self._record(name)["source"])
+        """The project directory of the pack, under `sources`."""
+        if not _is_name(name):
+            raise KeyError(f"{name!r} is not a pack name")
+        return self.sources / name

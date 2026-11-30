@@ -20,7 +20,7 @@ from arf.ledger import guards
 from arf.ledger.interface import ATTEMPT_STATES, KINDS, TARGET_STATES
 import arf.cyoda.instance as instance_module
 from arf.cyoda.instance import _in_use
-from helpers import free_ports, needs_cyoda
+from helpers import cyoda_audit, delete_message, free_ports, needs_cyoda
 
 pytestmark = needs_cyoda
 
@@ -107,7 +107,7 @@ def test_create_get_update_and_transition(cyoda):
     client.update(entity, attempt(state="candidate"), transition="to_candidate")
     found = client.get(entity)
     assert found["meta"]["state"] == "candidate" and found["data"] == attempt(state="candidate")
-    made = [e["data"]["transition"] for e in client.audit(entity)
+    made = [e["data"]["transition"] for e in cyoda_audit(client, entity)
             if e.get("eventType") == "TRANSITION_MAKE"]
     assert made == ["to_candidate"]
 
@@ -215,7 +215,7 @@ def test_edge_message_round_trips(cyoda):
     stored = client.get_message(message)
     assert stored["content"] == payload
     assert stored["metaData"] == {"ledger_id": "event-1", "chunk": 0}
-    client.delete_message(message)
+    delete_message(client, message)
     with pytest.raises(CyodaError) as missing:
         client.get_message(message)
     assert missing.value.status == 404

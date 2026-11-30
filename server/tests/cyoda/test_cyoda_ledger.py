@@ -13,7 +13,8 @@ from arf.ledger import GuardError
 from arf.ledger.eventstore import ChainError
 from arf.ledger.interface import KINDS
 from arf.service import SERVICE, LedgerService
-from helpers import CA1, COORD, OWNER, W1, needs_cyoda, toy_run
+from helpers import (CA1, COORD, OWNER, W1, cyoda_audit, delete_message, needs_cyoda,
+                     toy_run)
 
 pytestmark = needs_cyoda
 
@@ -82,7 +83,7 @@ def assert_follows(client, led, kind, ledger_id):
 
 
 def made_transitions(client, entity):
-    return [e["data"]["transition"] for e in reversed(client.audit(entity["meta"]["id"]))
+    return [e["data"]["transition"] for e in reversed(cyoda_audit(client, entity["meta"]["id"]))
             if e.get("eventType") == "TRANSITION_MAKE"]
 
 
@@ -345,7 +346,7 @@ def test_12_mib_claim_round_trips(client, tmp_path):
 
 def test_missing_chunk_is_reported(client, tmp_path):
     populate(open_ledger(client, tmp_path, chunk_threshold=1000), claim="y" * 5000)
-    client.delete_message(event_entity(client, 3)["data"]["chunks"][1])
+    delete_message(client, event_entity(client, 3)["data"]["chunks"][1])
     with pytest.raises(ChainError, match="chunk"):
         open_ledger(client, tmp_path)
 
