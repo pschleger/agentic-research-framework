@@ -1104,7 +1104,11 @@ class _Report:
         except KeyError:
             return None
 
-    def _ending(self, att: dict[str, Any]) -> list[str]:
+    def _ending(self, att: dict[str, Any], quoted: set[str] | None = None) -> list[str]:
+        """How an attempt ended. Under Routes tried (`quoted` None) a
+        refutation refers to its defects, which are described above it; under
+        What did not work it quotes their root causes, and adds the defects to
+        `quoted` so that the section quotes each one once."""
         state = att["state"]
         move = self._ending_move(att)
         evidence = dict(move["evidence"]) if move else {}
@@ -1163,9 +1167,18 @@ class _Report:
                                                     attempt_revision=att["revision"])
                        if d.get("reproduced")]
             named = _and([f"defect {d['id']}" for d in defects]) or "a reproduced defect"
-            lines = [f"{who} refuted it{at} on {named}, which the ledger service reproduced "
-                     f"against revision {att['revision']}. The root cause is quoted with the "
-                     "defect, under Routes tried."]
+            reproduced = (f"{who} refuted it{at} on {named}, which the ledger service "
+                          f"reproduced against revision {att['revision']}.")
+            if quoted is None:
+                return [f"{reproduced} The defect is described above, with its root cause."]
+            lines = [f"{reproduced} Its root cause, as filed:"]
+            for defect in defects:
+                if defect["id"] in quoted:
+                    continue
+                quoted.add(defect["id"])
+                lines += ["", *self._record_text(defect["root_cause"],
+                                                 f"Root cause of defect {defect['id']}",
+                                                 f"the root cause of defect {defect['id']}")]
             return lines + self._more_evidence(evidence)
         if state == "expired":
             when = (f" at {_utc(att['expires_at'])}" if att.get("expires_at") is not None
@@ -1358,6 +1371,7 @@ class _Report:
                  "defects found in candidates, and the reviews that failed. A failure on "
                  "record tells the next person what was tried and why it did not hold.", ""]
         ended = [a for a in self.attempts if a["state"] in ENDED_WITHOUT_RESULT]
+        quoted: set[str] = set()  # defects whose root cause this section has quoted
         checks = [c for a in self.attempts for c in self.ledger.query("CheckRun",
                                                                       attempt_id=a["id"])
                   if c["verdict"] != "accepted"]
@@ -1376,7 +1390,8 @@ class _Report:
                 name = self._state(att["state"])[0]
                 lines += [f"#### Attempt {att['id']}: instance {att['instance']}, {name}", "",
                           f"Its route was {self._quoted_inline(att['route'])}, on "
-                          f"{self._target_words(att['target_id'])}.", "", *self._ending(att), ""]
+                          f"{self._target_words(att['target_id'])}.", "",
+                          *self._ending(att, quoted), ""]
         if checks:
             lines += ["### Checks that did not pass", ""]
             for check in checks:
@@ -1401,8 +1416,19 @@ class _Report:
                 lines += [f"#### Defect {defect['id']}, against revision "
                           f"{defect['attempt_revision']} of attempt {defect['attempt_id']}", "",
                           f"It was filed{_when(at)} by {self._filed_by(defect)}. {reproduced} "
-                          "Its root cause, its trace and the output of its reproduction are "
-                          f"given with attempt {defect['attempt_id']} under Routes tried.", ""]
+                          "Its trace and the output of its reproduction are given with attempt "
+                          f"{defect['attempt_id']} under Routes tried."]
+                if defect["id"] in quoted:
+                    lines[-1] += (" Its root cause is quoted above, where the refutation of "
+                                  f"attempt {defect['attempt_id']} is explained.")
+                    lines.append("")
+                else:
+                    quoted.add(defect["id"])
+                    lines[-1] += " Its root cause, as filed:"
+                    lines += ["", *self._record_text(defect["root_cause"],
+                                                     f"Root cause of defect {defect['id']}",
+                                                     f"the root cause of defect "
+                                                     f"{defect['id']}"), ""]
         if reviews:
             lines += ["### Reviews that failed", ""]
             for review in reviews:

@@ -135,10 +135,21 @@ def test_failures_are_reported_with_their_evidence(toy, review):
     (refuted,) = svc.ledger.query("Attempt", run_id=run_id, state="refuted")
     (defect,) = svc.ledger.query("Defect", attempt_id=refuted["id"])
     assert f"Attempt {refuted['id']}" in failed and "refuted" in failed
-    assert f"Defect {defect['id']}" in failed and f"defect {defect['id']}" in failed
-    # The root cause is quoted once, with the defect under Routes tried.
-    assert render(dest).count(f"> {defect['root_cause']}") == 1
-    assert f"> {defect['root_cause']}" in section(render(dest), "Routes tried")
+    assert f"> {defect['root_cause']}" in failed and f"defect {defect['id']}" in failed
+    # Quoted where the defect is first described, and once where its failure
+    # is explained; Defects found refers back.
+    assert section(render(dest), "Routes tried").count(f"> {defect['root_cause']}") == 1
+    assert failed.count(f"> {defect['root_cause']}") == 1
+    defects_found = failed[failed.index("### Defects found"):]
+    assert f"> {defect['root_cause']}" not in defects_found
+
+
+def test_a_defect_that_refuted_nothing_is_explained_under_defects_found(counter):
+    svc, _, dest, _, bad = counter
+    (defect,) = svc.ledger.query("Defect", attempt_id=bad)
+    failed = section(render(dest), "What did not work")
+    defects_found = failed[failed.index("### Defects found"):]
+    assert defects_found.count(f"> {defect['root_cause']}") == 1
 
 
 def test_nothing_is_shortened(svc, tmp_path):
