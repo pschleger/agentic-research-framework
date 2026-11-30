@@ -23,7 +23,7 @@ from typing import Any, Callable, Mapping, Sequence
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
 from .ledger import guards
-from .pack import Branch, Pack, PackError, load_branch, load_pack, tree_hash
+from .pack import Branch, Pack, PackError, load_branch, load_pack, placeholders, tree_hash
 from .registry import PackRegistry
 from .selftest import run_fixtures
 from .verifier import CheckerTampered, CheckOutcome, run_check, run_reproduce
@@ -913,6 +913,13 @@ class LedgerService:
             return None
         return self.packs.source(pack.name) / pack.heldout
 
+    def _heldout_hash(self, pack: Pack, command: list[str]) -> dict[str, str]:
+        """`heldout_hash`, the tree hash of the held-out directory as a check
+        under `command` reads it, for a command that uses `{heldout}`."""
+        if "heldout" not in placeholders(command):
+            return {}
+        return {"heldout_hash": tree_hash(self._heldout(pack))}
+
     def _run_checker(self, att: dict[str, Any],
                      candidate: bytes) -> tuple[CheckOutcome, Pack, dict[str, Any]]:
         """The outcome of the frozen checker on `candidate`, with the pack as
@@ -976,8 +983,9 @@ class LedgerService:
             "command_template": list(checker["command"]), "params": params,
             "pack": run["pack"], "pack_hash": run["pack_hash"],
             "definition_hash": target.get("definition_hash"),
-            "exit_codes": dict(checked.exit_codes), "timeout_s": self.check_timeout,
-            "timed_out": outcome.timed_out}, SERVICE)
+            "exit_codes": dict(checked.exit_codes), "score_field": checked.score_field,
+            "timeout_s": self.check_timeout, "timed_out": outcome.timed_out,
+            **self._heldout_hash(checked, checker["command"])}, SERVICE)
 
         result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
                   "checkrun_id": checkrun_id, "summary": outcome.summary,

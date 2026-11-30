@@ -13,11 +13,11 @@ from arf.cyoda.ledger import CyodaLedger
 from arf.ledger import ChainError, FileLedger
 from arf.ledger.eventstore import event_hash
 from arf.project import Project
-from arf.replay import main, replay
+from arf.replay import ExportRefused, main, replay
 from arf.service import LedgerService
 
-from helpers import (COORD, OWNER, W1, W2, W3, decided, even_drafts, frozen_run, needs_cyoda,
-                     open_branch, submitted, work)
+from helpers import (COORD, OWNER, W1, W2, W3, decided, even_drafts, freeze_toy, frozen_run,
+                     needs_cyoda, open_branch, submitted, work)
 
 
 def recorded_run(svc):
@@ -78,12 +78,21 @@ def outcomes(results):
     return [r.outcome for r in results]
 
 
+def shown(verdict, score):
+    return verdict if score is None else f"{verdict} (score {score})"
+
+
 def test_every_check_is_reproduced(exported, project, capsys):
     results = replay(exported)
     assert outcomes(results) == ["reproduced"] * 4
     assert [r.verdict_then for r in results] == [
         "accepted", "unmet", "accepted", "rejected_with_counterexample"]
     assert [r.verdict_now for r in results] == [r.verdict_then for r in results]
+    assert [(r.instance, r.revision, r.target) for r in results] == [
+        ("i1", 1, "scoring target"), ("i1", 1, "scoring target"),
+        ("i1", 2, "scoring target"), ("i3", 1, "scoring target")]
+    assert [r.score_then for r in results] == [7, 12, 6, None]
+    assert [r.score_now for r in results] == [r.score_then for r in results]
 
     index = json.loads((exported / "export.json").read_text())
     events = read_events(exported)
@@ -103,7 +112,70 @@ def test_every_check_is_reproduced(exported, project, capsys):
 
     assert main([str(exported)]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert len(out) == 5 and out[-1] == "4 reproduced, 0 different, 0 could not be run"
+    lines = [f"{r.attempt_id} revision {r.revision}, instance {r.instance}, scoring target: "
+             f"{shown(r.verdict_then, r.score_then)} when recorded, "
+             f"{shown(r.verdict_now, r.score_now)} now \u2014 reproduced [{r.checkrun_id}]"
+             for r in results]
+    assert out == [f"Run {index['run_id']}, pack toy-pack, tier smoke: open", *lines,
+                   "4 reproduced, 0 different, 0 could not be run"]
+
+
+def test_header_names_an_ended_run_with_its_score(project, tmp_path, capsys):
+    svc = project.open()
+    run_id = recorded_run(svc)
+    svc.end_run(OWNER, run_id, decided("end the run"))
+    svc.export(COORD, run_id, tmp_path / "export")
+    assert main([str(tmp_path / "export")]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f"Run {run_id}, pack toy-pack, tier smoke: ended, final score 6 covering 1 of 2 "
+        "instances")
+
+
+def test_run_without_checks_says_so(project, tmp_path, capsys):
+    svc = project.open()
+    run_id = frozen_run(svc)["run_id"]
+    svc.export(COORD, run_id, tmp_path / "export")
+    assert replay(tmp_path / "export") == []
+    assert main([str(tmp_path / "export")]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:] == [f"Run {run_id} records no checks, so there is nothing to run again."]
+
+
+def test_truncated_event_log_is_refused(exported, tmp_path, capsys):
+    copy = tmp_path / "copy"
+    shutil.copytree(exported, copy)
+    events = read_events(copy)
+    last = max(n for n, e in enumerate(events) if e["kind"] == "CheckRun")
+    write_events(copy, events[:last])
+    with pytest.raises(ExportRefused, match=f"{last} events.*records {len(events)}"):
+        replay(copy)
+    assert main([str(copy)]) == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_export_naming_a_run_not_in_the_log_is_refused(exported, tmp_path):
+    copy = tmp_path / "copy"
+    shutil.copytree(exported, copy)
+    events = read_events(copy)
+    first_run = next(n for n, e in enumerate(events) if e["kind"] == "Run")
+    write_events(copy, events[:first_run])
+    index = json.loads((copy / "export.json").read_text())
+    (copy / "export.json").write_text(json.dumps({**index, "events": first_run}))
+    with pytest.raises(ExportRefused, match=f"{index['run_id']}.*not in the event log"):
+        replay(copy)
+    assert main([str(copy)]) == 2
+
+
+def test_log_that_breaks_the_ledger_rules_is_refused(exported, tmp_path, capsys):
+    copy = tmp_path / "copy"
+    shutil.copytree(exported, copy)
+    events = read_events(copy)
+    next(e for e in events if e["kind"] == "CheckRun")["actor"]["role"] = "worker"
+    write_events(copy, rechained(events))
+    with pytest.raises(ExportRefused, match="ledger's rules"):
+        replay(copy)
+    assert main([str(copy)]) == 2
+    assert len(capsys.readouterr().err.strip().splitlines()) == 1
 
 
 def test_installed_command_replays_an_export(exported):
@@ -113,8 +185,10 @@ def test_installed_command_replays_an_export(exported):
     assert out.returncode == 0, out.stderr
     listed = json.loads(out.stdout)
     assert [r["outcome"] for r in listed] == ["reproduced"] * 4
-    assert set(listed[0]) == {"checkrun_id", "attempt_id", "verdict_then", "verdict_now",
-                              "outcome", "detail"}
+    assert list(listed[0]) == ["checkrun_id", "attempt_id", "verdict_then", "verdict_now",
+                               "outcome", "detail", "instance", "revision", "target",
+                               "score_then", "score_now"]
+    assert listed[0]["score_now"] == 7
 
 
 def test_export_replaces_an_earlier_one(exported, project):
@@ -149,8 +223,8 @@ def test_altered_candidate_is_reported(exported, project):
     results = replay(exported)
     assert outcomes(results) == ["could_not_run", "reproduced", "reproduced", "reproduced"]
     assert results[0].checkrun_id == first["id"] and results[0].verdict_now is None
-    assert results[0].detail == ("the candidate file in the export does not match the hash "
-                                 "recorded for it")
+    assert results[0].detail == (f"the candidate file in the export, artifacts/{sha[:2]}/{sha}, "
+                                 "does not match the hash recorded for it")
 
 
 def test_altered_checker_is_reported(exported, project):
@@ -159,7 +233,25 @@ def test_altered_checker_is_reported(exported, project):
     path.write_bytes(path.read_bytes() + b"# edited\n")
     results = replay(exported)
     assert outcomes(results) == ["could_not_run"] * 4
-    assert "checker file in the export does not match" in results[0].detail
+    assert results[0].detail == (f"the checker file in the export, artifacts/{sha[:2]}/{sha}, "
+                                 "does not match the hash recorded for it")
+
+
+def test_missing_pack_copy_is_named(exported, project):
+    run = project.service.ledger.query("Run")[0]
+    shutil.rmtree(exported / "packs")
+    results = replay(exported)
+    assert outcomes(results) == ["could_not_run"] * 4
+    assert results[0].detail == (
+        f"the pack copy {run['pack']} {run['pack_hash']} is not in the export: "
+        f"packs/{run['pack']}/{run['pack_hash']} does not exist")
+
+
+def test_missing_candidate_says_it_does_not_exist(exported, project):
+    sha = project.service.ledger.query("CheckRun")[0]["candidate_sha256"]
+    (exported / "artifacts" / sha[:2] / sha).unlink()
+    assert replay(exported)[0].detail == (
+        f"the candidate file is not in the export: artifacts/{sha[:2]}/{sha} does not exist")
 
 
 def edited_first_check(exported, tmp_path, edit):
@@ -180,15 +272,36 @@ def test_checker_that_now_disagrees_is_different(exported, tmp_path, capsys):
     assert outcomes(results) == ["different", "reproduced", "reproduced", "reproduced"]
     assert (results[0].verdict_then, results[0].verdict_now) == ("accepted", "unmet")
     assert main([str(copy)]) == 1
-    out = capsys.readouterr().out
-    assert "different" in out and "accepted" in out and "unmet" in out
+    out = capsys.readouterr().out.splitlines()
+    assert out[1].endswith(f"accepted (score 7) when recorded, unmet (score 7) now "
+                           f"\u2014 different [{results[0].checkrun_id}]")
+
+
+def test_changed_score_with_the_same_verdict_is_different(exported, tmp_path):
+    results = replay(edited_first_check(exported, tmp_path, lambda data: data.update(score=8)))
+    assert outcomes(results) == ["different", "reproduced", "reproduced", "reproduced"]
+    assert (results[0].score_then, results[0].score_now) == (8, 7)
+    assert results[0].detail == "accepted with score 8 when recorded, accepted with score 7 now"
+
+
+def test_check_without_a_recorded_score_compares_verdicts(exported, tmp_path):
+    results = replay(edited_first_check(exported, tmp_path,
+                                        lambda data: data.update(score=None)))
+    assert outcomes(results) == ["reproduced"] * 4
+
+
+def test_error_in_one_check_is_reported_for_that_check(exported, tmp_path):
+    results = replay(edited_first_check(exported, tmp_path,
+                                        lambda data: data.update(params=["beat", 10])))
+    assert outcomes(results) == ["could_not_run", "reproduced", "reproduced", "reproduced"]
+    assert results[0].detail.startswith("this check could not be run again: ")
 
 
 def test_check_that_timed_out_and_now_completes_is_different(exported, tmp_path):
     results = replay(edited_first_check(exported, tmp_path,
                                         lambda data: data.update(timed_out=True)))
     assert outcomes(results) == ["different", "reproduced", "reproduced", "reproduced"]
-    assert "timed out when recorded" in results[0].detail
+    assert "timed out" in results[0].detail and " when recorded (took " in results[0].detail
 
 
 def test_check_that_timed_out_and_times_out_again_is_reproduced(exported, tmp_path):
@@ -227,7 +340,8 @@ def test_check_recorded_before_replay_could_not_be_run(exported, tmp_path):
     results = replay(edited_first_check(exported, tmp_path,
                                         lambda data: data.pop("command_template")))
     assert outcomes(results) == ["could_not_run", "reproduced", "reproduced", "reproduced"]
-    assert "predates replayable checks" in results[0].detail
+    assert results[0].detail == ("this check was recorded by an earlier version of the "
+                                 "framework, which did not keep what is needed to run it again")
 
 
 def test_without_its_index_every_check_in_the_log_is_replayed(project, tmp_path):
@@ -289,3 +403,66 @@ def test_export_from_cyoda_replays(new_tenant, registry, packs_root, tmp_path):
     audit.replay(read_events(dest))
     assert audit.export() == svc.ledger.export()
     assert outcomes(replay(dest)) == ["reproduced"] * 4
+
+
+HELD_CHECKER = b"""import argparse, json, pathlib, re, sys
+parser = argparse.ArgumentParser()
+parser.add_argument("--beat", type=int, required=True)
+parser.add_argument("--floor", type=int, required=True)
+parser.add_argument("--heldout", required=True)
+parser.add_argument("--candidate", required=True)
+opts = parser.parse_args()
+raw = open(opts.candidate, "rb").read()
+if not re.fullmatch(rb"-?[0-9]+\\n?", raw):
+    print(json.dumps({"verdict": "malformed"}))
+    sys.exit(3)
+n = int(raw)
+limit = int((pathlib.Path(opts.heldout) / "limit.txt").read_text())
+print(json.dumps({"score": n}))
+sys.exit(0 if opts.floor <= n < min(opts.beat, limit) else 1)
+"""
+
+
+def held_pack(packs_root, heldout):
+    """A copy of the toy pack whose checker also reads held-out data, kept in
+    `heldout` outside the pack."""
+    pack = packs_root / "held-pack"
+    shutil.copytree(packs_root / "toy-pack", pack)
+    manifest = (pack / "pack.toml").read_text()
+    manifest = manifest.replace('name = "toy-pack"', 'name = "held-pack"').replace(
+        '"--floor", "{floor}",', '"--floor", "{floor}", "--heldout", "{heldout}",')
+    (pack / "pack.toml").write_text(manifest + f'\n[heldout]\npath = "{heldout}"\n')
+    (pack / "checker.py").write_bytes(HELD_CHECKER)
+    heldout.mkdir()
+    (heldout / "limit.txt").write_text("9\n")
+
+
+def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):
+    heldout = tmp_path / "heldout"
+    held_pack(packs_root, heldout)
+    svc = project.open()
+    run = svc.start_run(OWNER, "held-pack", "smoke", "autonomous", decided("start the run"))
+    freeze_toy(svc, run["target_id"], "held-pack")
+    assert svc.request_check(COORD, work(svc, run, "i1", W1, b"8"))["verdict"] == "accepted"
+    assert svc.request_check(COORD, work(svc, run, "i1", W2, b"9"))["verdict"] == "unmet"
+    dest = tmp_path / "export"
+    svc.export(COORD, run["run_id"], dest)
+    recorded = svc.ledger.query("CheckRun")[0]["heldout_hash"]
+
+    assert outcomes(replay(dest, heldout=heldout)) == ["reproduced", "reproduced"]
+    assert main([str(dest), "--heldout", str(heldout)]) == 0
+
+    without = replay(dest)
+    assert outcomes(without) == ["could_not_run"] * 2
+    assert without[0].detail == (
+        "this check reads the pack's held-out data, which an export does not carry; run again "
+        f"with --heldout DIR pointing at that data (tree hash {recorded})")
+
+    wrong = tmp_path / "other"
+    wrong.mkdir()
+    (wrong / "limit.txt").write_text("100\n")
+    results = replay(dest, heldout=wrong)
+    assert outcomes(results) == ["could_not_run"] * 2
+    assert "does not match" in results[0].detail and str(wrong) in results[0].detail
+    missing = replay(dest, heldout=tmp_path / "nowhere")
+    assert "does not exist" in missing[0].detail
