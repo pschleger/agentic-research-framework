@@ -19,7 +19,8 @@ import logging
 import os
 import pathlib
 import tempfile
-from typing import Any
+import time
+from typing import Any, Callable
 
 from .eventstore import ChainError, EventLedger, event_hash, verify_chain
 
@@ -69,14 +70,15 @@ class FileLedger(ArtifactFiles, EventLedger):
     `<root>/artifacts` unless given."""
 
     def __init__(self, root: str | pathlib.Path,
-                 artifacts_root: str | pathlib.Path | None = None) -> None:
+                 artifacts_root: str | pathlib.Path | None = None,
+                 clock: Callable[[], float] = time.time) -> None:
         self.root = pathlib.Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.artifacts_root = (pathlib.Path(artifacts_root) if artifacts_root is not None
                                else self.root / "artifacts")
         self.artifacts_root.mkdir(parents=True, exist_ok=True)
         self.events_path = self.root / "events.jsonl"
-        super().__init__()
+        super().__init__(clock)
 
     # ---- events -------------------------------------------------------
     def _set_aside_partial_line(self) -> None:

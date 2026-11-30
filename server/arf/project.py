@@ -28,7 +28,9 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 from pathlib import Path
+from typing import Callable
 
 from .cyoda.client import CyodaError
 from .cyoda.instance import CyodaInstance
@@ -74,8 +76,10 @@ def _write(path: Path, text: str) -> None:
 
 
 class Project:
-    def __init__(self, root: str | Path) -> None:
+    def __init__(self, root: str | Path, clock: Callable[[], float] = time.time) -> None:
         self.root = Path(root)
+        # The time the record's events and the service's own steps are taken at.
+        self.clock = clock
         self.arf = self.root / ".arf"
         self.service: LedgerService | None = None
         self._lock: int | None = None
@@ -119,12 +123,12 @@ class Project:
                 raise StoreUnavailable(f"{named} names the store {store!r}, which is not one "
                                        f"of {', '.join(STORES)}")
             ledger = self._cyoda_ledger() if store == "cyoda" else FileLedger(
-                self.arf / "ledger", artifacts_root=self.arf / "artifacts")
+                self.arf / "ledger", artifacts_root=self.arf / "artifacts", clock=self.clock)
             # The record exists once it has opened on its store.
             if not self._created():
                 _write(self.arf / "store", store + "\n")
             packs = PackRegistry(self.arf, sources=self.root / "packs")
-            self.service = LedgerService(ledger, packs, project_dir=self.root)
+            self.service = LedgerService(ledger, packs, clock=self.clock, project_dir=self.root)
         except BaseException:
             self.close()
             raise
@@ -159,7 +163,7 @@ class Project:
         try:
             instance.provision()
             self._cyoda = instance
-            return CyodaLedger(instance.client(), self.arf / "artifacts")
+            return CyodaLedger(instance.client(), self.arf / "artifacts", clock=self.clock)
         except (OSError, RuntimeError, ValueError, CyodaError,
                 subprocess.SubprocessError) as exc:
             cause = str(exc)

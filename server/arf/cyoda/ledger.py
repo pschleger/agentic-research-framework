@@ -21,7 +21,8 @@ import hashlib
 import json
 import logging
 import pathlib
-from typing import Any
+import time
+from typing import Any, Callable
 
 from ..ledger.eventstore import ChainError, EventLedger, event_hash
 from ..ledger.filestore import ArtifactFiles
@@ -103,7 +104,8 @@ class _Replayed(EventLedger):
 
 class CyodaLedger(ArtifactFiles, EventLedger):
     def __init__(self, client: CyodaClient, artifacts_root: str | pathlib.Path,
-                 chunk_threshold: int = DEFAULT_CHUNK_THRESHOLD) -> None:
+                 chunk_threshold: int = DEFAULT_CHUNK_THRESHOLD,
+                 clock: Callable[[], float] = time.time) -> None:
         self.client = client
         self.artifacts_root = pathlib.Path(artifacts_root)
         self.artifacts_root.mkdir(parents=True, exist_ok=True)
@@ -112,7 +114,7 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         self._behind: set[Key] = set()
         self._unlisted: set[str] = set()  # kinds whose entities could not be listed
         self._halted: str | None = None  # why the ledger takes no more writes
-        super().__init__()
+        super().__init__(clock)
         self.resynced = self.resync()  # how many entities loading brought up to date
 
     # ---- content ------------------------------------------------------

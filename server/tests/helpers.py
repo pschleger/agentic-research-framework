@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import socket
 import sys
+import time
 
 import pytest
 from mcp.client.session import ClientSession
@@ -66,8 +67,8 @@ class FileStores:
     def __init__(self, root: pathlib.Path) -> None:
         self.root = root
 
-    def open(self, name="ledger"):
-        return FileLedger(self.root / name)
+    def open(self, name="ledger", clock=time.time):
+        return FileLedger(self.root / name, clock=clock)
 
     def reopen(self, ledger):
         """A new ledger object on the same store."""
@@ -82,10 +83,10 @@ class CyodaStores:
         self.root = root
         self.clients = {}
 
-    def open(self, name="ledger"):
+    def open(self, name="ledger", clock=time.time):
         if name not in self.clients:
             self.clients[name] = self.new_tenant()
-        return CyodaLedger(self.clients[name], self.root / name / "artifacts")
+        return CyodaLedger(self.clients[name], self.root / name / "artifacts", clock=clock)
 
     def reopen(self, ledger):
         return CyodaLedger(ledger.client, ledger.artifacts_root)

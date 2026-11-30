@@ -63,6 +63,20 @@ def test_store_is_file_without_cyoda(project, no_cyoda):
         p.close()
 
 
+@pytest.mark.parametrize("store", ["file", pytest.param("cyoda", marks=needs_cyoda)])
+def test_the_project_clock_times_the_record(project, store, monkeypatch):
+    """The record's events and the service's own times come from one clock."""
+    monkeypatch.setenv("ARF_STORE", store)
+    p = Project(project, clock=lambda: 1_800_000_000.0)
+    try:
+        svc = p.open()
+        assert svc.clock() == 1_800_000_000.0
+        svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided())
+        assert {e["at"] for e in svc.ledger.export()} == {"2027-01-15T08:00:00Z"}
+    finally:
+        p.close()
+
+
 @needs_cyoda
 def test_store_is_cyoda_when_installed(project):
     p = Project(project)

@@ -122,7 +122,7 @@ The states and guards are those in the brief, section 4, with these rules for wh
 
 ### Export and audit
 
-Export writes every event as JSON Lines, each carrying the hash of the previous one, alongside the artifacts it refers to. The file-based ledger replays an export under the same rules to the same state, whichever store recorded it.
+Export writes every event as JSON Lines, each carrying the time it was recorded (UTC) and the hash of the previous one, alongside the artifacts it refers to. The file-based ledger replays an export under the same rules to the same state, whichever store recorded it.
 
 ### Tools
 

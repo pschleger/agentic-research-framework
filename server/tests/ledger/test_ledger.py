@@ -246,3 +246,32 @@ def test_guards_still_checked_on_replay(setup, tmp_path):
         prev = event_hash(e)
     with pytest.raises(GuardError):
         FileLedger(tmp_path / "audit").replay(rebuilt)
+
+
+class Clock:
+    """A clock the test moves by hand."""
+
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def test_every_event_carries_the_time_it_was_recorded(ledgers, tmp_path):
+    clock = Clock(1_800_000_000.0)
+    led = ledgers.open(clock=clock)
+    target = new_target(led)
+    clock.now += 61.5
+    led.freeze_checker(target, new_draft(led, target), OWNER)
+    events = led.export()
+    assert [e["at"] for e in events] == ["2027-01-15T08:00:00Z", "2027-01-15T08:01:01Z",
+                                         "2027-01-15T08:01:01Z"]
+    assert ledgers.reopen(led).export() == events  # the store keeps it
+    audit = FileLedger(tmp_path / "audit")
+    audit.replay(events)
+    assert audit.export() == events  # replay keeps the recorded times, not its own
+    edited = [dict(e) for e in events]
+    edited[0]["at"] = "2027-01-15T07:00:00Z"
+    with pytest.raises(ChainError):  # the time is part of what the chain covers
+        FileLedger(tmp_path / "edited").replay(edited)

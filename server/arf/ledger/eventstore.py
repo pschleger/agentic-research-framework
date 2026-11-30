@@ -3,8 +3,11 @@
 State lives in memory and is rebuilt by replaying the ledger's events through
 the same guarded operations. Every operation appends an event after its checks
 pass and before it changes state, so an event the store refuses leaves the
-ledger as it was. Each event carries the hash of the one before it. Subclasses
-decide where events are kept and where artifact bytes live.
+ledger as it was. Each event carries the hash of the one before it and `at`,
+the time it was recorded (UTC, ISO 8601), which the chain covers like every
+other field. Events recorded before events carried their time have no `at`,
+and replay as they are. Subclasses decide where events are kept and where
+artifact bytes live.
 """
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ import copy
 import functools
 import hashlib
 import json
+import time
 from typing import Any, Callable, Iterable
 
 from . import guards
@@ -97,13 +101,24 @@ def _operation(method: Callable[..., Any]) -> Callable[..., Any]:
     return run
 
 
+def recorded_at(seconds: float) -> str:
+    """A time as events carry it: UTC, ISO 8601, to the second."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
 class EventLedger(abc.ABC):
-    def __init__(self) -> None:
+    """`clock` gives the time, in seconds since the epoch, that each new
+    event records."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self.clock = clock
         self._entities: dict[str, dict[str, dict[str, Any]]] = {k: {} for k in KINDS}
         self._revisions: dict[str, list[dict[str, Any]]] = {}
         self._events: list[dict[str, Any]] = []
         self._counter = 0
         self._replaying = False
+        # The time of the event being replayed, which its operation logs again.
+        self._replayed_at: str | None = None
         self.replay(self._load_events())
 
     # ---- store --------------------------------------------------------
@@ -127,6 +142,9 @@ class EventLedger(abc.ABC):
         event = {"seq": len(self._events) + 1, "prev": prev, "op": op, "kind": kind,
                  "id": entity_id, "actor": {"id": actor.id, "role": actor.role},
                  **copy.deepcopy(payload)}
+        at = self._replayed_at if self._replaying else recorded_at(self.clock())
+        if at is not None:
+            event["at"] = at
         try:
             json.dumps(event, sort_keys=True)
         except TypeError as exc:
@@ -146,6 +164,7 @@ class EventLedger(abc.ABC):
             for e in events:
                 actor = Actor(**e["actor"])
                 op = e["op"]
+                self._replayed_at = e.get("at")
                 if op == "create":
                     self.create(e["kind"], e["data"], actor, _id=e["id"])
                 elif op == "revise":
@@ -170,6 +189,7 @@ class EventLedger(abc.ABC):
                     raise ValueError(f"unknown op {op!r}")
         finally:
             self._replaying = False
+            self._replayed_at = None
 
     def export(self) -> list[dict[str, Any]]:
         return [copy.deepcopy(e) for e in self._events]

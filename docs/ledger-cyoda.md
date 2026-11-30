@@ -29,7 +29,7 @@ cyoda-go has no per-role permissions. Any client token reaches every data operat
 | Guards and the binding rule | Evaluated by the ledger service before it names the transition |
 | Attempt revisions | Entity history, plus an explicit `revision` field, because the binding rule compares it directly |
 | Timebox expiry | The service's own timer, which names the transition like any other |
-| Event log | An `Event` entity per ledger operation, holding its `seq`, `prev` and the hash-chained event in the format of `server/arf/ledger/filestore.py`. It is the record the ledger's state is rebuilt from: the entities are ordered by `seq`, and a gap or a repeated `seq` is reported as a damaged log |
+| Event log | An `Event` entity per ledger operation, holding its `seq`, `prev` and the hash-chained event in the format of `server/arf/ledger/filestore.py`, with the time it was recorded (`at`) inside the event. `at` is not a field of the entity, so an `Event` model locked before events carried their time takes these events unchanged. It is the record the ledger's state is rebuilt from: the entities are ordered by `seq`, and a gap or a repeated `seq` is reported as a damaged log |
 | Export | The `Event` entities in order, written as JSON Lines |
 | Artifact bytes | Outside cyoda-go, in a content-addressed store. Entities hold only the hash and URI. |
 
