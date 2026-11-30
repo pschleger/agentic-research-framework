@@ -22,6 +22,11 @@ from typing import Callable, Mapping
 from .pack import Pack, verdict_for
 
 
+# The most characters of a long output's beginning, and of its end, that
+# its summary shows.
+SUMMARY_PART = 2_000
+
+
 def program_environment(workdir: Path) -> dict[str, str]:
     """The whole environment of a program the service runs in `workdir`."""
     return {"PATH": os.environ.get("PATH", os.defpath), "TMPDIR": str(workdir)}
@@ -41,7 +46,8 @@ class CheckOutcome:
     environment_digest: str
     duration_s: float
     # Standard output alone, which the summary is parsed from; empty when the
-    # checker timed out or could not start, so the summary is the whole output.
+    # checker timed out or could not start, so the summary is made from the
+    # whole output.
     summary_source: bytes
     timed_out: bool = False
     # Why the checker's program could not be started, naming it; None when it was.
@@ -50,9 +56,28 @@ class CheckOutcome:
     @property
     def summary(self) -> dict | str:
         """The checker's JSON object when its standard output is one, and
-        otherwise the whole stored output as text. Nothing is shortened."""
+        otherwise the stored output as text, compacted as `compact` does.
+        The stored output is always whole."""
         parsed = json_object(self.summary_source)
-        return parsed if parsed is not None else self.output.decode("utf-8", errors="replace")
+        return parsed if parsed is not None else compact(
+            self.output.decode("utf-8", errors="replace"))
+
+
+def compact(text: str) -> str:
+    """`text`, or when it is long, its first and last lines up to SUMMARY_PART
+    characters each (cut inside a line only when a line is longer), with a
+    line between them saying how much is left out and where it is."""
+    if len(text) <= 3 * SUMMARY_PART:
+        return text
+    cut = text.rfind("\n", 0, SUMMARY_PART + 1)
+    head, rest = (text[:cut], cut + 1) if cut > 0 else (text[:SUMMARY_PART], SUMMARY_PART)
+    start = len(text) - SUMMARY_PART
+    newline = text.find("\n", start, len(text) - 1)
+    left_end, tail_from = (newline, newline + 1) if newline != -1 else (start, start)
+    return (f"{head}\n\n[{left_end - rest:,} of the output's {len(text):,} characters are "
+            "left out here. The full output is stored whole under its hash, output_sha256: "
+            "open_output returns it, and the run's export holds it under artifacts/.]\n\n"
+            f"{text[tail_from:]}")
 
 
 def environment_digest(pack: Pack, frozen_sha256: str) -> str:

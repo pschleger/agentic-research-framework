@@ -178,7 +178,10 @@ def test_full_output_retrievable(svc, packs_root):
     attempt = submitted(svc, run)
     out = svc.request_check(COORD, attempt)
     assert out["verdict"] == "error"  # the output is not JSON
-    assert out["summary"] == noise + "\n"  # never shortened
+    head, note, tail = out["summary"].split("\n\n")
+    assert noise.startswith(head) and noise.endswith(tail.rstrip("\n"))
+    assert 0 < len(head) <= 2_000 and 0 < len(tail) <= 2_000
+    assert "stored whole under its hash, output_sha256" in note
     full = svc.open_output(COORD, out["output_sha256"])
     assert full == noise.encode() + b"\n"
     assert hashlib.sha256(full).hexdigest() == out["output_sha256"]

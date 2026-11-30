@@ -8,7 +8,7 @@ import shutil
 import pytest
 
 from arf.pack import load_pack
-from arf.verifier import CheckerTampered, environment_digest, run_check
+from arf.verifier import SUMMARY_PART, CheckerTampered, environment_digest, run_check
 
 TOY = pathlib.Path(__file__).resolve().parent / "fixtures" / "toy-pack"
 
@@ -107,6 +107,41 @@ def test_summary_of_output_that_is_not_json_is_the_whole_output(tmp_path):
     pack, frozen = pack_with_checker(
         tmp_path, "import sys\nprint('no json')\nprint('Traceback', file=sys.stderr)\n")
     assert run_check(pack, "i1", b"7", frozen).summary == "no json\nTraceback\n"
+
+
+def test_summary_of_long_output_that_is_not_json_is_its_beginning_and_end(tmp_path):
+    """A compact view: the first and last lines, and between them how much
+    was left out and where the whole output is."""
+    pack, frozen = pack_with_checker(
+        tmp_path, "for n in range(100_000):\n    print(f'line {n}')\n")
+    outcome = run_check(pack, "i1", b"7", frozen)
+    text = outcome.output.decode()
+    head, note, tail = outcome.summary.split("\n\n")
+    assert text.startswith(head + "\n") and head.startswith("line 0\nline 1\n")
+    assert text.endswith("\n" + tail) and tail.endswith("line 99999\n")
+    assert len(head) <= SUMMARY_PART and len(tail) <= SUMMARY_PART
+    left_out = len(text) - len(head) - len(tail) - 2
+    assert note == (f"[{left_out:,} of the output's {len(text):,} characters are left out "
+                    "here. The full output is stored whole under its hash, output_sha256: "
+                    "open_output returns it, and the run's export holds it under artifacts/.]")
+    assert outcome.output == "".join(f"line {n}\n" for n in range(100_000)).encode()
+
+
+def test_summary_of_one_long_line_is_cut_within_it(tmp_path):
+    pack, frozen = pack_with_checker(tmp_path, "print('x' * 1_000_000, end='')\n")
+    summary = run_check(pack, "i1", b"7", frozen).summary
+    head, note, tail = summary.split("\n\n")
+    assert head == tail == "x" * SUMMARY_PART
+    assert note.startswith(f"[{1_000_000 - 2 * SUMMARY_PART:,} of the output's 1,000,000 ")
+
+
+def test_summary_of_a_long_check_that_timed_out_ends_with_the_timeout(tmp_path):
+    pack, frozen = pack_with_checker(
+        tmp_path, "import time\nprint('y' * 500_000, flush=True)\ntime.sleep(30)\n")
+    outcome = run_check(pack, "i1", b"7", frozen, timeout=1)
+    assert len(outcome.summary) < 3 * SUMMARY_PART
+    assert outcome.summary.endswith("\nchecker timed out after 1s\n")
+    assert len(outcome.output) > 500_000
 
 
 def test_unmapped_exit_code_is_error(tmp_path):
