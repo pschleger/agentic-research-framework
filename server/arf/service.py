@@ -23,8 +23,10 @@ from typing import Any, Callable, Mapping, Sequence
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
 from .ledger import guards
-from .pack import Branch, Pack, PackError, load_branch, load_pack, placeholders, tree_hash
+from .pack import (Branch, Pack, PackError, aggregate, load_branch, load_pack, placeholders,
+                   tree_hash)
 from .registry import PackRegistry
+from .report import write as write_report
 from .selftest import run_fixtures
 from .verifier import CheckerTampered, CheckOutcome, run_check, run_reproduce
 
@@ -396,7 +398,7 @@ class LedgerService:
         aggregate over them, are fixed from this point."""
         _decision_given("end_run", decision)
         run = self._get("Run", run_id)
-        best = self._best(run, self.ledger.query("Attempt", run_id=run_id))
+        best = self._best(run)
         score, coverage = self._score(run, best), self._coverage(run, best)
         self.ledger.update("Run", run_id, {"state": "ended", "final_best": best,
                                            "final_score": score, **coverage}, actor)
@@ -424,7 +426,7 @@ class LedgerService:
             best, score = run["final_best"], run["final_score"]
             coverage = {"covered": run["covered"], "instances": run["instances"]}
         else:
-            best = self._best(run, attempts)
+            best = self._best(run)
             score, coverage = self._score(run, best), self._coverage(run, best)
         return {
             "run": run_id, "state": state, "mode": run["mode"], "budget": run.get("budget"),
@@ -444,7 +446,7 @@ class LedgerService:
         scores = [held["score"] for held in best.values()]
         if not scores:
             return None
-        return {"sum": sum, "min": min, "max": max}[self._run_pack(run).aggregate](scores)
+        return aggregate(self._run_pack(run).aggregate, scores)
 
     def _coverage(self, run: dict[str, Any], best: dict[str, dict]) -> dict[str, int]:
         """How much of the run's tier a score covers: the instances with a
@@ -452,24 +454,9 @@ class LedgerService:
         return {"covered": len(best),
                 "instances": len(self._run_pack(run).instances(run["tier"]))}
 
-    def _best(self, run: dict[str, Any], attempts: list[dict[str, Any]]) -> dict[str, dict]:
+    def _best(self, run: dict[str, Any]) -> dict[str, dict]:
         """The best verified score per instance on the run's scoring target."""
-        lower = self._run_pack(run).better == "lower"
-        best: dict[str, dict] = {}
-        for att in attempts:
-            if (att["state"] not in ("verified", "accepted")
-                    or att["target_id"] != run["scoring_target_id"]):
-                continue
-            scores = [c["score"] for c in self.ledger.query("CheckRun", attempt_id=att["id"])
-                      if c["verdict"] == "accepted" and c.get("score") is not None
-                      and guards.bound_to_current(self.ledger, att, c)]
-            if not scores:
-                continue
-            score = min(scores) if lower else max(scores)
-            held = best.get(att["instance"])
-            if held is None or (score < held["score"] if lower else score > held["score"]):
-                best[att["instance"]] = {"attempt_id": att["id"], "score": score}
-        return best
+        return guards.best_verified(self.ledger, run, self._run_pack(run).better == "lower")
 
     @tool("coordinator", "referee")
     def query(self, actor: Actor, kind: str, fields: list[str],
@@ -1129,6 +1116,15 @@ class LedgerService:
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         return {"path": str(dest), "events": len(events), "artifacts": len(hashes)}
+
+    @tool("coordinator")
+    def report(self, actor: Actor, run_id: str, folder: Path) -> dict:
+        """Export run `run_id` into `folder/export`, replacing an earlier
+        export, and write its report, `folder/REPORT.md`, from that export
+        alone. An `## Account` section in an earlier REPORT.md is kept."""
+        folder = Path(folder)
+        self.export(actor, run_id, folder / "export")
+        return {"path": str(write_report(folder / "export", folder / "REPORT.md", run_id))}
 
     def _records_of(self, run: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         """The records of a run, by kind: the run, its targets (the scoring

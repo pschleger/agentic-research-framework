@@ -55,6 +55,11 @@ def fill(template: list[str], values: dict[str, Any]) -> list[str]:
     return [PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), part) for part in template]
 
 
+def aggregate(name: str, scores: list[float]) -> float:
+    """A pack's aggregate (`sum`, `min` or `max`) over per-instance scores."""
+    return {"sum": sum, "min": min, "max": max}[name](scores)
+
+
 def placeholders(template: list[str]) -> set[str]:
     """The names of the placeholders a command template uses."""
     return {name for part in template for name in PLACEHOLDER.findall(part)}

@@ -12,6 +12,10 @@ its directory, which is used once its tree hash matches. The check runs as
 the service runs it (`arf.verifier.execute_check`), and its verdict and score
 are compared with the recorded ones.
 
+`load_export` is that loading and verifying on its own, for anything else
+that reads an export (`arf.report`); `artifact_name`, `pack_copy_name` and
+`check_command` name the files of an export and a recorded check's command.
+
 Replay needs no ledger service, plugin, Claude or Cyoda: only this package
 and the programs the checkers' commands run. It writes nothing inside the
 export directory.
@@ -29,7 +33,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .ledger import ChainError, FileLedger, GuardError
+from .ledger import ChainError, GuardError
+from .ledger.eventstore import EventLedger
 from .pack import CHECK_BUILTINS, fill, placeholders, tree_hash
 from .verifier import CheckOutcome, execute_check
 
@@ -78,6 +83,80 @@ class _CannotRun(Exception):
     """Why a check cannot be run again."""
 
 
+class ExportLedger(EventLedger):
+    """A ledger rebuilt in memory from an export's events, under the ledger's
+    rules, for reading. Nothing is ever written to it."""
+
+    def __init__(self, events: list[dict[str, Any]]) -> None:
+        self._given = events
+        super().__init__()
+
+    def _load_events(self) -> list[dict[str, Any]]:
+        return self._given
+
+    def _append_event(self, event: dict[str, Any]) -> None:
+        raise GuardError("an export is read, never written")
+
+
+@dataclass(frozen=True)
+class Export:
+    """An export loaded for reading: its directory, its event log replayed
+    into `ledger`, its `export.json` (`index`, None when it has none) and
+    the run that file names (`run`, None likewise)."""
+    directory: Path
+    ledger: ExportLedger
+    index: dict[str, Any] | None
+    run: dict[str, Any] | None
+
+
+def load_export(export_dir: Path) -> Export:
+    """Load an export and verify its event log: the hash chain, the count in
+    `export.json`, the ledger's rules, and that the run it names is in the
+    log. Raise NotAnExport for a directory that holds no export, ChainError
+    for an altered log, and ExportRefused for a log that is incomplete, does
+    not hold its run, or breaks the ledger's rules."""
+    export_dir = Path(export_dir)
+    events = _events(export_dir)
+    index = _index(export_dir)
+    if index is not None and index.get("events") != len(events):
+        raise ExportRefused(f"the event log in {export_dir} has {len(events)} events, but "
+                            f"export.json records {index.get('events')}: the log is incomplete")
+    try:
+        ledger = ExportLedger(events)
+    except (GuardError, ValueError, KeyError, TypeError) as exc:
+        raise ExportRefused(f"the event log in {export_dir} does not replay under the "
+                            f"ledger's rules: {exc}") from exc
+    run = None
+    if index is not None:
+        try:
+            run = ledger.get("Run", index["run_id"])
+        except KeyError:
+            raise ExportRefused(f"export.json names run {index['run_id']}, which is not "
+                                "in the event log") from None
+    return Export(export_dir, ledger, index, run)
+
+
+def artifact_name(sha256: str) -> str:
+    """Where an artifact lies in an export, relative to the export directory."""
+    return f"artifacts/{sha256[:2]}/{sha256}"
+
+
+def pack_copy_name(name: str, digest: str) -> str:
+    """Where a pack copy lies in an export, relative to the export directory."""
+    return f"packs/{name}/{digest}"
+
+
+def check_command(checkrun: dict[str, Any], candidate: Any, checker: Any, pack: Any,
+                  heldout: Any = None) -> list[str]:
+    """The argv of a recorded check: its command template filled from its
+    recorded parameters, with `candidate`, `checker`, `pack` and, for a check
+    that reads held-out data, `heldout` naming the files it runs on."""
+    values = {**checkrun["params"], "candidate": candidate, "checker": checker, "pack": pack}
+    if heldout is not None:
+        values["heldout"] = heldout
+    return fill(checkrun["command_template"], values)
+
+
 def replay(export_dir: Path, timeout: float = 600.0,
            heldout: Path | None = None) -> list[Replayed]:
     """Run every CheckRun of the exported run again (every CheckRun in the
@@ -93,32 +172,15 @@ def _replay(export_dir: Path, timeout: float,
             heldout: Path | None) -> tuple[dict[str, Any] | None, list[Replayed]]:
     """The run the export names (None without export.json) and the checks
     run again."""
-    events = _events(export_dir)
-    index = _index(export_dir)
-    if index is not None and index.get("events") != len(events):
-        raise ExportRefused(f"the event log in {export_dir} has {len(events)} events, but "
-                            f"export.json records {index.get('events')}: the log is incomplete")
-    with tempfile.TemporaryDirectory(prefix="arf-replay-ledger-") as tmp:
-        ledger = FileLedger(Path(tmp) / "ledger")
-        try:
-            ledger.replay(events)
-        except (GuardError, ValueError, KeyError, TypeError) as exc:
-            raise ExportRefused(f"the event log in {export_dir} does not replay under the "
-                                f"ledger's rules: {exc}") from exc
-        run = None
-        if index is not None:
-            try:
-                run = ledger.get("Run", index["run_id"])
-            except KeyError:
-                raise ExportRefused(f"export.json names run {index['run_id']}, which is not "
-                                    "in the event log") from None
-        checks = []
-        for checkrun in ledger.query("CheckRun"):
-            attempt = ledger.get("Attempt", checkrun["attempt_id"])
-            if run is not None and attempt["run_id"] != run["id"]:
-                continue
-            target = ledger.get("Target", attempt["target_id"])
-            checks.append((checkrun, attempt["instance"], _target_label(target)))
+    loaded = load_export(export_dir)
+    ledger, run = loaded.ledger, loaded.run
+    checks = []
+    for checkrun in ledger.query("CheckRun"):
+        attempt = ledger.get("Attempt", checkrun["attempt_id"])
+        if run is not None and attempt["run_id"] != run["id"]:
+            continue
+        target = ledger.get("Target", attempt["target_id"])
+        checks.append((checkrun, attempt["instance"], _target_label(target)))
     results = []
     for checkrun, instance, target in checks:
         def result(outcome: str, detail: str, outcome_now: CheckOutcome | None = None,
@@ -176,7 +238,7 @@ def _artifact(export_dir: Path, sha256: Any, what: str) -> bytes:
     """The bytes of an exported artifact, once they match their hash."""
     if not (isinstance(sha256, str) and HASH.fullmatch(sha256)):
         raise _CannotRun(f"the record gives no valid hash for the {what}")
-    name = f"artifacts/{sha256[:2]}/{sha256}"
+    name = artifact_name(sha256)
     try:
         data = (export_dir / name).read_bytes()
     except FileNotFoundError:
@@ -218,27 +280,26 @@ def _replay_check(export_dir: Path, checkrun: dict[str, Any], timeout: float,
                   heldout: Path | None, result) -> Replayed:
     if any(field not in checkrun for field in REPLAYABLE):
         return result("could_not_run", EARLIER_VERSION)
-    template, params = checkrun["command_template"], checkrun["params"]
+    template, params = checkrun["command_template"], dict(checkrun["params"])
     timeout = checkrun.get("timeout_s") or timeout
     with tempfile.TemporaryDirectory(prefix="arf-replay-") as tmp:
         work = Path(tmp).resolve()
-        values = dict(params)
+        pack, heldout_dir = work / "pack", None
         try:
             candidate = _artifact(export_dir, checkrun["candidate_sha256"], "candidate")
             checker = _artifact(export_dir, checkrun["checker_hash"], "checker")
             name, digest = checkrun["pack"], checkrun["pack_hash"]
             if not (_is_name(name) and _is_name(digest)):
                 raise _CannotRun("the record does not name a pack copy")
-            exported = export_dir / "packs" / name / digest
+            exported = export_dir / pack_copy_name(name, digest)
             if not exported.is_dir():
                 raise _CannotRun(f"the pack copy {name} {digest} is not in the export: "
-                                 f"packs/{name}/{digest} does not exist")
+                                 f"{pack_copy_name(name, digest)} does not exist")
             # The check runs on a copy, so nothing it does reaches the export.
-            values["pack"] = work / "pack"
-            shutil.copytree(exported, values["pack"])
-            if tree_hash(values["pack"]) != digest:
-                raise _CannotRun(f"the pack copy in the export, packs/{name}/{digest}, does "
-                                 "not match the hash recorded for it")
+            shutil.copytree(exported, pack)
+            if tree_hash(pack) != digest:
+                raise _CannotRun(f"the pack copy in the export, {pack_copy_name(name, digest)}, "
+                                 "does not match the hash recorded for it")
             definition = checkrun.get("definition_hash")
             if definition is not None:
                 where = f"branches/{definition}"
@@ -252,18 +313,19 @@ def _replay_check(export_dir: Path, checkrun: dict[str, Any], timeout: float,
             if "heldout" in unfilled:
                 if "heldout_hash" not in checkrun:
                     raise _CannotRun(EARLIER_VERSION)
-                values["heldout"] = _heldout(heldout, checkrun["heldout_hash"])
+                heldout_dir = _heldout(heldout, checkrun["heldout_hash"])
                 unfilled.discard("heldout")
             if unfilled:
                 raise _CannotRun(f"the command template uses {', '.join(sorted(unfilled))}, "
                                  "which the record does not give")
         except _CannotRun as exc:
             return result("could_not_run", str(exc))
-        values["checker"] = work / "checker"
-        values["checker"].write_bytes(checker)
-        values["checker"].chmod(0o755)
-        now = execute_check(lambda path: fill(template, {**values, "candidate": path}),
-                            candidate, checkrun["exit_codes"], checkrun["score_field"], timeout)
+        checker_file = work / "checker"
+        checker_file.write_bytes(checker)
+        checker_file.chmod(0o755)
+        now = execute_check(
+            lambda path: check_command(checkrun, path, checker_file, pack, heldout_dir),
+            candidate, checkrun["exit_codes"], checkrun["score_field"], timeout)
     return _compared(checkrun, now, timeout, result)
 
 

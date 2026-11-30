@@ -29,7 +29,7 @@ TOOL_TABLE = {
     "accept_result": {"human_owner"}, "approve_branch": {"human_owner"},
     "set_mode": {"human_owner"}, "end_run": {"human_owner"},
     "open_output": {"coordinator", "human_owner", "worker", "referee"},
-    "export": {"coordinator"},
+    "export": {"coordinator"}, "report": {"coordinator"},
 }
 
 
@@ -88,6 +88,7 @@ CALLS = {
     "end_run": lambda s: (s["run"], decided("end the run")),
     "open_output": lambda s: (s["candidate"],),
     "export": lambda s: (s["run"], s["svc"].project_dir / "export"),
+    "report": lambda s: (s["run"], s["svc"].project_dir / "runs" / s["run"]),
 }
 
 # The agent that holds the work, under each role it does not have: identity

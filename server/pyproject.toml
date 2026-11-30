@@ -12,6 +12,7 @@ arf-pack-validate = "arf.pack:main"
 arf-selftest = "arf.selftest:main"
 arf-mcp = "arf.mcp_server:main"
 arf-replay = "arf.replay:main"
+arf-report = "arf.report:main"
 
 [dependency-groups]
 dev = [

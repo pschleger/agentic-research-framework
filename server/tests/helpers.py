@@ -215,7 +215,7 @@ def work(svc, run, instance, worker, data):
 def toy_run(svc):
     """A whole run on the toy pack through the service: two attempts on one
     instance, one revised by a second worker after an unmet check, both
-    accepted."""
+    accepted, and the run ended. Return the run's ID."""
     run = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", decided("start the run"),
                         budget={"tokens": 1000})
     assert run["checker_frozen"] is False
@@ -243,11 +243,13 @@ def toy_run(svc):
     assert svc.ledger.get("Attempt", second, 2)["author"] == "worker-3"
     ended = svc.end_run(OWNER, run["run_id"], decided("end the run"))
     assert ended["final_score"] == 6
+    return run["run_id"]
 
 
 def review_run(svc):
     """A run on the toy pack's review tier: one attempt refuted by a defect
-    the service reproduces, another verified after two passing reviews."""
+    the service reproduces, another verified after two passing reviews and
+    accepted. The run is left open. Return the run's ID."""
     run = svc.start_run(OWNER, "toy-pack", "review", "autonomous", decided("start the run"))
     author_and_freeze(svc, run)
 
@@ -272,6 +274,7 @@ def review_run(svc):
 
     assert svc.run_state(COORD, run["run_id"])["best"] == {
         "r1": {"attempt_id": sound, "score": 6}}
+    return run["run_id"]
 
 
 # A branch target's definition: an even integer at or above the floor and

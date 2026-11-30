@@ -1,4 +1,4 @@
-"""The ledger's tools: one per service tool, plus `status` and `export`.
+"""The ledger's tools: one per service tool, plus `status`.
 
 Each tool's input schema lists its arguments and allows no others, so no
 argument can say who is calling. Content the service takes as bytes is given
@@ -178,6 +178,13 @@ def _export(svc: LedgerService, actor: Actor, args: dict, context: CallContext) 
     return svc.export(actor, run_id, Path(svc.project_dir) / "runs" / run_id / "export")
 
 
+def _report(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
+    """Export the run into `<project>/runs/<run_id>/export/` and write its
+    report, `<project>/runs/<run_id>/REPORT.md`."""
+    run_id = args["run_id"]
+    return svc.report(actor, run_id, Path(svc.project_dir) / "runs" / run_id)
+
+
 _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
     # human owner
     ("start_run", "Start a run of a pack in the project at a tier and mode.",
@@ -291,6 +298,10 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
                "project.",
      _schema({"run_id": STRING}),
      _export),
+    ("report", "Export a run and write its report from the export into the run's folder in "
+               "the project.",
+     _schema({"run_id": STRING}),
+     _report),
 ]
 
 TOOLS: dict[str, ToolSpec] = {

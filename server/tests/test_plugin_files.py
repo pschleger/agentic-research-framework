@@ -13,9 +13,7 @@ TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent.parent
 PLUGIN = REPO
 AGENTS = ("worker", "referee", "checker-author")
-SKILLS = ("run", "status", "pack",
-          pytest.param("report", marks=pytest.mark.xfail(reason="the report skill arrives later",
-                                                         strict=True)))
+SKILLS = ("run", "status", "pack", "report")
 
 
 def front_matter(path: Path) -> dict[str, str]:
