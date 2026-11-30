@@ -87,7 +87,7 @@ This keeps honest agents in their lanes. It is not a barrier: a field in a tool 
 | Entity | Key fields and rules |
 | --- | --- |
 | Run | Scoring target and version, baseline and fixture revisions, required reviews, pack name and hash, `mode`, `mode_locked`, optional budget. Frozen at the start of the run. A run is open until the owner ends it; its score is fixed at that point. |
-| Target | As in the brief, with the workflow proposed, specified, checker_frozen, active, retired. |
+| Target | As in the brief, with the workflow proposed, checker_frozen, active: freezing its checker makes a target checker_frozen, and a branch target is active once its checker is frozen and the owner has approved it. |
 | Checker | Pack-scoped, outside any run: target version, hash, command template, authors. |
 | Attempt | As in the brief, plus the instance it addresses. Each revision records its author. |
 | Artifact | As in the brief. |

@@ -29,6 +29,8 @@ To try the plugin for one session without installing it, start Claude Code in th
 claude --plugin-dir <checkout>
 ```
 
+A session that runs inside a sandbox, such as Agent Safehouse, needs read access to the plugin's directory: the checkout given to `--plugin-dir`, or Claude Code's plugin cache for an installed plugin. Without it Claude Code does not load the plugin, and `/arf:run` is an unknown command. Read-only access is enough.
+
 In a project where you never use the plugin, it creates nothing.
 
 ## A first run on the toy pack
