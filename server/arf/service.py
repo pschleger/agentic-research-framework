@@ -111,7 +111,7 @@ def _decision_given(action: str, decision: Any) -> None:
 
 
 def _still_open(run: dict[str, Any]) -> None:
-    _require(run.get("state", "open") == "open",
+    _require(run["state"] == "open",
              f"run {run['id']} has ended; its record can still be read, and further work "
              "belongs to a new run")
 
@@ -167,7 +167,7 @@ class LedgerService:
             return None
         with self._lock:
             run = self._run_concerned(argument, args[argument])
-        return run["id"] if run is not None and run.get("state", "open") == "open" else None
+        return run["id"] if run is not None and run["state"] == "open" else None
 
     def _get(self, kind: str, entity_id: str) -> dict[str, Any]:
         try:
@@ -225,7 +225,7 @@ class LedgerService:
         if target["role"] == "branch":
             return target["run_id"]
         runs = self.ledger.query("Run", scoring_target_id=target["id"])
-        open_runs = [r for r in runs if r.get("state", "open") == "open"]
+        open_runs = [r for r in runs if r["state"] == "open"]
         return (open_runs or runs or [{"id": None}])[-1]["id"]
 
     @tool("human_owner")
@@ -437,7 +437,7 @@ class LedgerService:
         """The runs the owner has not ended. Not a tool."""
         with self._lock:
             return [{"id": r["id"], "pack": r["pack"], "tier": r["tier"], "mode": r["mode"]}
-                    for r in self.ledger.query("Run") if r.get("state", "open") == "open"]
+                    for r in self.ledger.query("Run") if r["state"] == "open"]
 
     # ---- coordinator --------------------------------------------------
     @tool("coordinator")
@@ -449,7 +449,7 @@ class LedgerService:
         targets = [self.ledger.get("Target", run["scoring_target_id"])]
         targets += self.ledger.query("Target", run_id=run_id)
         attempts = self.ledger.query("Attempt", run_id=run_id)
-        state = run.get("state", "open")
+        state = run["state"]
         if state == "ended":
             best, score = run["final_best"], run["final_score"]
             coverage = {"covered": run["covered"], "instances": run["instances"]}
@@ -457,7 +457,7 @@ class LedgerService:
             best = self._best(run)
             score, coverage = self._score(run, best), self._coverage(run, best)
         return {
-            "run": run_id, "state": state, "mode": run["mode"], "budget": run.get("budget"),
+            "run": run_id, "state": state, "mode": run["mode"], "budget": run["budget"],
             "targets": [{"id": t["id"], "role": t["role"], "version": t["version"],
                          "state": t["state"], "statement": t["statement"],
                          "checker_frozen": bool(t["checker_hash"])} for t in targets],
@@ -1089,7 +1089,7 @@ class LedgerService:
         """Whether `run_id` names a run the owner has not ended. Not a tool."""
         with self._lock:
             try:
-                return self.ledger.get("Run", run_id).get("state", "open") == "open"
+                return self.ledger.get("Run", run_id)["state"] == "open"
             except KeyError:
                 return False
 
@@ -1108,7 +1108,7 @@ class LedgerService:
         hashes = sorted({sha for kind, rows in records.items() for row in rows
                          for sha in _artifact_hashes(kind, row)})
         packs = {(run["pack"], run["pack_hash"])} | {
-            (c["pack"], c["pack_hash"]) for c in records["CheckRun"] if "pack_hash" in c}
+            (c["pack"], c["pack_hash"]) for c in records["CheckRun"]}
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", dir=dest.parent))

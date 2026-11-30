@@ -125,19 +125,6 @@ def test_verified_results_carry_their_reproduction(toy, review):
                 "framework's package, arf-ledger.") in reproduce
 
 
-def test_an_export_that_names_no_version_is_reported(toy, tmp_path):
-    _, run_id, dest = toy
-    copy = tmp_path / "unversioned"
-    shutil.copytree(dest, copy)
-    index = json.loads((copy / "export.json").read_text())
-    del index["arf_version"]
-    (copy / "export.json").write_text(json.dumps(index))
-    reproduce = section(render(copy), "How to reproduce")
-    assert "The export does not record which version of the framework's package wrote it." in (
-        reproduce)
-    assert render(copy) == render(copy)
-
-
 def test_failures_are_reported_with_their_evidence(toy, review):
     svc, run_id, dest = toy
     failed = section(render(dest), "What did not work")
@@ -378,14 +365,12 @@ def test_heldout_checks_say_how_to_supply_the_data(svc, packs_root, tmp_path):
             "<directory>`") in reproduce
 
 
-def test_render_names_the_runs_when_the_export_does_not(svc, tmp_path):
+def test_render_reports_the_run_it_is_given(svc, tmp_path):
     first = frozen_run(svc)["run_id"]
     svc.end_run(OWNER, first, decided("end the run"))
     second = frozen_run(svc)["run_id"]
     dest = exported(svc, second, tmp_path / "export")
-    (dest / "export.json").unlink()
-    with pytest.raises(ReportError, match=f"{first}, {second}"):
-        render(dest)
+    assert render(dest).startswith(f"# Report on research run {second}\n")
     assert render(dest, first).startswith(f"# Report on research run {first}\n")
     with pytest.raises(ReportError, match="run-999999"):
         render(dest, "run-999999")
@@ -536,7 +521,7 @@ def test_the_checker_s_self_test_and_what_a_checker_is_are_given(tmp_path, regis
     assert f"draft {good['draft_id']}" in verified and "passed all 5" in verified
 
 
-def test_times_come_from_the_record(counter, tmp_path):
+def test_times_come_from_the_record(counter):
     svc, run_id, dest, good, bad = counter
     text = render(dest)
     first = text.split("\n\n")[1]
@@ -550,22 +535,6 @@ def test_times_come_from_the_record(counter, tmp_path):
     assert re.search(rf"Check {check['id']} of this revision, at 2027-01-15T08:00:00Z, took "
                      r"[0-9.]+ s", routes)
     assert "It was opened at 2027-01-15T08:00:00Z" in routes
-
-    # A record whose events carry no time reads the same, without times.
-    copy = tmp_path / "untimed"
-    shutil.copytree(dest, copy)
-    events = [json.loads(line) for line in (copy / "events.jsonl").read_text().splitlines()]
-    prev = ""
-    from arf.ledger.eventstore import event_hash
-    for event in events:
-        event.pop("at", None)
-        event["prev"] = prev
-        prev = event_hash(event)
-    (copy / "events.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n"
-                                               for e in events))
-    untimed = render(copy)
-    assert "None" not in untimed and " at 2027-01-15T08:00:00Z" not in untimed.replace(
-        "taken at 2027-01-15T09:02:05Z", "")
 
 
 def test_the_report_tool_links_its_export_directory(toy):

@@ -159,15 +159,6 @@ def test_truncated_event_log_is_refused(exported, tmp_path, capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_export_that_names_no_version_is_replayed(exported, tmp_path):
-    copy = tmp_path / "copy"
-    shutil.copytree(exported, copy)
-    index = json.loads((copy / "export.json").read_text())
-    del index["arf_version"]
-    (copy / "export.json").write_text(json.dumps(index))
-    assert outcomes(replay(copy)) == ["reproduced"] * 4
-
-
 def test_export_naming_a_run_not_in_the_log_is_refused(exported, tmp_path):
     copy = tmp_path / "copy"
     shutil.copytree(exported, copy)
@@ -352,30 +343,13 @@ def test_tampered_event_log_is_refused(exported, tmp_path, monkeypatch):
     assert main([str(copy)]) == 2
 
 
-def test_check_recorded_before_replay_could_not_be_run(exported, tmp_path):
-    results = replay(edited_first_check(exported, tmp_path,
-                                        lambda data: data.pop("command_template")))
-    assert outcomes(results) == ["could_not_run", "reproduced", "reproduced", "reproduced"]
-    assert results[0].detail == ("this check was recorded by an earlier version of the "
-                                 "framework, which did not keep what is needed to run it again")
-
-
-def test_without_its_index_every_check_in_the_log_is_replayed(project, tmp_path):
-    svc = project.open()
-    first = recorded_run(svc)
-    svc.end_run(OWNER, first, decided("end the run"))
-    second = frozen_run(svc)["run_id"]
-    assert svc.request_check(COORD, work(svc, {"run_id": second}, "i1", W1, b"5"))[
-        "verdict"] == "accepted"
-    dest = tmp_path / "export"
-    svc.export(COORD, second, dest)
-    assert outcomes(replay(dest)) == ["reproduced"]
-    (dest / "export.json").unlink()
-    results = replay(dest)
-    # The first run's candidates are not part of the second run's export.
-    assert outcomes(results) == ["could_not_run"] * 4 + ["reproduced"]
-    assert all("candidate file" in r.detail and "is not in the export" in r.detail
-               for r in results[:4])
+def test_an_export_without_its_index_is_not_an_export(exported, tmp_path, capsys):
+    copy = tmp_path / "copy"
+    shutil.copytree(exported, copy)
+    (copy / "export.json").unlink()
+    assert main([str(copy)]) == 2
+    err = capsys.readouterr().err.strip()
+    assert "not an export" in err and len(err.splitlines()) == 1
 
 
 def test_branch_check_is_replayed(project, tmp_path):
@@ -450,14 +424,3 @@ def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):
     assert "does not match" in results[0].detail and str(wrong) in results[0].detail
     missing = replay(dest, heldout=tmp_path / "nowhere")
     assert "does not exist" in missing[0].detail
-
-
-def test_a_check_recorded_without_a_time_says_when_recorded(exported, tmp_path, capsys):
-    copy = tmp_path / "copy"
-    shutil.copytree(exported, copy)
-    events = [{k: v for k, v in e.items() if k != "at"} for e in read_events(copy)]
-    write_events(copy, rechained(events))
-    results = replay(copy)
-    assert [r.recorded_at for r in results] == [None] * 4
-    assert main([str(copy)]) == 0
-    assert "accepted (score 7) when recorded, accepted (score 7) now" in capsys.readouterr().out

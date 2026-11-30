@@ -5,9 +5,8 @@ the same guarded operations. Every operation appends an event after its checks
 pass and before it changes state, so an event the store refuses leaves the
 ledger as it was. Each event carries the hash of the one before it and `at`,
 the time it was recorded (UTC, ISO 8601), which the chain covers like every
-other field. Events recorded before events carried their time have no `at`,
-and replay as they are. Subclasses decide where events are kept and where
-artifact bytes live.
+other field. Subclasses decide where events are kept and where artifact
+bytes live.
 """
 from __future__ import annotations
 
@@ -133,9 +132,7 @@ class EventLedger(abc.ABC):
         event = {"seq": len(self._events) + 1, "prev": prev, "op": op, "kind": kind,
                  "id": entity_id, "actor": {"id": actor.id, "role": actor.role},
                  **copy.deepcopy(payload)}
-        at = self._replayed_at if self._replaying else recorded_at(self.clock())
-        if at is not None:
-            event["at"] = at
+        event["at"] = self._replayed_at if self._replaying else recorded_at(self.clock())
         try:
             json.dumps(event, sort_keys=True)
         except TypeError as exc:
@@ -155,7 +152,7 @@ class EventLedger(abc.ABC):
             for e in events:
                 actor = Actor(**e["actor"])
                 op = e["op"]
-                self._replayed_at = e.get("at")
+                self._replayed_at = e["at"]
                 if op == "create":
                     self.create(e["kind"], e["data"], actor, _id=e["id"])
                 elif op == "revise":

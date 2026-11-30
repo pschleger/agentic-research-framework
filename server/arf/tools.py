@@ -156,7 +156,7 @@ def _run_summary(svc: LedgerService, run_id: str | None) -> dict | None:
     except KeyError:
         return None
     return {"id": run_id, "pack": run["pack"], "tier": run["tier"], "mode": run["mode"],
-            "state": run.get("state", "open")}
+            "state": run["state"]}
 
 
 def _status(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:

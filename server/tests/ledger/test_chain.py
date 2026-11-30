@@ -90,25 +90,3 @@ def test_failed_append_leaves_no_partial_bytes(tmp_path, monkeypatch):
     led.create("Target", {"pack": "toy", "version": 5, "role": "scoring",
                           "statement": "s", "baseline_rev": "b1"}, OWNER)
     assert [e["data"]["version"] for e in FileLedger(tmp_path / "l").export()] == [1, 2, 3, 5]
-
-
-def test_a_log_recorded_without_times_still_opens(tmp_path):
-    """Events recorded before events carried their time have no `at`; the
-    log opens and verifies as it did, and new events carry their time."""
-    old, prev = [], ""
-    for event in three_targets(tmp_path / "l").export():
-        event = {k: v for k, v in event.items() if k != "at"}
-        event["prev"] = prev
-        prev = event_hash(event)
-        old.append(event)
-    root = tmp_path / "earlier"
-    root.mkdir()
-    (root / "events.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n"
-                                               for e in old))
-    led = FileLedger(root, clock=lambda: 1_800_000_000.0)
-    assert led.export() == old
-    led.create("Target", {"pack": "toy", "version": 4, "role": "scoring", "statement": "s",
-                          "baseline_rev": "b1"}, OWNER)
-    events = FileLedger(root).export()
-    assert events[:3] == old and events[3]["at"] == "2027-01-15T08:00:00Z"
-    assert events[3]["prev"] == event_hash(old[2])
