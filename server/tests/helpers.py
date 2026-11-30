@@ -1,12 +1,17 @@
-"""Actors and steps shared by the service and conformance tests, and the
-ledger stores the ledger tests run on."""
+"""Actors and steps shared by the service and conformance tests, the ledger
+stores the ledger tests run on, and the plugin's hook scripts and ledger
+server run as a session runs them."""
 import contextlib
 import copy
+import itertools
 import json
 import os
 import pathlib
+import select
 import shutil
+import signal
 import socket
+import subprocess
 import sys
 import time
 
@@ -446,3 +451,93 @@ async def arf_mcp(project, path):
         async with ClientSession(read, write) as session:
             await session.initialize()
             yield LedgerCalls(session)
+
+
+# The plugin's hook scripts, run as Claude Code runs them.
+HOOKS = pathlib.Path(__file__).resolve().parents[2] / "hooks"
+
+
+def run_hook(script, payload, project=None, raw=None, **extra_env):
+    """The completed process of `hooks/<script>` given `payload` (or the raw
+    text `raw`) on standard input; `project` becomes CLAUDE_PROJECT_DIR."""
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+    if project is not None:
+        env["CLAUDE_PROJECT_DIR"] = str(project)
+    env.update(extra_env)
+    text = raw if raw is not None else json.dumps(payload, ensure_ascii=False)
+    return subprocess.run([sys.executable, str(HOOKS / script)], env=env, capture_output=True,
+                          input=text.encode("utf-8"))
+
+
+class StdioServer:
+    """An `arf-mcp` process on `project`, with `path` as its PATH and `env`
+    added to its environment, driven by hand over its standard input and
+    output so that a test can end it as a session might: `stop` closes its
+    input and waits, `kill` sends SIGKILL. Leaving a `with` block stops a
+    server still running."""
+
+    def __init__(self, project, path, timeout=120.0, **env):
+        environment = {"CLAUDE_PROJECT_DIR": str(project), "PATH": path, **env}
+        if "HOME" in os.environ:
+            environment.setdefault("HOME", os.environ["HOME"])
+        self.timeout = timeout
+        self.ids = itertools.count(1)
+        self.process = subprocess.Popen([sys.executable, "-m", "arf.mcp_server"],
+                                        env=environment, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE)
+        try:
+            self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                        "clientInfo": {"name": "test", "version": "0"}})
+            self.notify("notifications/initialized")
+        except BaseException:
+            self.kill()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.process.poll() is None:
+            self.stop()
+
+    def _send(self, message):
+        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def notify(self, method, params=None):
+        self._send({"method": method, **({"params": params} if params is not None else {})})
+
+    def request(self, method, params):
+        """The result of a request, passing over anything else the server sends."""
+        number = next(self.ids)
+        self._send({"id": number, "method": method, "params": params})
+        while True:
+            ready, _, _ = select.select([self.process.stdout], [], [], self.timeout)
+            assert ready, f"arf-mcp sent no reply to {method} in {self.timeout} s"
+            line = self.process.stdout.readline()
+            assert line, f"arf-mcp ended before it replied to {method}"
+            reply = json.loads(line)
+            if reply.get("id") == number:
+                assert "error" not in reply, reply
+                return reply["result"]
+
+    def call_tool(self, name, arguments):
+        """Whether the call is a tool error, and the tool's text."""
+        result = self.request("tools/call", {"name": name, "arguments": arguments})
+        return bool(result.get("isError")), result["content"][0]["text"]
+
+    def stop(self):
+        """Close the server's input, as a session that ends does, and wait for it to exit."""
+        self.process.stdin.close()
+        try:
+            return self.process.wait(timeout=self.timeout)
+        finally:
+            self.kill()
+
+    def kill(self):
+        """End the server at once, as a session that is killed does."""
+        if self.process.poll() is None:
+            self.process.send_signal(signal.SIGKILL)
+        self.process.wait()
+        for stream in (self.process.stdin, self.process.stdout):
+            stream.close()

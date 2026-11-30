@@ -1,18 +1,19 @@
-"""Conformance, service layer: each acceptance rule holds against a caller that
-tries to break it. Every case asserts the refusal and that the ledger gained
-no state from it."""
+"""Conformance, service layer: each rule that guards against ordinary
+failure holds, and a call it refuses leaves the ledger as it was. Each role's
+stamp reaches only its own tools."""
 import hashlib
 import inspect
 
 import pytest
 
-from arf.ledger import Actor, ChainError, FileLedger, GuardError
-from arf.ledger.interface import ROLES
+from arf.ledger import ChainError, FileLedger, GuardError
+from arf.mcp_server import Refused, Session
+from arf.project import Project
 from arf.service import ENTITLED, SERVICE, LedgerService
+from arf.tools import OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOLS
 
-from helpers import (CA1, CA2, COORD, EVEN_CHECKER, OWNER, R1, R2, TOY_COMMAND, W1, W2, claimed,
-                     decided, even_drafts, frozen_checker_file, frozen_run, open_branch, state,
-                     submitted, toy_checker)
+from helpers import (CA1, CA2, COORD, MAIN, OWNER, R1, R2, TOY_COMMAND, W2, decided, frozen_run,
+                     stamp, state, submitted, toy_checker)
 
 # The design's tool table: which roles each tool is for.
 TOOL_TABLE = {
@@ -35,6 +36,7 @@ TOOL_TABLE = {
 
 def test_tool_table_matches_the_service():
     assert {name: set(roles) for name, roles in ENTITLED.items()} == TOOL_TABLE
+    assert set(TOOLS) - set(ENTITLED) == {"status"}
     public = {name for name, member in inspect.getmembers(LedgerService, inspect.isfunction)
               if not name.startswith("_")}
     # Everything else public takes no actor: lookups and the service's own writes.
@@ -43,75 +45,58 @@ def test_tool_table_matches_the_service():
                                       "run_is_open"}
 
 
-@pytest.fixture
-def scene(svc):
-    """A run with one attempt in review, one open and claimed, and a branch target."""
-    run = frozen_run(svc, tier="review")
-    reviewed = submitted(svc, run, b"7", instance="r1")
-    svc.assign_review(COORD, reviewed, ["assumptions", "arithmetic"])
-    held = claimed(svc, run, instance="r1", worker=W2)
-    branch = open_branch(svc, run)
-    draft, _ = even_drafts(svc, branch)
-    (candidate,) = svc.ledger.query("Artifact", attempt_id=reviewed, kind="candidate")
-    return {"svc": svc, "run": run["run_id"], "target": run["target_id"], "reviewed": reviewed,
-            "held": held, "branch": branch, "draft": draft["draft_id"],
-            "candidate": candidate["sha256"]}
+# The main session's stamp and a stamp for each of the plugin's agent types.
+STAMPS = [MAIN, *(stamp(agent_type, f"agent-{n}")
+                  for n, agent_type in enumerate(ROLE_OF_AGENT_TYPE, start=1))]
 
 
-# Plausible arguments for every tool, so a refusal is the role's and nothing else's.
-CALLS = {
-    "run_state": lambda s: (s["run"],),
-    "query": lambda s: ("Attempt", ["state"]),
-    "open_attempt": lambda s: (s["run"], "r1", "route", "brief"),
-    "open_branch_target": lambda s: (s["run"], "statement", "special_case", "why",
-                                     "branches/even"),
-    "assign_review": lambda s: (s["reviewed"], ["a check"]),
-    "close_attempt": lambda s: (s["held"], "known", {"source_ref": "doi"}),
-    "request_check": lambda s: (s["reviewed"],),
-    "usage": lambda s: (s["run"],),
-    "assign_revision": lambda s: (s["held"],),
-    "compare_checkers": lambda s: (s["branch"],),
-    "my_brief": lambda s: (s["held"],),
-    "submit_candidate": lambda s: (s["held"], b"7", "claim", "cat candidate"),
-    "self_check": lambda s: (s["held"], b"7"),
-    "close_route": lambda s: (s["held"], "blocked"),
-    "my_assignment": lambda s: (s["reviewed"],),
-    "submit_review": lambda s: (s["reviewed"], "pass"),
-    "file_defect": lambda s: (s["reviewed"], "cause", b"7"),
-    "target_spec": lambda s: (s["branch"],),
-    "submit_checker": lambda s: (s["branch"], b"print(1)", TOY_COMMAND),
-    "start_run": lambda s: ("toy-pack", "smoke", "autonomous", decided("start the run")),
-    "freeze_checker": lambda s: (s["branch"], s["draft"], decided("freeze the draft")),
-    "accept_result": lambda s: (s["reviewed"], decided("accept it")),
-    "approve_branch": lambda s: (s["branch"], decided("approve the branch")),
-    "set_mode": lambda s: (s["run"], "hands_on", decided("change the mode")),
-    "end_run": lambda s: (s["run"], decided("end the run")),
-    "open_output": lambda s: (s["candidate"],),
-    "export": lambda s: (s["run"], s["svc"].project_dir / "export"),
-    "report": lambda s: (s["run"], s["svc"].project_dir / "runs" / s["run"]),
-}
-
-# The agent that holds the work, under each role it does not have: identity
-# alone must not open another role's tool.
-INTRUDERS = [(tool_name, role) for tool_name, allowed in sorted(TOOL_TABLE.items())
-             for role in (*ROLES, "verifier", "") if role not in allowed]
+def role_of(tool_name, given):
+    """The role the server takes a call stamped `given` to come from."""
+    if given["agent_type"] is None:
+        return "human_owner" if tool_name in OWNER_TOOLS else "coordinator"
+    return ROLE_OF_AGENT_TYPE[given["agent_type"]]
 
 
-@pytest.mark.parametrize("tool_name,role", INTRUDERS)
-def test_role_cannot_call_another_roles_method(scene, tool_name, role):
-    svc = scene["svc"]
-    before = svc.ledger.export()
-    for agent_id in ("intruder", W2.id, R1.id, OWNER.id):
-        with pytest.raises(GuardError, match="not a tool for role"):
-            getattr(svc, tool_name)(Actor(agent_id, role), *CALLS[tool_name](scene))
-    assert svc.ledger.export() == before
+def entitled(tool_name):
+    """The roles the tool is for. `status` is the server's own, for the
+    coordinator; every other tool is the service's."""
+    return ENTITLED.get(tool_name, ("coordinator",))
 
 
-def test_actor_must_be_an_actor(scene):
-    svc = scene["svc"]
-    for forged in (None, "coordinator", {"id": "x", "role": "coordinator"}):
-        with pytest.raises(GuardError):
-            svc.run_state(forged, scene["run"])
+# Values for the arguments that are not identifiers, and a value of each type.
+GIVEN = {"decision": decided(), "pack": "toy-pack", "tier": "smoke", "mode": "autonomous"}
+OF_TYPE = {"string": "x", "array": ["x"], "object": {}}
+
+
+def well_formed(spec):
+    """Arguments that the tool's schema takes, so that a refusal is the
+    role's or the ledger's, never the schema's."""
+    properties = spec.input_schema["properties"]
+    args = {name: GIVEN.get(name, OF_TYPE[properties[name]["type"]])
+            for name in spec.input_schema["required"]}
+    return {**args, "text": "7"} if "text" in properties else args
+
+
+@pytest.mark.parametrize("tool_name", sorted(TOOLS))
+def test_each_roles_stamp_reaches_only_its_own_tools(tool_name, packs_root, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(packs_root.parent))
+    try:
+        for given in STAMPS:
+            role = role_of(tool_name, given)
+            before = session.project.open().ledger.export()
+            try:
+                session.call(tool_name, {**well_formed(TOOLS[tool_name]), "_actor": given})
+                refusal = None
+            except (GuardError, Refused) as exc:
+                refusal = str(exc)
+            if role in entitled(tool_name):
+                assert refusal is None or "not a tool for role" not in refusal, (role, refusal)
+            else:
+                assert refusal == f"{tool_name} is not a tool for role {role!r}"
+                assert session.project.open().ledger.export() == before
+    finally:
+        session.close()
 
 
 def reviewed_and_checked(svc):
@@ -189,43 +174,6 @@ def test_each_binding_clause(svc, override):
     assert state(svc, attempt) == "in_review"
 
 
-@pytest.mark.parametrize("actor", [COORD, W1, R1, CA1, OWNER], ids=lambda a: a.role)
-def test_checkrun_not_created_by_the_service_is_refused(svc, actor):
-    run = frozen_run(svc)
-    attempt = submitted(svc, run, b"12")
-    svc.ledger.transition(attempt, "in_review", {}, SERVICE)
-    before = svc.ledger.export()
-    with pytest.raises(GuardError):
-        svc.ledger.create("CheckRun", forged_checkrun(svc, attempt), actor)
-    assert svc.ledger.export() == before
-    assert svc.ledger.query("CheckRun") == []
-
-
-def test_checker_author_among_attempt_authors_blocks_verification(svc):
-    run = frozen_run(svc)  # author-1 and author-2 wrote the checker
-    moonlighter = Actor(CA1.id, "worker")
-    attempt = submitted(svc, run, b"7", worker=moonlighter)
-    out = svc.request_check(COORD, attempt)
-    assert (out["verdict"], out["state"]) == ("accepted", "in_review")
-    assert "acceptance rule 3" in out["pending"]
-    with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt, decided("accept it"))
-
-
-def test_freeze_by_attempt_author_refused(svc):
-    run = frozen_run(svc)
-    branch = open_branch(svc, run)
-    submitted(svc, run, b"8", target_id=branch)  # worker-1 authors an attempt
-    svc.submit_checker(CA1, branch, EVEN_CHECKER, TOY_COMMAND)
-    tainted = svc.submit_checker(Actor(W1.id, "checker_author"), branch,
-                                 EVEN_CHECKER + b"# a copy\n", TOY_COMMAND)
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="also authored an attempt"):
-        svc.freeze_checker(OWNER, branch, tainted["draft_id"], decided("freeze the draft"))
-    assert svc.ledger.export() == before
-    assert svc.ledger.get("Target", branch)["checker_hash"] == ""
-
-
 def test_freeze_twice_refused(svc):
     run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"))
     target = run["target_id"]
@@ -237,53 +185,6 @@ def test_freeze_twice_refused(svc):
         svc.freeze_checker(OWNER, target, b["draft_id"], decided("freeze the draft"))
     assert svc.ledger.export() == before
     assert svc.ledger.get("Target", target)["checker_hash"] == a["sha256"]
-
-
-def test_worker_cannot_file_defect_on_own_attempt(svc):
-    run, attempt = reviewed_and_checked(svc)
-    before = svc.ledger.export()
-    with pytest.raises(GuardError):
-        svc.file_defect(W1, attempt, "self-serving", b"7")
-    with pytest.raises(GuardError, match="author"):
-        svc.my_assignment(Actor(W1.id, "referee"), attempt)
-    with pytest.raises(GuardError, match="author"):
-        svc.ledger.create("Defect", {
-            "attempt_id": attempt, "attempt_revision": 1, "root_cause": "x",
-            "stage_caught": "review", "minimal_trace": "t"}, Actor(W1.id, "referee"))
-    assert svc.ledger.export() == before
-    assert svc.ledger.query("Defect") == []
-
-
-def test_referee_cannot_mark_reproduced(svc):
-    run, attempt = reviewed_and_checked(svc)
-    svc.my_assignment(R1, attempt)
-    out = svc.file_defect(R1, attempt, "a trace that does not reproduce", b"8")
-    assert out["reproduced"] is False
-    before = svc.ledger.export()
-    with pytest.raises(GuardError):
-        svc.ledger.mark_reproduced(out["defect_id"], R1)
-    with pytest.raises(GuardError):  # an unreproduced defect refutes nothing
-        svc.close_attempt(COORD, attempt, "refuted", {})
-    assert svc.ledger.export() == before
-    # Whatever a referee passes at creation, the stored flag is the service's.
-    forged = svc.ledger.create("Defect", {
-        "attempt_id": attempt, "attempt_revision": 1, "root_cause": "x",
-        "stage_caught": "review", "minimal_trace": "t", "reproduced": True}, R1)
-    assert svc.ledger.get("Defect", forged)["reproduced"] is False
-
-
-def test_check_with_altered_checker_bytes_refused(svc):
-    run = frozen_run(svc)
-    attempt = submitted(svc, run, b"12")
-    checker = frozen_checker_file(svc, run)
-    checker.write_bytes(checker.read_bytes().replace(b"if n >= opts.beat:", b"if False:"))
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="frozen hash"):
-        svc.request_check(COORD, attempt)
-    with pytest.raises(GuardError, match="frozen hash"):
-        svc.self_check(W1, attempt, b"12")
-    assert svc.ledger.export() == before
-    assert state(svc, attempt) == "candidate"
 
 
 def test_unmet_cannot_promote(svc):

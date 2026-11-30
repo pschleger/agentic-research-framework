@@ -15,7 +15,8 @@ from arf.cyoda.process import process_info
 from arf.project import Project
 from arf.tools import TOOLS
 
-from helpers import MAIN, arf_mcp, decided, needs_cyoda, path_without_cyoda, stamp
+from helpers import (MAIN, StdioServer, arf_mcp, decided, needs_cyoda, path_without_cyoda,
+                     stamp)
 
 pytestmark = pytest.mark.anyio
 
@@ -218,41 +219,22 @@ async def test_the_last_turns_usage_is_recorded_as_the_server_ends(project, path
     assert (usage["run_id"], usage["role"]) == (run["run_id"], "coordinator")
 
 
-def raw_server(project, path):
-    """An `arf-mcp` process driven by hand, so that a test can end it as a
-    session might: `send` writes a message and returns the reply to a request."""
-    env = {"CLAUDE_PROJECT_DIR": str(project), "PATH": path}
-    process = subprocess.Popen([sys.executable, "-m", "arf.mcp_server"], env=env,
-                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-
-    def send(message):
-        process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
-        process.stdin.flush()
-        return json.loads(process.stdout.readline()) if "id" in message else None
-
-    send({"id": 1, "method": "initialize",
-          "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                     "clientInfo": {"name": "test", "version": "0"}}})
-    send({"method": "notifications/initialized"})
-    return process, send
-
-
-def run_started(send):
-    reply = send({"id": 2, "method": "tools/call", "params": {"name": "start_run", "arguments": {
+def run_started(server):
+    error, text = server.call_tool("start_run", {
         "pack": "toy-pack", "tier": "smoke", "mode": "autonomous", "decision": decided(),
-        "_actor": MAIN}}})
-    return json.loads(reply["result"]["content"][0]["text"])["run_id"]
+        "_actor": MAIN})
+    assert not error, text
+    return json.loads(text)["run_id"]
 
 
 async def test_a_server_that_ended_abruptly_is_recovered_from(project, path):
     """A server killed mid-session leaves its lock file and record behind;
     the next one opens the project with no action from the person."""
-    killed, send = raw_server(project, path)
+    killed = StdioServer(project, path)
     try:
-        run_id = run_started(send)
+        run_id = run_started(killed)
     finally:
         killed.kill()
-        killed.communicate()
     async with arf_mcp(project, path) as ledger:
         status = await ledger.ok("status")
     assert status["last_run"]["id"] == run_id
@@ -261,14 +243,13 @@ async def test_a_server_that_ended_abruptly_is_recovered_from(project, path):
 async def test_a_server_asked_to_terminate_closes_the_project(project, path):
     """Asked to terminate while its input is still open, the server closes
     the project and exits."""
-    server, send = raw_server(project, path)
+    server = StdioServer(project, path)
     try:
-        run_started(send)
-        server.send_signal(signal.SIGTERM)
-        assert server.wait(timeout=30) == 0
+        run_started(server)
+        server.process.send_signal(signal.SIGTERM)
+        assert server.process.wait(timeout=30) == 0
     finally:
         server.kill()
-        server.communicate()
     p = Project(project)
     try:
         p.open()  # not busy

@@ -2,29 +2,12 @@
 payload on standard input."""
 import hashlib
 import json
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
-from helpers import arf_mcp, decided, path_without_cyoda
+from helpers import arf_mcp, decided, path_without_cyoda, run_hook
 
-HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 SESSION = "session-1"
-
-
-def run_hook(script, payload, project=None, raw=None, **extra_env):
-    """The completed process of `hooks/<script>` given `payload` (or the raw
-    text `raw`) on standard input; `project` becomes CLAUDE_PROJECT_DIR."""
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
-    if project is not None:
-        env["CLAUDE_PROJECT_DIR"] = str(project)
-    env.update(extra_env)
-    text = raw if raw is not None else json.dumps(payload, ensure_ascii=False)
-    return subprocess.run([sys.executable, str(HOOKS / script)], env=env, capture_output=True,
-                          input=text.encode("utf-8"))
 
 
 def pre_tool_use(tool_input, **who):

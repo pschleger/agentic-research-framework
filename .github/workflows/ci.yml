@@ -21,3 +21,18 @@ jobs:
           command -v cyoda
           cyoda --version
       - run: uv run --project server pytest -q
+      - name: The wheel installs, and its commands run
+        working-directory: server
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          uv venv --python 3.11 "$RUNNER_TEMP/wheel"
+          uv pip install --python "$RUNNER_TEMP/wheel" "$RUNNER_TEMP"/dist/*.whl
+          "$RUNNER_TEMP/wheel/bin/arf-mcp" --help
+          "$RUNNER_TEMP/wheel/bin/arf-replay" --help
+          "$RUNNER_TEMP/wheel/bin/arf-report" --help
+      - name: The hook scripts run under an old python3
+        run: |
+          uv python install 3.8
+          for hook in hooks/stamp.py hooks/inbox.py; do
+            uv run --no-project --python 3.8 python "$hook" < /dev/null
+          done
