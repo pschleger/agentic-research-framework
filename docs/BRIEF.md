@@ -70,7 +70,7 @@ These rules apply to every pack, every target and every run. The rest of this br
 1. **Replayable before review.** A claim enters review only with an artifact and a replay command.
 2. **Counterexamples decide.** A reproduced counterexample sends the claim back for revision or closes it.
 3. **Independent derivation.** Only a checker derived independently from the frozen specification can accept a claim. It is written and frozen before any candidate exists for its target. Its authors are agents working from the specification alone in a fresh context, who have not produced or seen any claim. Two authors write it independently, and the two versions are run against the pack's fixtures, its negative controls and generated inputs. The owner reviews any disagreement and freezes one version. Separate contexts give process isolation, not independence of judgement, and the cross-check between two authors is the guard against a blind spot shared with the candidates.
-4. **Self-checks are evidence, not acceptance.** Agents may read and run the pinned checker, and should check their own work. Acceptance happens only when the ledger service runs the pinned checker on the exact candidate revision. Agents never get write access to the checker, its fixtures or the acceptance rule. Only held-out test data is withheld from agents.
+4. **Self-checks are evidence, not acceptance.** Agents may read and run the pinned checker, and should check their own work. Acceptance happens only when the ledger service runs the pinned checker on the exact candidate revision. Only held-out test data is withheld from agents.
 5. **Bound to a revision.** A pass counts only for the exact revision and artifact it checked (Section 4).
 6. **Scope recorded.** Every accepted result records what its check covers: an exhaustive check covers a declared finite space, a test covers its inputs, and only a proof covers the general claim.
 7. **Strict checks go last.** Exploration stays cheap, with small controls and numerical probes. The expensive checks run on precisely stated claims that survived triage.
@@ -115,7 +115,7 @@ Branch results are always reported separately from the score: "We set out to do 
 
 Long runs produce more attempts and artifacts than a coordinator's context can hold. The first August session alone tried 650 ideas. The ledger lives in a store, and agents get queries rather than dumps. [1][s1]
 
-**Store.** The ledger is held in a local cyoda-go instance, an entity database with workflow state machines and a full audit history. Agents never reach it directly. They call a ledger service that holds the credentials, establishes each caller's role from the harness and not from the caller, evaluates the guards, and runs the verifier. See [`docs/ledger-cyoda.md`](ledger-cyoda.md). [7][s7]
+**Store.** The ledger is held in a local cyoda-go instance, an entity database with workflow state machines and a full audit history, or in a plain event log where cyoda-go is not installed. Agents work through a ledger service, which runs inside the session, takes each caller's role from the plugin's hook, evaluates the guards, and runs the verifier. See [`docs/ledger-cyoda.md`](ledger-cyoda.md). [7][s7]
 
 **Interface.** The ledger service offers: create, revise, get by ID and revision, query by field, transition with evidence, freeze a checker, history, and export. Each role sees only the operations it needs. Export writes every entity and transition to an append-only, hash-chained JSON Lines file, alongside a content-addressed artifact store, so a run can be replayed and audited without the backing store. A file-based ledger in [`server/arf/ledger/`](../server/arf/ledger/) replays an export under the same guards; it is the independent auditor and the test double.
 
@@ -163,7 +163,7 @@ A new revision inherits no earlier passes. Without this rule, revision 1 could p
 
 The framework is evaluated in three stages.
 
-1. **Conformance.** A suite attacks the framework's own rules on a small example tier of the covering-designs pack: a forged role, promotion on an earlier revision's pass, an edited checker, reading held-out data, acceptance without the owner. Every attempt must be refused and logged.
+1. **Conformance.** A suite checks the framework's own rules against ordinary failure on a small example tier: promotion on an earlier revision's pass, an owner action with no recorded decision, a check with a checker that no longer matches its frozen hash, and an export altered after the fact. The first three must be refused, and the altered export must fail replay.
 2. **Pilot B: smaller covering designs.** A real search problem with cheap verification. It tests whether coordination improves the search. Beating open records is a stretch goal: nothing yet gives a basis for estimating what a record improvement would cost.
 3. **A second pack of a different shape,** run on the unchanged core as the agnosticism test. Pilot A, daily totals from an event stream, is a candidate: a real engineering problem with a known solution strategy, where the candidate is a program and defects come with minimal traces.
 

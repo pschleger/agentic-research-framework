@@ -11,9 +11,9 @@ A problem pack holds everything specific to one research problem: the question, 
 
 Write the pack named in the arguments (`/arf:pack <name>`) into `packs/<name>/` in the project, together with the owner. Take the parts below in whatever order the problem suggests, and write files as decisions settle. Ask the owner wherever the choice is theirs: what counts as success, which instances matter, what is held out.
 
-**The checker itself is not written here.** It comes from the checker-first process in a run: two `arf:checker-author` agents each write one from the specification alone, before any candidate exists, the server compares them, and the owner freezes one. A checker written alongside the pack, by someone who knows the intended answers, could share their blind spots. What this skill produces is what the checker authors and the workers need: a specification precise enough to implement, fixtures that test an implementation, and the manifest.
+**The checker itself is not written here.** It comes from the checker-first process in a run: two `arf:checker-author` agents each write one from the specification alone, before any candidate exists, the ledger service compares them, and the owner freezes one. A checker written alongside the pack, by someone who knows the intended answers, could share their blind spots. What this skill produces is what the checker authors and the workers need: a specification precise enough to implement, fixtures that test an implementation, and the manifest.
 
-Two packs serve as worked examples: `server/tests/fixtures/toy-pack/` in the framework's repository, the smallest complete pack, and `packs/covering-designs/`, a real one.
+Two packs in the framework's repository serve as worked examples: `server/tests/fixtures/toy-pack/`, the smallest complete pack, and `packs/covering-designs/`, a real one.
 
 ## Layout
 
@@ -66,7 +66,7 @@ score_field = "score"
 4 = "alarm"
 ```
 
-- `command` is an argv list, never a shell line, and each element stays one argument whatever a parameter contains. It must use `{checker}`, the checker's file, and `{candidate}`, the candidate's file. `{pack}` is the pack's directory, `{heldout}` the pack's held-out data (it needs a `[heldout]` table), and every other placeholder must be a parameter of every instance. The checker runs in an empty temporary directory with a minimal environment, and with no network where an execution sandbox is available, so the command names its interpreter, or runs `{checker}` directly as a program with a `#!` line.
+- `command` is an argv list, never a shell line, and each element stays one argument whatever a parameter contains. It must use `{checker}`, the checker's file, and `{candidate}`, the candidate's file. `{pack}` is the pack's directory, `{heldout}` the pack's held-out data (it needs a `[heldout]` table), and every other placeholder must be a parameter of every instance. The checker runs in an empty temporary directory with a minimal environment, so the command names its interpreter, or runs `{checker}` directly as a program with a `#!` line.
 - `path` is where the frozen checker will live in the pack once one is frozen and shipped. Leave `sha256` empty until then. A pack that ships a frozen checker records its hash in `sha256` and the IDs of the agents who wrote it in `authors`.
 - `score_field` names the key of the checker's output that holds the score, if results are scored.
 - `[checker.exit_codes]` maps each exit code to a verdict of the core: `accepted`, `unmet` (valid, but the claim is not met), `rejected_with_counterexample`, `malformed`, `alarm` (something that should be impossible, such as a result below a proven bound) or `error`. An exit code not in the map counts as `error`.
@@ -91,17 +91,17 @@ Cover every exit code, the boundaries between outcomes, and malformed input. Inc
 ## Score, review and access
 
 - `[score]`: `per_instance` says what the number is, `aggregate` how instances combine (`sum`, `min` or `max`), and `better` which direction wins (`lower` or `higher`).
-- `[review]`: `required` is the number of referee reviews a candidate needs before it can be verified, `0` for none. `reproduce` is an optional argv template that the server runs when a referee files a defect, with `{candidate}`, `{trace}` (the referee's minimal trace), `{checker}` and `{pack}`; a non-zero exit means the defect reproduced. Without it, filed defects are never marked reproduced.
+- `[review]`: `required` is the number of referee reviews a candidate needs before it can be verified, `0` for none. `reproduce` is an optional argv template that the ledger service runs when a referee files a defect, with `{candidate}`, `{trace}` (the referee's minimal trace), `{checker}` and `{pack}`; a non-zero exit means the defect reproduced. Without it, filed defects are never marked reproduced.
 - `[access]`: `agents_read` and `agents_run` list what agents may read and run, `agents_write` what they may write (normally nothing), and `withheld` what is kept from them.
 - `[inputs]` (optional) records the data, tools, solvers and network policy agents may use.
-- `[heldout]` (optional) declares held-out data. It never goes in the pack: the owner imports it into the server's data directory with `arf heldout import <pack> <path>` from a terminal outside the session, and the checker reads it through `{heldout}`.
+- `[heldout]` (optional) declares held-out data: data the checker tests candidates on and agents are not shown. `path` is the directory that holds it, relative to the pack's directory or absolute. Keep it outside the pack's directory, because a run copies the whole pack into its record and its exports, and say in agents' briefs that it is not theirs to read. The checker reads it through `{heldout}`. An export does not contain it: a reviewer who has it gives its directory to `arf-replay --heldout`.
 
 ## Validating
 
-Run the validator and fix every problem it reports, then run it again until it prints `ok`:
+Call the ledger tool `status`: it lists every pack under `packs/`, with each problem the manifest validator finds in one that cannot be used. Fix every problem it reports and call it again until the pack is listed without problems. From a checkout of the framework, the same validator runs as:
 
 ```
-arf-pack-validate packs/<name>
+uv run --project <checkout>/server arf-pack-validate packs/<name>
 ```
 
-It is installed beside `arf`. The server registers the pack the next time the owner starts a session with `arf` in this project, or when the owner runs `arf pack add packs/<name>` from a terminal outside the session. A run on the pack then starts with the checker-first process.
+A run on the pack, `/arf:run <name>`, then starts with the checker-first process, unless the pack ships a frozen checker.

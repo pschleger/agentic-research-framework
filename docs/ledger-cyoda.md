@@ -1,6 +1,6 @@
 # The ledger on cyoda-go
 
-The ledger is stored in a local cyoda-go instance. Agents never reach it. They call the ledger service, which runs outside the session, holds the credentials and decides what each role may do. This note covers how the ledger maps onto cyoda-go and what the service has to do itself. The plugin design is in [`docs/superpowers/specs/2026-11-28-plugin-core-design.md`](superpowers/specs/2026-11-28-plugin-core-design.md).
+The ledger is stored in a local cyoda-go instance when the `cyoda` binary is on `PATH` as the project's record is created, and in a plain event log otherwise. Agents call the ledger service, which runs inside the session and decides what each role may do; the service is the only client of the instance, which lives under `.arf/cyoda/` in the project. This note covers how the ledger maps onto cyoda-go and what the service has to do itself. The plugin design is in [`docs/superpowers/specs/2026-11-28-plugin-core-design.md`](superpowers/specs/2026-11-28-plugin-core-design.md).
 
 ## What cyoda-go provides
 
@@ -12,13 +12,9 @@ cyoda-go is an Apache-2.0 Go server: an entity database with a workflow state ma
 - **Storage.** Memory, SQLite and PostgreSQL. The plugin uses SQLite on the local machine.
 - **Auth.** Mock mode accepts every request. JWT mode requires a token issued to an M2M client.
 
-## Why the ledger service is the gate
+## Why the ledger service holds the rules
 
-cyoda-go has no per-role permissions. Any client token reaches every data operation of its tenant, including importing workflows. It cannot protect data from the application in front of it. Three things follow:
-
-- **Agents get no credentials.** Only the ledger service holds the M2M client's secret, in its data directory, outside the reach of a sandboxed session.
-- **JWT mode is required.** Agents have a shell. In mock mode any of them could call the local API directly.
-- **The service enforces roles and guards.** It establishes each caller's role from Claude Code's own hook report, accepted only from the session process, evaluates the guards in `server/arf/ledger/guards.py` under a per-attempt lock, and only then fires the Cyoda transition.
+cyoda-go has no per-role permissions: any client token reaches every data operation of its tenant, including importing workflows. So the roles and guards live in the ledger service. It takes each caller's role from the stamp the plugin's hook writes into every ledger call, evaluates the guards in `server/arf/ledger/guards.py` under a lock, and only then fires the Cyoda transition. The instance runs in JWT mode with one M2M client, the ledger service's, whose secret is kept under `.arf/cyoda/`.
 
 ## Mapping
 
@@ -35,9 +31,9 @@ cyoda-go has no per-role permissions. Any client token reaches every data operat
 
 ## Writing an event
 
-`seq` is a unique key of the `Event` model, so cyoda-go never holds two events with the same `seq`. Provisioning declares the key before it locks the model, and refuses an instance whose locked `Event` model lacks it, naming its `<data_dir>/cyoda` directory: a locked model takes no keys, so that instance must be replaced. A create whose answer is lost (a timeout or a dropped connection), or that cyoda-go refuses because the `seq` is taken, is settled by reading back the event stored at that `seq`. If it is the event being written, the write counts as done. If no event is stored there after a lost answer, the operation is refused and memory does not change. A create that timed out may still commit after that read; the next event then takes the same `seq`, cyoda-go refuses it, and the ledger halts as below, so the log never holds two events at one `seq` and reopening the ledger takes up the late event. In every other case, the ledger cannot be sure its memory and the log agree: it refuses that operation and every later write, naming the cause, until it is opened again from the log. Reads go on working.
+`seq` is a unique key of the `Event` model, so cyoda-go never holds two events with the same `seq`. Provisioning declares the key before it locks the model, and refuses an instance whose locked `Event` model lacks it, naming its `.arf/cyoda` directory: a locked model takes no keys, so that instance must be replaced. A create whose answer is lost (a timeout or a dropped connection), or that cyoda-go refuses because the `seq` is taken, is settled by reading back the event stored at that `seq`. If it is the event being written, the write counts as done. If no event is stored there after a lost answer, the operation is refused and memory does not change. A create that timed out may still commit after that read; the next event then takes the same `seq`, cyoda-go refuses it, and the ledger halts as below, so the log never holds two events at one `seq` and reopening the ledger takes up the late event. In every other case, the ledger cannot be sure its memory and the log agree: it refuses that operation and every later write, naming the cause, until it is opened again from the log. Reads go on working.
 
-A port on localhost does not say who listens on it. The ledger's client is given a check by the instance that runs cyoda-go: before every request it confirms that the instance's own process is alive, and before it sends the client secret for a token it confirms that this process holds the listening sockets. When the process is gone the client sends nothing, the event is not written, and the ledger halts naming the cause; opening it again starts cyoda-go again.
+When the instance stops answering during a call, the service closes the ledger and says that the step may or may not have been recorded. The next call opens the ledger again from the log, starting cyoda-go again, and `run_state` then shows whether the step was recorded.
 
 ## Content and large content
 
@@ -55,9 +51,9 @@ The event log is the record, so an operation whose `Event` entity is stored has 
 
 An export from cyoda-go must replay through `FileLedger.replay()` under the same guards and produce the same entities. This is the test that the store does not change what the framework measures, and it runs in CI.
 
-## Setup
+## Provisioning
 
-The plugin's setup finds the `cyoda` binary on the owner's `PATH`, and stops with the command that installs it when there is none. With the binary found, it starts an instance on SQLite in JWT mode, creates the M2M client for the ledger service, and imports the entity models and workflows. The same script runs on a user's machine and in CI. The workflow and model definitions are written against `cyoda help workflows` and `cyoda help models`.
+The first ledger call in a project creates its record. When `cyoda` is on `PATH` then, and `ARF_STORE=file` does not choose the file store instead, the service provisions an instance under `.arf/cyoda/`: a signing key, the database on SQLite, the M2M client for the ledger service with its secret, and the entity models and workflows, on ports chosen free and kept in `.arf/cyoda/ports.json`. The record keeps its store from then on. The service starts the instance when it opens the record and stops it when the session ends; a later session starts it again. The same code provisions on a user's machine and in CI. The workflow and model definitions are written against `cyoda help workflows` and `cyoda help models`.
 
 ## Semantic search
 

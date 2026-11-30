@@ -130,3 +130,53 @@ def test_the_design_tool_table_names_every_tool():
             or line.startswith("| Referee") or line.startswith("| Checker author")]
     named = set(re.findall(r"`(\w+)`", "\n".join(rows)))
     assert set(ENTITLED) <= named
+
+
+WHY_THE_RECORD_MATTERS = (
+    "**Why the record matters.** Whatever this run produces will be reviewed independently, by "
+    "people who took no part in it, working from the record you leave. A claim that passes "
+    "here but does not hold up will fail there. So nothing is gained by getting a check to "
+    "pass that should not pass: the only useful outcome is a result that is true, with a "
+    "record that shows how it was reached. An honest account of what did not work is as "
+    "useful to the next person as a success.")
+
+
+def agent_text(agent):
+    return (PLUGIN / "agents" / f"{agent}.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", [f"agents/{a}.md" for a in AGENTS] + ["skills/run/SKILL.md"])
+def test_the_instructions_say_why_the_record_matters(path):
+    text = " ".join((PLUGIN / path).read_text(encoding="utf-8").split())
+    assert WHY_THE_RECORD_MATTERS in text
+
+
+def test_the_agents_share_one_common_part():
+    """Everything between an agent file's front matter and its role's own
+    heading is the same in all three, so parallel agents share a prefix."""
+    def shared(agent):
+        body = agent_text(agent).split("\n---\n", 1)[1]
+        assert "\n## Your role: " in body, agent
+        return body.split("\n## Your role: ", 1)[0]
+    parts = {agent: shared(agent) for agent in AGENTS}
+    assert len(set(parts.values())) == 1, parts
+
+
+@pytest.mark.parametrize("path", [f"agents/{a}.md" for a in AGENTS]
+                         + [f"skills/{s}/SKILL.md" for s in SKILLS])
+def test_no_instructions_speak_of_machinery_that_does_not_exist(path):
+    text = (PLUGIN / path).read_text(encoding="utf-8").lower()
+    for phrase in ("sandbox", "launcher", "arf setup", "data directory"):
+        assert phrase not in text, (path, phrase)
+
+
+def test_the_run_skill_says_how_to_put_each_decision_to_the_owner():
+    text = skill_text("run")
+    assert "\n## Putting a decision to the owner\n" in text
+    for name in OWNER_TOOLS:
+        assert f"`{name}" in text, name
+
+
+def test_the_guide_covers_reproducing_and_reporting():
+    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
+    assert "arf-replay" in text and "/arf:report" in text
