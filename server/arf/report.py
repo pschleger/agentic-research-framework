@@ -249,9 +249,12 @@ def _parsed(at: str | None) -> datetime | None:
 
 
 def _between(start: str | None, end: str | None) -> float | None:
-    """The seconds from one recorded time to another; None if either is missing."""
+    """The seconds from one recorded time to another; None if either is
+    missing, or if the second is before the first (a clock that went back)."""
     first, last = _parsed(start), _parsed(end)
-    return (last - first).total_seconds() if first and last else None
+    if not (first and last) or last < first:
+        return None
+    return (last - first).total_seconds()
 
 
 def _duration(seconds: float) -> str:
@@ -345,13 +348,9 @@ def _plural(count: int, one: str, many: str | None = None) -> str:
     return f"{count} {one if count == 1 else (many or one + 's')}"
 
 
-def _counter(record_id: str) -> int:
-    """The number of a record's ID. Every ID is taken from one counter, so a
-    lower number was recorded earlier."""
-    try:
-        return int(str(record_id).rsplit("-", 1)[1])
-    except (IndexError, ValueError):
-        return 0
+def _move_key(move: dict[str, Any]) -> str:
+    """The key of a change of state among an attempt's steps."""
+    return f"transition {move['seq']}"
 
 
 def _mode(mode: str) -> str:
@@ -378,9 +377,12 @@ class _Report:
         self.described: dict[str, str] = {}
         # When each record was created, from the event that created it.
         self.created_at: dict[str, str | None] = {}
+        # Where each record was created in the event log, which orders them.
+        self.created_seq: dict[str, int] = {}
         for event in self.events:
             if event["op"] == "create":
                 self.created_at[event["id"]] = event.get("at")
+                self.created_seq[event["id"]] = event["seq"]
             elif event["op"] == "freeze_checker":
                 self.created_at[event["checker_id"]] = event.get("at")
         self.ended_at = next((e.get("at") for e in self.events
@@ -435,6 +437,11 @@ class _Report:
     def _transitions(self, attempt_id: str) -> list[dict[str, Any]]:
         return [e for e in self.events if e["op"] == "transition" and e["id"] == attempt_id]
 
+    def _last_verified(self, att: dict[str, Any]) -> dict[str, Any] | None:
+        """The transition that last verified the attempt."""
+        moves = [t for t in self._transitions(att["id"]) if t["to"] == "verified"]
+        return moves[-1] if moves else None
+
     def _ending_move(self, att: dict[str, Any]) -> dict[str, Any] | None:
         """The transition that put the attempt in its present state."""
         moves = [t for t in self._transitions(att["id"]) if t["to"] == att["state"]]
@@ -466,19 +473,24 @@ class _Report:
             return f"target {target_id}"
 
     def _messages_by_record(self) -> dict[str, list[dict[str, Any]]]:
-        """Each owner message under the record of an attempt it came just
-        after: the attempt's record with the highest ID below the message's."""
-        records = []
+        """Each owner message under the step of an attempt it came just after:
+        the record, or the change of state told in place, last before it in
+        the event log. A change of state is keyed by its event's seq."""
+        steps: list[tuple[int, str]] = []
         for att in self.attempts:
-            records.append(att["id"])
+            ids = [att["id"]]
             for kind in ("CheckRun", "Review", "Defect"):
-                records += [r["id"] for r in self.ledger.query(kind, attempt_id=att["id"])]
-            records += [a["id"] for a in self.ledger.query("Artifact", attempt_id=att["id"])
-                        if a["kind"] in ("candidate", "self_check_output")]
-        records.sort(key=_counter)
+                ids += [r["id"] for r in self.ledger.query(kind, attempt_id=att["id"])]
+            ids += [a["id"] for a in self.ledger.query("Artifact", attempt_id=att["id"])
+                    if a["kind"] in ("candidate", "self_check_output")]
+            steps += [(self.created_seq.get(i, 0), i) for i in ids]
+            steps += [(t["seq"], _move_key(t)) for t in self._transitions(att["id"])
+                      if t["to"] in ("verified", "open")]
+        steps.sort()
         followers: dict[str, list[dict[str, Any]]] = {}
         for message in self.owner_messages:
-            before = [r for r in records if _counter(r) < _counter(message["id"])]
+            seq = self.created_seq.get(message["id"], 0)
+            before = [key for step, key in steps if step < seq]
             if before:
                 followers.setdefault(before[-1], []).append(message)
         return followers
@@ -790,8 +802,8 @@ class _Report:
                           f"{done[0].lower()}{done[1:]}", ""]
         lines += ["### Messages from the owner", "",
                   "This lists what the owner wrote to the coordinator during the run, in the "
-                  "order it was received. Each is also given under Routes tried, at the point "
-                  "in the work where it was received.", ""]
+                  "order it was received. A message that came while a route was under way is "
+                  "also given under Routes tried, where it fell among a route's records.", ""]
         if not self.owner_messages:
             lines += ["No message from the owner was recorded during the run.", ""]
         for message in self.owner_messages:
@@ -881,8 +893,7 @@ class _Report:
                     "opening until its timebox ran out.")
         move = self._ending_move(att)
         if att["state"] == "accepted":
-            move = next((t for t in self._transitions(att["id"]) if t["to"] == "verified"),
-                        move)
+            move = self._last_verified(att) or move
         seconds = _between(opened, move.get("at") if move else None)
         if seconds is None:
             return None
@@ -908,33 +919,56 @@ class _Report:
             lines.append("")
         if candidate is None:
             lines += ["No candidate was submitted for this revision.", ""]
-        # The revision's records, in the order they were recorded.
+        # The revision's records and changes of state, in the order they happened.
         items: list[tuple[int, str, Callable[[], list[str]]]] = []
+        for move in self._transitions(att["id"]):
+            if move["to"] in ("verified", "open") and self._revision_at(att, move) == revision:
+                items.append((move["seq"], _move_key(move),
+                              lambda move=move: self._change(att, revision, move)))
         for art in self.ledger.query("Artifact", attempt_id=att["id"],
                                      attempt_revision=revision):
             if art["kind"] == "self_check_output":
-                items.append((_counter(art["id"]), art["id"],
+                items.append((self.created_seq.get(art["id"], 0), art["id"],
                               lambda art=art: self._self_check(art)))
             elif art["kind"] == "candidate":
-                items.append((_counter(art["id"]), art["id"],
+                items.append((self.created_seq.get(art["id"], 0), art["id"],
                               lambda art=art: self._candidate_lines(att, revision, art)))
         for check in self.ledger.query("CheckRun", attempt_id=att["id"],
                                        attempt_revision=revision):
-            items.append((_counter(check["id"]), check["id"],
+            items.append((self.created_seq.get(check["id"], 0), check["id"],
                           lambda check=check: self._check(check)))
         for review in self.ledger.query("Review", attempt_id=att["id"],
                                         attempt_revision=revision):
-            items.append((_counter(review["id"]), review["id"],
+            items.append((self.created_seq.get(review["id"], 0), review["id"],
                           lambda review=review: self._review(review)))
         for defect in self.ledger.query("Defect", attempt_id=att["id"],
                                         attempt_revision=revision):
-            items.append((_counter(defect["id"]), defect["id"],
+            items.append((self.created_seq.get(defect["id"], 0), defect["id"],
                           lambda defect=defect: self._defect(defect)))
         for _, record_id, describe in sorted(items, key=lambda item: item[0]):
             lines += describe()
             lines += self._followed_by(record_id)
         lines += self._unfilled_slots(att, revision)
         return lines
+
+    def _revision_at(self, att: dict[str, Any], move: dict[str, Any]) -> int:
+        """The attempt's revision when a change of state happened."""
+        return 1 + sum(1 for e in self.events if e["op"] == "revise" and e["id"] == att["id"]
+                       and e["seq"] < move["seq"])
+
+    def _change(self, att: dict[str, Any], revision: int, move: dict[str, Any]) -> list[str]:
+        """A change of state, told where it happened among a revision's records."""
+        if move["to"] == "open":
+            return [f"{self._reopening(att, move)}.", ""]
+        checks = [c for c in self.ledger.query("CheckRun", attempt_id=att["id"],
+                                               attempt_revision=revision)
+                  if c["verdict"] == "accepted"
+                  and self.created_seq.get(c["id"], 0) < move["seq"]]
+        accepted = f": check {checks[-1]['id']} had accepted it" if checks else ""
+        reviews = (", and every review the run required had passed"
+                   if self.run["required_reviews"] else "")
+        return [f"The ledger service verified this revision{_when(move.get('at'))}"
+                f"{accepted}{reviews}.", ""]
 
     def _self_check(self, art: dict[str, Any]) -> list[str]:
         at = self.created_at.get(art["id"])
@@ -1032,11 +1066,16 @@ class _Report:
     def _back_to_open(self, att: dict[str, Any]) -> str | None:
         """What sent an attempt back to open the last time it went there."""
         moves = [t for t in self._transitions(att["id"]) if t["to"] == "open"]
-        if not moves:
-            return None
-        move = moves[-1]
+        return self._reopening(att, moves[-1]) if moves else None
+
+    def _reopening(self, att: dict[str, Any], move: dict[str, Any]) -> str:
+        """What sent an attempt back to open in the transition `move`: a check
+        that did not pass, or the defects reproduced against it since its
+        previous change of state."""
         at = _when(move.get("at"))
         earlier = [e for e in self.events if e["seq"] < move["seq"]]
+        previous = max((t["seq"] for t in self._transitions(att["id"])
+                        if t["seq"] < move["seq"]), default=0)
         last_check = next((e for e in reversed(earlier) if e["op"] == "create"
                            and e["kind"] == "CheckRun"
                            and e["data"].get("attempt_id") == att["id"]), None)
@@ -1049,7 +1088,7 @@ class _Report:
             return (f"Check {check['id']} of revision {check['attempt_revision']} gave the "
                     f"verdict {self._verdict(check)}, which sent it back to open{at}")
         defects = [e["id"] for e in earlier if e["op"] == "mark_reproduced"
-                   and self._defect_of(e["id"]) == att["id"]]
+                   and e["seq"] > previous and self._defect_of(e["id"]) == att["id"]]
         named = _and([f"defect {d}" for d in defects]) or "a reproduced defect"
         release = next((e for e in self.events if e["seq"] > move["seq"]
                         and e["op"] == "release" and e["id"] == att["id"]), None)
@@ -1073,8 +1112,7 @@ class _Report:
         who = self._who(move["actor"]) if move else "It"
         if state in ("verified", "accepted"):
             check = self._accepted_check(att)
-            verified = next((t for t in self._transitions(att["id"]) if t["to"] == "verified"),
-                            None)
+            verified = self._last_verified(att)
             when = _when(verified.get("at")) if verified else ""
             lines = [(f"Check {check['id']} accepted revision {check['attempt_revision']}"
                       + (f" with score {_number(check['score'])}"
@@ -1126,11 +1164,8 @@ class _Report:
                        if d.get("reproduced")]
             named = _and([f"defect {d['id']}" for d in defects]) or "a reproduced defect"
             lines = [f"{who} refuted it{at} on {named}, which the ledger service reproduced "
-                     f"against revision {att['revision']}. Its root cause, as filed:"]
-            for defect in defects:
-                lines += ["", *self._record_text(defect["root_cause"],
-                                                 f"Root cause of defect {defect['id']}",
-                                                 f"the root cause of defect {defect['id']}")]
+                     f"against revision {att['revision']}. The root cause is quoted with the "
+                     "defect, under Routes tried."]
             return lines + self._more_evidence(evidence)
         if state == "expired":
             when = (f" at {_utc(att['expires_at'])}" if att.get("expires_at") is not None
@@ -1274,6 +1309,12 @@ class _Report:
             lines.append(f"Instance {inst.id} has no verified result: {why}")
         return [" ".join(lines), ""] if lines else []
 
+    def _now(self, att: dict[str, Any]) -> str:
+        """Where an attempt stands, as a sentence."""
+        if self.ended and att["state"] in STATES_AT_THE_END:
+            return f"{_capital(STATES_AT_THE_END[att['state']][1])}."
+        return f"The attempt's state is now {self._state(att['state'])[0]}."
+
     def _outcome(self, att: dict[str, Any]) -> str:
         """What became of an attempt, as the end of a sentence."""
         state = att["state"]
@@ -1346,8 +1387,8 @@ class _Report:
                 lines += [f"#### Check {check['id']}: {self._verdict(check)}", "",
                           f"It checked revision {check['attempt_revision']} of attempt "
                           f"{att['id']} (instance {att['instance']}){_when(at)}, and sent the "
-                          f"attempt back to open.{later} The attempt's state is now "
-                          f"{self._state(att['state'])[0]}. The check's output:", ""]
+                          f"attempt back to open.{later} {self._now(att)} The check's "
+                          "output:", ""]
                 lines += self._artifact(check.get("output_sha256"),
                                         f"the output of check {check['id']}")
                 lines.append("")
@@ -1360,13 +1401,8 @@ class _Report:
                 lines += [f"#### Defect {defect['id']}, against revision "
                           f"{defect['attempt_revision']} of attempt {defect['attempt_id']}", "",
                           f"It was filed{_when(at)} by {self._filed_by(defect)}. {reproduced} "
-                          "Its trace and the output of its reproduction are given with attempt "
-                          f"{defect['attempt_id']} under Routes tried. Its root cause, as "
-                          "filed:", ""]
-                lines += self._record_text(defect["root_cause"],
-                                           f"Root cause of defect {defect['id']}",
-                                           f"the root cause of defect {defect['id']}")
-                lines.append("")
+                          "Its root cause, its trace and the output of its reproduction are "
+                          f"given with attempt {defect['attempt_id']} under Routes tried.", ""]
         if reviews:
             lines += ["### Reviews that failed", ""]
             for review in reviews:

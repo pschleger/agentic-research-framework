@@ -15,9 +15,10 @@ from arf.report import ReportError, main, render
 from arf.service import LedgerService
 from arf.tools import TOOLS, arguments
 
-from helpers import (COORD, OWNER, R2, W1, W2, W3, CA1, CA2, TOY_COMMAND, Clock,
+from helpers import (COORD, OWNER, R1, R2, W1, W2, W3, CA1, CA2, TOY_COMMAND, Clock,
                      author_and_freeze, claimed, decided, even_drafts, freeze_toy, frozen_run,
-                     held_pack, open_branch, review_run, submitted, toy_checker, toy_run, work)
+                     held_pack, open_branch, review_run, state, submitted, toy_checker, toy_run,
+                     work)
 
 GENERATED = {"## The question", "## The owner's decisions", "## Routes tried",
              "## What was verified", "## What did not work", "## Branch targets",
@@ -134,7 +135,10 @@ def test_failures_are_reported_with_their_evidence(toy, review):
     (refuted,) = svc.ledger.query("Attempt", run_id=run_id, state="refuted")
     (defect,) = svc.ledger.query("Defect", attempt_id=refuted["id"])
     assert f"Attempt {refuted['id']}" in failed and "refuted" in failed
-    assert f"> {defect['root_cause']}" in failed and f"defect {defect['id']}" in failed
+    assert f"Defect {defect['id']}" in failed and f"defect {defect['id']}" in failed
+    # The root cause is quoted once, with the defect under Routes tried.
+    assert render(dest).count(f"> {defect['root_cause']}") == 1
+    assert f"> {defect['root_cause']}" in section(render(dest), "Routes tried")
 
 
 def test_nothing_is_shortened(svc, tmp_path):
@@ -598,3 +602,118 @@ def test_short_self_check_outputs_are_quoted(toy):
     routes = section(render(toy[2]), "Routes tried")
     after = routes[routes.index("Self-check by its worker"):]
     assert after.split("\n\n")[1] == '```\n{"verdict": "better", "score": 7}\n```'
+
+
+def verified_twice(svc):
+    """An attempt verified, then reopened by a reproduced defect and the
+    coordinator, then revised and verified again, a minute between steps."""
+    def tick(seconds=60):
+        svc.clock.now += seconds
+    run = svc.start_run(OWNER, "toy-pack", "review", "hands_on", decided("start the run"))
+    author_and_freeze(svc, run)
+    tick()
+    att = work(svc, run, "r1", W1, b"7")
+    svc.assign_review(COORD, att, ["assumptions", "arithmetic"])
+    svc.request_check(COORD, att)
+    tick()
+    for referee in (R1, R2):
+        svc.my_assignment(referee, att)
+        svc.submit_review(referee, att, "pass")
+    assert state(svc, att) == "verified"
+    tick(300)
+    defect = svc.file_defect(R1, att, "the integer is the trace", b"7")["defect_id"]
+    tick()
+    svc.assign_revision(COORD, att)
+    tick(600)
+    svc.my_brief(W2, att)
+    svc.submit_candidate(W2, att, b"6", "revised", "cat candidate")
+    svc.assign_review(COORD, att, ["assumptions", "arithmetic"])
+    svc.request_check(COORD, att)
+    tick()
+    for referee in (R1, R2):
+        svc.my_assignment(referee, att)
+        svc.submit_review(referee, att, "pass")
+    assert state(svc, att) == "verified"
+    return run, att, defect
+
+
+def verified_at(svc, att):
+    return [e["at"] for e in svc.ledger.export()
+            if e["op"] == "transition" and e["id"] == att and e["to"] == "verified"]
+
+
+def test_a_re_verified_attempt_gives_its_last_verification_time(tmp_path, registry,
+                                                                packs_root):
+    svc = service(tmp_path, registry, packs_root, "ledger")
+    run, att, _ = verified_twice(svc)
+    first, last = verified_at(svc, att)
+    ending = section(render(exported(svc, run["run_id"], tmp_path / "once")),
+                     "Routes tried").split("#### How it ended")[-1]
+    assert f"verified it at {last}" in ending and first not in ending
+
+    svc.clock.now += 60
+    svc.accept_result(OWNER, att, decided("accept it"))
+    ending = section(render(exported(svc, run["run_id"], tmp_path / "accepted")),
+                     "Routes tried").split("#### How it ended")[-1]
+    opened = next(e["at"] for e in svc.ledger.export() if e["op"] == "create" and e["id"] == att)
+    ran = (datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ")
+           - datetime.strptime(opened, "%Y-%m-%dT%H:%M:%SZ")).total_seconds()
+    assert ran == 1080  # to the second verification, not the first
+    assert "It ran for 18 min 0 s, from its opening to its end." in ending
+
+
+def test_state_changes_are_told_where_they_happen(tmp_path, registry, packs_root, toy):
+    svc = service(tmp_path, registry, packs_root, "ledger")
+    run, att, defect = verified_twice(svc)
+    first, _ = verified_at(svc, att)
+    routes = section(render(exported(svc, run["run_id"], tmp_path / "export")), "Routes tried")
+    attempt = routes[routes.index(f"### Attempt {att}"):]
+    revision_1 = attempt[:attempt.index("#### Revision 2")]
+    told = revision_1.index(f"The ledger service verified this revision at {first}")
+    reopened = revision_1.index("back to open")
+    assert told < revision_1.index(f"Defect {defect}") < reopened
+    assert f"defect {defect}" in revision_1[reopened - 200:]
+
+    svc, run_id, dest = toy
+    (unmet,) = svc.ledger.query("CheckRun", verdict="unmet")
+    routes = section(render(dest), "Routes tried")
+    attempt = routes[routes.index(f"### Attempt {unmet['attempt_id']}"):]
+    revision_1 = attempt[:attempt.index("#### Revision 2")]
+    assert revision_1.index(f"Check {unmet['id']}") < revision_1.index("back to open")
+
+
+def test_a_reopening_names_only_the_defects_since_the_last_change(tmp_path, registry,
+                                                                  packs_root):
+    svc = service(tmp_path, registry, packs_root, "ledger")
+    run, att, first_defect = verified_twice(svc)
+    svc.clock.now += 60
+    second_defect = svc.file_defect(R1, att, "the integer is the trace", b"6")["defect_id"]
+    svc.assign_revision(COORD, att)
+    routes = section(render(exported(svc, run["run_id"], tmp_path / "export")), "Routes tried")
+    ending = routes.split("#### How it ended")[-1]
+    assert f"defect {second_defect}" in ending and f"defect {first_defect}" not in ending
+    revision_2 = routes[routes.index("#### Revision 2"):routes.index("#### How it ended")]
+    reopening = revision_2[revision_2.rindex("After "):]
+    assert f"defect {first_defect}" not in reopening.split("\n")[0]
+
+
+def test_the_message_list_says_which_messages_appear_in_the_routes(toy):
+    decisions = section(render(toy[2]), "The owner's decisions")
+    assert "where it fell among a route's records" in decisions
+
+
+def test_a_clock_that_goes_back_gives_no_negative_span(tmp_path, registry, packs_root):
+    clock = Clock()
+    svc = service(tmp_path, registry, packs_root, "ledger", clock)
+    run = frozen_run(svc)
+    att = claimed(svc, run)
+    clock.now -= 30
+    svc.close_route(W1, att, "No integer in the range has the property.")
+    text = render(exported(svc, run["run_id"], tmp_path / "export"))
+    assert "-30 s" not in text and "It ran for" not in text
+
+
+def test_what_did_not_work_uses_the_ended_run_wording(counter):
+    failed = section(render(counter[2]), "What did not work")
+    assert "state is now open" not in failed
+    assert "It was left open when the owner ended the run." in failed
