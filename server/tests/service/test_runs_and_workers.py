@@ -3,8 +3,9 @@ import hashlib
 
 import pytest
 
-from arf.ledger import GuardError
-from arf.service import SERVICE
+from arf.ledger import FileLedger, GuardError
+from arf.registry import PackRegistry
+from arf.service import SERVICE, LedgerService
 
 from helpers import (CA1, COORD, OWNER, R1, W1, W2, checkrun_unmet, claimed, decided, frozen_run,
                      state, submitted)
@@ -45,6 +46,23 @@ def test_start_run_refuses_unknown_pack_tier_and_mode(svc):
         with pytest.raises(GuardError):
             svc.start_run(OWNER, *args, decided("start the run"))
     assert svc.ledger.export() == []
+
+
+def test_a_mistyped_pack_name_is_told_the_packs_there(tmp_path, packs_root):
+    def service(sources):
+        return LedgerService(FileLedger(tmp_path / "ledger"),
+                             PackRegistry(tmp_path / "data", sources=sources),
+                             project_dir=sources.parent)
+    (packs_root / "notes").mkdir()  # a directory with no pack.toml is not a pack
+    with pytest.raises(GuardError) as refused:
+        service(packs_root).start_run(OWNER, "toy", "smoke", "autonomous", decided())
+    assert str(refused.value) == ("no pack named 'toy' under packs/; the packs there are: "
+                                  "toy-pack")
+    empty = tmp_path / "other" / "packs"
+    empty.mkdir(parents=True)
+    with pytest.raises(GuardError) as refused:
+        service(empty).start_run(OWNER, "toy", "smoke", "autonomous", decided())
+    assert str(refused.value) == "no pack named 'toy' under packs/, which holds none"
 
 
 def test_start_run_reuses_frozen_target(svc):

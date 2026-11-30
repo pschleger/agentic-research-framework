@@ -266,11 +266,28 @@ class LedgerService:
         _require(isinstance(name, str) and name not in ("", ".", "..")
                  and Path(name).name == name, f"{name!r} is not a pack name")
         try:
-            return load_pack(self.packs.source(name))
+            source = self.packs.source(name)
+            if self.packs.sources is not None and not (source / "pack.toml").is_file():
+                raise GuardError(self._no_such_pack(name))
+            return load_pack(source)
         except KeyError as exc:
             raise GuardError(f"no pack named {name!r} is registered") from exc
         except PackError as exc:
             raise GuardError(f"pack {name!r} cannot be used: {exc}") from exc
+
+    def _no_such_pack(self, name: str) -> str:
+        """Why `name` names no pack in the project's packs directory, with
+        the packs it holds."""
+        sources = self.packs.sources
+        try:
+            where = f"{sources.relative_to(self.project_dir)}/"
+        except (TypeError, ValueError):
+            where = f"{sources}/"
+        found = sorted(p.name for p in sources.iterdir()
+                       if (p / "pack.toml").is_file()) if sources.is_dir() else []
+        if not found:
+            return f"no pack named {name!r} under {where}, which holds none"
+        return f"no pack named {name!r} under {where}; the packs there are: {', '.join(found)}"
 
     def _register(self, pack: Pack) -> Pack:
         """The service's copy of `pack`, registered as the current one."""
