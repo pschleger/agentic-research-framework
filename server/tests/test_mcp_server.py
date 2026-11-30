@@ -291,9 +291,10 @@ async def test_export_writes_into_the_run_folder(project, path):
         out = await ledger.ok("export", run_id=run["run_id"])
         assert "no Run" in await ledger.refused("export", run_id="run-999999")
     directory = project / "runs" / run["run_id"] / "export"
-    assert out == {"path": str(directory)}
     events = [json.loads(line) for line in
               (directory / "events.jsonl").read_text().splitlines()]
+    assert out == {"path": str(directory), "events": len(events), "artifacts": 0}
+    assert json.loads((directory / "export.json").read_text())["run_id"] == run["run_id"]
     assert events[0]["seq"] == 1
     assert any(e["op"] == "create" and e["kind"] == "Run" for e in events)
     events_in_record = (project / ".arf" / "ledger" / "events.jsonl").read_text().splitlines()

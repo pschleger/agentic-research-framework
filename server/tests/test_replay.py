@@ -1,0 +1,291 @@
+"""Export and `arf-replay`: a run's export stands on its own, and every check
+recorded in it runs again from the export alone, each reported as
+reproduced, different or not run."""
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from arf.cyoda.ledger import CyodaLedger
+from arf.ledger import ChainError, FileLedger
+from arf.ledger.eventstore import event_hash
+from arf.project import Project
+from arf.replay import main, replay
+from arf.service import LedgerService
+
+from helpers import (COORD, OWNER, W1, W2, W3, decided, even_drafts, frozen_run, needs_cyoda,
+                     open_branch, submitted, work)
+
+
+def recorded_run(svc):
+    """A run on the toy pack: one attempt accepted, one unmet and then revised
+    to accepted, one rejected with a counterexample."""
+    run = frozen_run(svc)
+    accepted = work(svc, run, "i1", W1, b"7")
+    assert svc.request_check(COORD, accepted)["verdict"] == "accepted"
+    revised = work(svc, run, "i1", W2, b"12")
+    assert svc.request_check(COORD, revised)["verdict"] == "unmet"
+    svc.my_brief(W3, revised)
+    svc.submit_candidate(W3, revised, b"6", "revised", "cat candidate")
+    assert svc.request_check(COORD, revised)["verdict"] == "accepted"
+    wrong = work(svc, run, "i3", W1, b"-1")
+    assert svc.request_check(COORD, wrong)["verdict"] == "rejected_with_counterexample"
+    return run["run_id"]
+
+
+@pytest.fixture
+def project(packs_root, monkeypatch):
+    """The service on a project's own record, kept in a plain file."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    p = Project(packs_root.parent)
+    yield p
+    p.close()
+
+
+@pytest.fixture
+def exported(project):
+    """The export of the recorded run, where the export tool writes it."""
+    svc = project.open()
+    run_id = recorded_run(svc)
+    dest = project.root / "runs" / run_id / "export"
+    out = svc.export(COORD, run_id, dest)
+    assert out["path"] == str(dest)
+    return dest
+
+
+def rechained(events):
+    """`events` with every event's `prev` made the hash of the event before it."""
+    prev = ""
+    for event in events:
+        event["prev"] = prev
+        prev = event_hash(event)
+    return events
+
+
+def read_events(directory):
+    return [json.loads(line) for line in (directory / "events.jsonl").read_text().splitlines()]
+
+
+def write_events(directory, events):
+    (directory / "events.jsonl").write_text(
+        "".join(json.dumps(e, sort_keys=True) + "\n" for e in events))
+
+
+def outcomes(results):
+    return [r.outcome for r in results]
+
+
+def test_every_check_is_reproduced(exported, project, capsys):
+    results = replay(exported)
+    assert outcomes(results) == ["reproduced"] * 4
+    assert [r.verdict_then for r in results] == [
+        "accepted", "unmet", "accepted", "rejected_with_counterexample"]
+    assert [r.verdict_now for r in results] == [r.verdict_then for r in results]
+
+    index = json.loads((exported / "export.json").read_text())
+    events = read_events(exported)
+    assert index["run_id"] == exported.parent.name
+    assert index["format"] == 1 and index["events"] == len(events)
+    assert events == project.service.ledger.export()  # the whole log
+    stored = [p for p in (exported / "artifacts").rglob("*") if p.is_file()]
+    assert index["artifacts"] == len(stored)
+    assert all(p.parent.name == p.name[:2] for p in stored)
+    ledger = project.service.ledger
+    named = ({m["content_sha256"] for m in ledger.query("Message")}  # the briefs
+             | {c["output_sha256"] for c in ledger.query("CheckRun")}
+             | {a["sha256"] for a in ledger.query("Artifact")})
+    assert named <= {p.name for p in stored}
+    run = project.service.ledger.get("Run", index["run_id"])
+    assert (exported / "packs" / run["pack"] / run["pack_hash"] / "pack.toml").is_file()
+
+    assert main([str(exported)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 5 and out[-1] == "4 reproduced, 0 different, 0 could not be run"
+
+
+def test_installed_command_replays_an_export(exported):
+    command = Path(sys.executable).with_name("arf-replay")
+    out = subprocess.run([str(command), str(exported), "--json"], capture_output=True,
+                         text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    listed = json.loads(out.stdout)
+    assert [r["outcome"] for r in listed] == ["reproduced"] * 4
+    assert set(listed[0]) == {"checkrun_id", "attempt_id", "verdict_then", "verdict_now",
+                              "outcome", "detail"}
+
+
+def test_export_replaces_an_earlier_one(exported, project):
+    (exported / "stale.txt").write_text("from an earlier export")
+    run_id = json.loads((exported / "export.json").read_text())["run_id"]
+    project.service.export(COORD, run_id, exported)
+    assert not (exported / "stale.txt").exists()
+    assert outcomes(replay(exported)) == ["reproduced"] * 4
+
+
+def test_replay_needs_no_ledger(exported, project, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(exported, elsewhere)
+    project.close()
+    shutil.rmtree(project.root)
+    assert not project.arf.exists()
+    assert outcomes(replay(elsewhere)) == ["reproduced"] * 4
+
+
+def test_replay_writes_nothing_in_the_export(exported):
+    before = sorted((p.relative_to(exported), p.stat().st_mtime_ns)
+                    for p in exported.rglob("*"))
+    replay(exported)
+    assert sorted((p.relative_to(exported), p.stat().st_mtime_ns)
+                  for p in exported.rglob("*")) == before
+
+
+def test_altered_candidate_is_reported(exported, project):
+    first = project.service.ledger.query("CheckRun")[0]
+    sha = first["candidate_sha256"]
+    (exported / "artifacts" / sha[:2] / sha).write_bytes(b"8")
+    results = replay(exported)
+    assert outcomes(results) == ["could_not_run", "reproduced", "reproduced", "reproduced"]
+    assert results[0].checkrun_id == first["id"] and results[0].verdict_now is None
+    assert results[0].detail == ("the candidate file in the export does not match the hash "
+                                 "recorded for it")
+
+
+def test_altered_checker_is_reported(exported, project):
+    sha = project.service.ledger.query("CheckRun")[0]["checker_hash"]
+    path = exported / "artifacts" / sha[:2] / sha
+    path.write_bytes(path.read_bytes() + b"# edited\n")
+    results = replay(exported)
+    assert outcomes(results) == ["could_not_run"] * 4
+    assert "checker file in the export does not match" in results[0].detail
+
+
+def edited_first_check(exported, tmp_path, edit):
+    """A copy of the export with the first CheckRun's recorded fields changed
+    by `edit` and the chain rebuilt."""
+    copy = tmp_path / "copy"
+    shutil.copytree(exported, copy)
+    events = read_events(copy)
+    edit(next(e for e in events if e["kind"] == "CheckRun")["data"])
+    write_events(copy, rechained(events))
+    return copy
+
+
+def test_checker_that_now_disagrees_is_different(exported, tmp_path, capsys):
+    copy = edited_first_check(exported, tmp_path,
+                              lambda data: data["exit_codes"].update({"0": "unmet"}))
+    results = replay(copy)
+    assert outcomes(results) == ["different", "reproduced", "reproduced", "reproduced"]
+    assert (results[0].verdict_then, results[0].verdict_now) == ("accepted", "unmet")
+    assert main([str(copy)]) == 1
+    out = capsys.readouterr().out
+    assert "different" in out and "accepted" in out and "unmet" in out
+
+
+def test_check_that_timed_out_and_now_completes_is_different(exported, tmp_path):
+    results = replay(edited_first_check(exported, tmp_path,
+                                        lambda data: data.update(timed_out=True)))
+    assert outcomes(results) == ["different", "reproduced", "reproduced", "reproduced"]
+    assert "timed out when recorded" in results[0].detail
+
+
+def test_check_that_timed_out_and_times_out_again_is_reproduced(exported, tmp_path):
+    slow = ["python3", "-c", "import time; time.sleep(30)"]
+    results = replay(edited_first_check(exported, tmp_path, lambda data: data.update(
+        timed_out=True, timeout_s=0.5, command_template=slow)))
+    assert results[0].outcome == "reproduced" and "timed out" in results[0].detail
+
+
+def test_missing_interpreter_could_not_be_run(exported, tmp_path, monkeypatch):
+    empty = tmp_path / "no-programs"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    results = replay(exported)
+    assert outcomes(results) == ["could_not_run"] * 4
+    assert all("python3" in r.detail and "could not be started" in r.detail for r in results)
+    assert main([str(exported)]) == 2
+
+
+def test_tampered_event_log_is_refused(exported, tmp_path, monkeypatch):
+    events = read_events(exported)
+    checkrun = next(e for e in events if e["kind"] == "CheckRun")
+    checkrun["data"]["verdict"] = "unmet"
+    copy = tmp_path / "copy"
+    shutil.copytree(exported, copy)
+    write_events(copy, events)
+    ran = []
+    monkeypatch.setattr("arf.verifier.subprocess.run", lambda *a, **k: ran.append(a))
+    with pytest.raises(ChainError):
+        replay(copy)
+    assert ran == []
+    assert main([str(copy)]) == 2
+
+
+def test_check_recorded_before_replay_could_not_be_run(exported, tmp_path):
+    results = replay(edited_first_check(exported, tmp_path,
+                                        lambda data: data.pop("command_template")))
+    assert outcomes(results) == ["could_not_run", "reproduced", "reproduced", "reproduced"]
+    assert "predates replayable checks" in results[0].detail
+
+
+def test_without_its_index_every_check_in_the_log_is_replayed(project, tmp_path):
+    svc = project.open()
+    first = recorded_run(svc)
+    svc.end_run(OWNER, first, decided("end the run"))
+    second = frozen_run(svc)["run_id"]
+    assert svc.request_check(COORD, work(svc, {"run_id": second}, "i1", W1, b"5"))[
+        "verdict"] == "accepted"
+    dest = tmp_path / "export"
+    svc.export(COORD, second, dest)
+    assert outcomes(replay(dest)) == ["reproduced"]
+    (dest / "export.json").unlink()
+    results = replay(dest)
+    # The first run's candidates are not part of the second run's export.
+    assert outcomes(results) == ["could_not_run"] * 4 + ["reproduced"]
+    assert all("candidate file" in r.detail and "is not in the export" in r.detail
+               for r in results[:4])
+
+
+def test_branch_check_is_replayed(project, tmp_path):
+    svc = project.open()
+    run = frozen_run(svc)
+    branch = open_branch(svc, run)
+    draft, _ = even_drafts(svc, branch)
+    svc.freeze_checker(OWNER, branch, draft["draft_id"], decided("freeze the branch's draft"))
+    assert svc.request_check(COORD, submitted(svc, run, b"8", target_id=branch))[
+        "verdict"] == "accepted"
+    assert svc.request_check(COORD, submitted(svc, run, b"7", target_id=branch, worker=W2))[
+        "verdict"] == "unmet"
+    dest = tmp_path / "export"
+    svc.export(COORD, run["run_id"], dest)
+    target = svc.ledger.get("Target", branch)
+    definition = dest / "branches" / target["definition_hash"]
+    assert sorted(p.relative_to(definition).as_posix() for p in definition.rglob("*")
+                  if p.is_file()) == sorted(target["definition_files"])
+    results = replay(dest)
+    assert outcomes(results) == ["reproduced", "reproduced"]
+    assert [r.verdict_now for r in results] == ["accepted", "unmet"]
+
+
+def test_cli_help_and_a_directory_that_is_not_an_export(tmp_path, capsys):
+    out = subprocess.run([sys.executable, "-m", "arf.replay", "--help"], capture_output=True,
+                         text=True, timeout=60)
+    assert out.returncode == 0 and "arf-replay" in out.stdout
+    assert main([str(tmp_path)]) == 2
+    err = capsys.readouterr().err.strip()
+    assert "not an export" in err and len(err.splitlines()) == 1
+
+
+@needs_cyoda
+def test_export_from_cyoda_replays(new_tenant, registry, packs_root, tmp_path):
+    svc = LedgerService(CyodaLedger(new_tenant(), tmp_path / "artifacts"), registry,
+                        project_dir=packs_root.parent)
+    run_id = recorded_run(svc)
+    dest = tmp_path / "export"
+    svc.export(COORD, run_id, dest)
+    audit = FileLedger(tmp_path / "audit")
+    audit.replay(read_events(dest))
+    assert audit.export() == svc.ledger.export()
+    assert outcomes(replay(dest)) == ["reproduced"] * 4

@@ -29,6 +29,7 @@ TOOL_TABLE = {
     "accept_result": {"human_owner"}, "approve_branch": {"human_owner"},
     "set_mode": {"human_owner"}, "end_run": {"human_owner"},
     "open_output": {"coordinator", "human_owner", "worker", "referee"},
+    "export": {"coordinator"},
 }
 
 
@@ -39,7 +40,7 @@ def test_tool_table_matches_the_service():
     # Everything else public takes no actor: lookups and the service's own writes.
     assert public - set(ENTITLED) == {"pack", "log_message", "record_usage",
                                       "counted_messages", "open_runs", "expire_due",
-                                      "run_is_open", "events_for_export"}
+                                      "run_is_open"}
 
 
 @pytest.fixture
@@ -86,6 +87,7 @@ CALLS = {
     "set_mode": lambda s: (s["run"], "hands_on", decided("change the mode")),
     "end_run": lambda s: (s["run"], decided("end the run")),
     "open_output": lambda s: (s["candidate"],),
+    "export": lambda s: (s["run"], s["svc"].project_dir / "export"),
 }
 
 # The agent that holds the work, under each role it does not have: identity

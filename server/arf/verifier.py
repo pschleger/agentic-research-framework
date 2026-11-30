@@ -3,6 +3,7 @@
 The checker runs as an argv list, never through a shell, in a fresh temporary
 directory holding only the candidate, with a timeout and an environment of
 `PATH` (the service's own) and `TMPDIR` (the working directory).
+`execute_check` is that run; `arf-replay` runs recorded checks through it too.
 """
 from __future__ import annotations
 
@@ -16,8 +17,9 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable, Mapping
 
-from .pack import Pack
+from .pack import Pack, verdict_for
 
 
 def program_environment(workdir: Path) -> dict[str, str]:
@@ -41,6 +43,9 @@ class CheckOutcome:
     # Standard output alone, which the summary is parsed from; empty when the
     # checker timed out or could not start, so the summary is the whole output.
     summary_source: bytes
+    timed_out: bool = False
+    # Why the checker's program could not be started, naming it; None when it was.
+    not_started: str | None = None
 
     @property
     def summary(self) -> dict | str:
@@ -64,9 +69,7 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
               command: list[str] | None = None, heldout: Path | None = None) -> CheckOutcome:
     """Run the frozen checker on `candidate` for one instance. `checker_path`
     and `command` name a checker held outside the pack directory. `heldout`
-    is the held-out directory that fills `{heldout}`. The stored output is
-    standard output followed by standard error; the verdict's JSON and the
-    summary are read from standard output alone."""
+    is the held-out directory that fills `{heldout}`."""
     checker = checker_path or pack.checker_path
     try:
         actual = hashlib.sha256(checker.read_bytes()).hexdigest()
@@ -75,14 +78,26 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
     if actual != frozen_sha256:
         raise CheckerTampered(f"the checker at {checker} has hash {actual}, "
                               f"not the frozen hash {frozen_sha256}")
+    return execute_check(
+        lambda candidate_path: pack.check_argv(instance_id, candidate_path, command=command,
+                                               checker=checker, heldout=heldout),
+        candidate, pack.exit_codes, pack.score_field, timeout,
+        environment_digest(pack, frozen_sha256))
 
-    digest = environment_digest(pack, frozen_sha256)
+
+def execute_check(argv_for: Callable[[Path], list[str]], candidate: bytes,
+                  exit_codes: Mapping[str, str], score_field: str | None, timeout: float,
+                  digest: str = "") -> CheckOutcome:
+    """Run a check: `candidate` is written into a fresh temporary directory,
+    `argv_for` gives the argv for that candidate file, and the exit code is
+    mapped through `exit_codes`. The stored output is standard output
+    followed by standard error; the verdict's JSON and the summary are read
+    from standard output alone."""
     with tempfile.TemporaryDirectory(prefix="arf-check-") as tmp:
         workdir = Path(tmp).resolve()
         candidate_path = workdir / "candidate"
         candidate_path.write_bytes(candidate)
-        argv = pack.check_argv(instance_id, candidate_path, command=command, checker=checker,
-                               heldout=heldout)
+        argv = argv_for(candidate_path)
         started = time.monotonic()
         try:
             proc = subprocess.run(argv, cwd=workdir, env=program_environment(workdir),
@@ -92,20 +107,22 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
             output = (_as_bytes(exc.stdout) + _as_bytes(exc.stderr)
                       + f"\nchecker timed out after {timeout:g}s\n".encode())
             return CheckOutcome("error", None, None, output, argv, digest,
-                                time.monotonic() - started, b"")
+                                time.monotonic() - started, b"", timed_out=True)
         except OSError as exc:
+            reason = f"{argv[0]!r} could not be started: {exc.strerror or exc}"
             return CheckOutcome("error", None, None,
                                 f"could not start the checker: {exc}\n".encode(),
-                                argv, digest, time.monotonic() - started, b"")
+                                argv, digest, time.monotonic() - started, b"",
+                                not_started=reason)
         duration = time.monotonic() - started
 
-    verdict = pack.verdict_for(proc.returncode)
+    verdict = verdict_for(exit_codes, proc.returncode)
     score = None
     parsed = json_object(proc.stdout)
     if parsed is None:
         verdict = "error"
-    elif pack.score_field:
-        value = parsed.get(pack.score_field)
+    elif score_field:
+        value = parsed.get(score_field)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             score = value
     return CheckOutcome(verdict, proc.returncode, score, proc.stdout + proc.stderr, argv,

@@ -8,8 +8,6 @@ output as text when they are UTF-8 and as base64 otherwise.
 from __future__ import annotations
 
 import base64
-import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -175,18 +173,9 @@ def _status(svc: LedgerService, actor: Actor, args: dict, context: CallContext) 
 
 
 def _export(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
-    """Write the ledger's event log to `<project>/runs/<run_id>/export/`."""
-    _for_the_coordinator("export", actor)
+    """Write the run's export into `<project>/runs/<run_id>/export/`."""
     run_id = args["run_id"]
-    events = svc.events_for_export(run_id)
-    directory = Path(svc.project_dir) / "runs" / run_id / "export"
-    directory.mkdir(parents=True, exist_ok=True)
-    partial = directory / "events.jsonl.partial"
-    with partial.open("w", encoding="utf-8") as f:
-        for event in events:
-            f.write(json.dumps(event, sort_keys=True) + "\n")
-    os.replace(partial, directory / "events.jsonl")
-    return {"path": str(directory)}
+    return svc.export(actor, run_id, Path(svc.project_dir) / "runs" / run_id / "export")
 
 
 _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
@@ -297,7 +286,9 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
                "and the project's packs.",
      _schema({}),
      _status),
-    ("export", "Write a run's event log into the run's export folder in the project.",
+    ("export", "Write a run's export, its event log with the artifacts, pack copies and "
+               "branch definitions its checks need, into the run's export folder in the "
+               "project.",
      _schema({"run_id": STRING}),
      _export),
 ]

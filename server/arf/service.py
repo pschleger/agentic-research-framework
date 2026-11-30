@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import json
 import math
+import shutil
 import tempfile
 import threading
 import time
@@ -711,7 +712,7 @@ class LedgerService:
     def self_check(self, actor: Actor, attempt_id: str, data: bytes) -> dict:
         att = self._held_attempt(actor, attempt_id)
         _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
-        outcome = self._run_checker(att, bytes(data))
+        outcome, _, _ = self._run_checker(att, bytes(data))
         digest = self._store_output(att, outcome, "self_check_output")
         return {"verdict": outcome.verdict, "score": outcome.score,
                 "summary": outcome.summary, "output_sha256": digest}
@@ -912,14 +913,18 @@ class LedgerService:
             return None
         return self.packs.source(pack.name) / pack.heldout
 
-    def _run_checker(self, att: dict[str, Any], candidate: bytes) -> CheckOutcome:
+    def _run_checker(self, att: dict[str, Any],
+                     candidate: bytes) -> tuple[CheckOutcome, Pack, dict[str, Any]]:
+        """The outcome of the frozen checker on `candidate`, with the pack as
+        the check saw it and the Checker record."""
         pack, checker, path = self._frozen_checker(att)
         try:
-            return run_check(pack, att["instance"], candidate, checker["sha256"],
-                             timeout=self.check_timeout, checker_path=path,
-                             command=checker["command"], heldout=self._heldout(pack))
+            outcome = run_check(pack, att["instance"], candidate, checker["sha256"],
+                                timeout=self.check_timeout, checker_path=path,
+                                command=checker["command"], heldout=self._heldout(pack))
         except CheckerTampered as exc:
             raise GuardError(str(exc)) from exc
+        return outcome, pack, checker
 
     def _store_output(self, att: dict[str, Any], outcome: CheckOutcome, kind: str) -> str:
         digest = self.ledger.put_artifact(outcome.output)
@@ -947,7 +952,8 @@ class LedgerService:
         _require(att["state"] == "in_review" or run["required_reviews"] == 0,
                  "this run requires reviews; call assign_review before request_check")
         candidate = self._candidate(att)
-        outcome = self._run_checker(att, self.ledger.get_artifact(candidate["sha256"]))
+        outcome, checked, checker = self._run_checker(
+            att, self.ledger.get_artifact(candidate["sha256"]))
 
         if att["state"] == "candidate":
             self.ledger.transition(attempt_id, "in_review", {}, SERVICE)
@@ -965,7 +971,13 @@ class LedgerService:
             "scope": f"{target['statement']} Instance {att['instance']}: "
                      f"{json.dumps(params, sort_keys=True)}",
             "environment_digest": outcome.environment_digest, "score": outcome.score,
-            "output_sha256": output_sha, "duration_s": outcome.duration_s}, SERVICE)
+            "output_sha256": output_sha, "duration_s": outcome.duration_s,
+            # What running the check again needs, without the ledger.
+            "command_template": list(checker["command"]), "params": params,
+            "pack": run["pack"], "pack_hash": run["pack_hash"],
+            "definition_hash": target.get("definition_hash"),
+            "exit_codes": dict(checked.exit_codes), "timeout_s": self.check_timeout,
+            "timed_out": outcome.timed_out}, SERVICE)
 
         result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
                   "checkrun_id": checkrun_id, "summary": outcome.summary,
@@ -1058,9 +1070,106 @@ class LedgerService:
             except KeyError:
                 return False
 
-    def events_for_export(self, run_id: str) -> list[dict]:
-        """The ledger's whole event log, which an export of run `run_id`
-        carries so that its hash chain is whole. Not a tool."""
-        with self._lock:
-            self._get("Run", run_id)
-            return self.ledger.export()
+    @tool("coordinator")
+    def export(self, actor: Actor, run_id: str, dest: Path) -> dict:
+        """Write an export of run `run_id` into the directory `dest`, replacing
+        whatever an earlier export left there: the ledger's whole event log
+        (`events.jsonl`), every artifact the run's records name (`artifacts/`,
+        in the store's layout), each pack copy the run's checks used
+        (`packs/<name>/<hash>/`), each branch definition of the run
+        (`branches/<hash>/`), and `export.json`, which names the run."""
+        run = self._get("Run", run_id)
+        events = self.ledger.export()
+        records = self._records_of(run)
+        hashes = sorted({sha for kind, rows in records.items() for row in rows
+                         for sha in _artifact_hashes(kind, row)})
+        packs = {(run["pack"], run["pack_hash"])} | {
+            (c["pack"], c["pack_hash"]) for c in records["CheckRun"] if "pack_hash" in c}
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", dir=dest.parent))
+        try:
+            with (staging / "events.jsonl").open("w", encoding="utf-8") as f:
+                for event in events:
+                    f.write(json.dumps(event, sort_keys=True) + "\n")
+            for sha in hashes:
+                source = self.ledger.artifact_path(sha)
+                _require(source.is_file(), f"the artifact {sha} that run {run_id}'s records "
+                                           "name is not in the artifact store")
+                copy = staging / "artifacts" / sha[:2] / sha
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, copy)
+            for name, digest in sorted(packs):
+                try:
+                    source = self.packs.at(name, digest).root
+                except (KeyError, PackError) as exc:
+                    raise GuardError(f"the pack copy {name} {digest} that run {run_id}'s checks "
+                                     f"used cannot be exported: {exc}") from exc
+                shutil.copytree(source, staging / "packs" / name / digest)
+            for target in records["Target"]:
+                if target["role"] != "branch":
+                    continue
+                root = staging / "branches" / target["definition_hash"]
+                for name, sha in target["definition_files"].items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.ledger.artifact_path(sha), root / name)
+            exported_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
+            (staging / "export.json").write_text(json.dumps(
+                {"run_id": run_id, "exported_at": exported_at, "events": len(events),
+                 "artifacts": len(hashes), "format": 1}, indent=2) + "\n", encoding="utf-8")
+            _replace_directory(staging, dest)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        return {"path": str(dest), "events": len(events), "artifacts": len(hashes)}
+
+    def _records_of(self, run: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        """The records of a run, by kind: the run, its targets (the scoring
+        target among them), their checker drafts and checkers, its attempts
+        with their artifacts, checks, reviews and defects, and its messages."""
+        targets = [self.ledger.get("Target", run["scoring_target_id"])]
+        targets += self.ledger.query("Target", run_id=run["id"])
+        target_ids = {t["id"] for t in targets}
+        attempts = self.ledger.query("Attempt", run_id=run["id"])
+        attempt_ids = {a["id"] for a in attempts}
+        records: dict[str, list[dict[str, Any]]] = {
+            "Run": [run], "Target": targets, "Attempt": attempts,
+            "Message": self.ledger.query("Message", run_id=run["id"])}
+        for kind in ("CheckerDraft", "Checker"):
+            records[kind] = [r for r in self.ledger.query(kind) if r["target_id"] in target_ids]
+        for kind in ("Artifact", "CheckRun", "Review", "Defect"):
+            records[kind] = [r for r in self.ledger.query(kind)
+                             if r["attempt_id"] in attempt_ids]
+        return records
+
+
+# The fields of each kind of record that name an artifact by its hash.
+ARTIFACT_FIELDS = {
+    "Target": ("checker_hash",),
+    "Artifact": ("sha256",),
+    "CheckRun": ("candidate_sha256", "checker_hash", "output_sha256"),
+    "Review": ("candidate_sha256", "evidence_artifact"),
+    "Defect": ("minimal_trace", "failing_candidate", "reproduce_output"),
+    "CheckerDraft": ("sha256",),
+    "Checker": ("sha256",),
+    "Message": ("content_sha256",),
+}
+
+
+def _artifact_hashes(kind: str, record: Mapping[str, Any]) -> list[str]:
+    """The hashes of the artifacts `record` names, its branch definition's
+    files among them."""
+    named = [record.get(field) for field in ARTIFACT_FIELDS.get(kind, ())]
+    if kind == "Target":
+        named += list((record.get("definition_files") or {}).values())
+    return [sha for sha in named if isinstance(sha, str) and sha]
+
+
+def _replace_directory(new: Path, dest: Path) -> None:
+    """Put the directory `new` at `dest`, removing what was there."""
+    old = None
+    if dest.exists():
+        old = Path(tempfile.mkdtemp(prefix=f".{dest.name}.old.", dir=dest.parent))
+        dest.rename(old / dest.name)
+    new.rename(dest)
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)

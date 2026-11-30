@@ -13,7 +13,7 @@ import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .ledger.interface import VERDICTS
 
@@ -49,10 +49,21 @@ class Instance:
     starting: Path | None
 
 
-def _fill(template: list[str], values: dict[str, Any]) -> list[str]:
+def fill(template: list[str], values: dict[str, Any]) -> list[str]:
     """Substitute placeholders. Each template element stays one argv element
     whatever the value contains."""
     return [PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), part) for part in template]
+
+
+def placeholders(template: list[str]) -> set[str]:
+    """The names of the placeholders a command template uses."""
+    return {name for part in template for name in PLACEHOLDER.findall(part)}
+
+
+def verdict_for(exit_codes: Mapping[str, str], exit_code: int) -> str:
+    """The verdict an exit-code map gives an exit code; `error` for one it
+    does not name."""
+    return exit_codes.get(str(exit_code), "error")
 
 
 def tree_hash(root: Path) -> str:
@@ -142,7 +153,7 @@ class Pack:
                   "checker": checker or self.checker_path, "pack": self.root}
         if heldout is not None:
             values["heldout"] = heldout
-        return _fill(command or self.command, values)
+        return fill(command or self.command, values)
 
     def selftest_argv(self, command: list[str] | None = None,
                       checker: Path | None = None) -> list[str]:
@@ -150,7 +161,7 @@ class Pack:
         `{checker}`. Each fixture case supplies the remaining arguments."""
         template = command or self.command
         end = next(i for i, part in enumerate(template) if "{checker}" in part) + 1
-        return _fill(template[:end], {"checker": checker or self.checker_path, "pack": self.root})
+        return fill(template[:end], {"checker": checker or self.checker_path, "pack": self.root})
 
     def reproduce_argv(self, candidate: Path, trace: Path,
                        checker: Path | None = None) -> list[str] | None:
@@ -158,12 +169,12 @@ class Pack:
         checker file, for a checker held outside the pack."""
         if self.reproduce is None:
             return None
-        return _fill(self.reproduce, {"candidate": candidate, "trace": trace,
-                                      "checker": checker or self.checker_path,
-                                      "pack": self.root})
+        return fill(self.reproduce, {"candidate": candidate, "trace": trace,
+                                     "checker": checker or self.checker_path,
+                                     "pack": self.root})
 
     def verdict_for(self, exit_code: int) -> str:
-        return self.exit_codes.get(str(exit_code), "error")
+        return verdict_for(self.exit_codes, exit_code)
 
     # ---- revisions ----------------------------------------------------
     def tree_hash(self) -> str:
@@ -187,10 +198,6 @@ class Pack:
         return digest.hexdigest()
 
 
-def _placeholders(template: list[str]) -> set[str]:
-    return {name for part in template for name in PLACEHOLDER.findall(part)}
-
-
 def command_problems(command: Any, instances: list[dict[str, Any]],
                      heldout: bool = False) -> list[str]:
     """Faults in a checker command template, given the instances it must serve.
@@ -199,7 +206,7 @@ def command_problems(command: Any, instances: list[dict[str, Any]],
     if not _is_argv(command):
         return ["command must be a non-empty list of strings"]
     problems = []
-    names = _placeholders(command)
+    names = placeholders(command)
     for required in ("checker", "candidate"):
         if required not in names:
             problems.append(f"command does not use {{{required}}}")
@@ -288,7 +295,7 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
         if not _is_argv(review["reproduce"]):
             problems.append("[review] reproduce must be a non-empty list of strings")
         else:
-            for name in sorted(_placeholders(review["reproduce"]) - REPRODUCE_BUILTINS):
+            for name in sorted(placeholders(review["reproduce"]) - REPRODUCE_BUILTINS):
                 problems.append(f"[review] reproduce placeholder {{{name}}} is not known")
 
     score = m.get("score", {})
