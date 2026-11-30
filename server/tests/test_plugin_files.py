@@ -113,3 +113,20 @@ def test_status_skill_reports_the_store_and_returns_to_the_working_run():
 def test_run_skill_names_model_and_effort_for_each_dispatch():
     assert "Name the model and the effort for each dispatch." in skill_text("run")
 
+
+
+def test_report_skill_asks_for_an_honest_account():
+    text = skill_text("report")
+    assert "`report(run_id)`" in text and "`## Account`" in text
+    assert ("an honest account of what did not work is as useful to the next person as a "
+            "success") in text
+    assert "Why the record matters" not in text
+
+
+def test_the_design_tool_table_names_every_tool():
+    design = (REPO / "docs" / "superpowers" / "specs" / "2026-11-28-plugin-core-design.md")
+    rows = [line for line in design.read_text(encoding="utf-8").splitlines()
+            if line.startswith("| Coordinator") or line.startswith("| Worker")
+            or line.startswith("| Referee") or line.startswith("| Checker author")]
+    named = set(re.findall(r"`(\w+)`", "\n".join(rows)))
+    assert set(ENTITLED) <= named
