@@ -116,19 +116,6 @@ def leave(arf: Path, served: int) -> None:
         os.close(fd)
 
 
-def append(project_root: str | Path, record: dict) -> None:
-    """Append `record` to the project's inbox, if the project has a record."""
-    arf = Path(project_root) / ".arf"
-    if not arf.is_dir():
-        return
-    line = (json.dumps(record) + "\n").encode("utf-8", errors="surrogatepass")
-    fd = os.open(arf / "inbox.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, line)
-    finally:
-        os.close(fd)
-
-
 def _held_attempt(service: LedgerService, run_id: str, agent_id: str) -> str | None:
     """The attempt of the run that the agent claimed or holds a review slot on."""
     for att in service.ledger.query("Attempt", run_id=run_id):

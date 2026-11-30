@@ -469,6 +469,13 @@ def run_hook(script, payload, project=None, raw=None, **extra_env):
                           input=text.encode("utf-8"))
 
 
+def append_to_inbox(project_root, record):
+    """Append `record` to the project's inbox as a hook appends it: one JSON
+    line, in the format `arf.inbox` defines."""
+    with (pathlib.Path(project_root) / ".arf" / "inbox.jsonl").open("ab") as f:
+        f.write((json.dumps(record) + "\n").encode("utf-8"))
+
+
 class StdioServer:
     """An `arf-mcp` process on `project`, with `path` as its PATH and `env`
     added to its environment, driven by hand over its standard input and
