@@ -7,7 +7,7 @@ import pytest
 from arf.cyoda.instance import DEFINITIONS
 from arf.ledger import Actor, FileLedger, GuardError
 from arf.ledger.eventstore import EventLedger
-from arf.ledger.interface import KINDS, TARGET_STATES
+from arf.ledger.interface import KINDS
 
 from helpers import FileStores
 from test_ledger import (CA_1, CA_2, COORD, OWNER, REF_A, SERVICE, WORKER, WORKER_2,
@@ -290,26 +290,6 @@ def test_claim_is_exclusive(ledgers):
         add_candidate(led, att, actor=WORKER_2)
 
 
-def test_target_states_move_forward_only(ledgers):
-    led = ledgers.open("l")
-    target = new_target(led, actor=COORD)
-    assert led.get("Target", target)["state"] == "proposed"
-    with pytest.raises(GuardError):
-        led.set_target_state(target, "specified", WORKER)
-    led.set_target_state(target, "specified", COORD)
-    with pytest.raises(GuardError):
-        led.set_target_state(target, "proposed", OWNER)
-    with pytest.raises(GuardError):
-        led.set_target_state(target, "active", COORD)
-    with pytest.raises(GuardError, match="freeze"):
-        led.set_target_state(target, "checker_frozen", OWNER)
-    led.freeze_checker(target, new_draft(led, target), OWNER)
-    led.set_target_state(target, "active", OWNER)
-    with pytest.raises(GuardError):
-        led.set_target_state(target, "specified", OWNER)
-    led.set_target_state(target, "retired", OWNER)
-
-
 def test_branch_result_needs_owner_approval(ledgers):
     led, target, _, att = build(ledgers, role="branch", required_reviews=0)
     rev, digest = in_review(led, att)
@@ -409,27 +389,6 @@ def test_value_that_is_not_json_is_refused_cleanly(ledgers):
     assert ledgers.reopen(led).export() == led.export()
 
 
-def test_freezing_an_active_target_keeps_it_active(ledgers):
-    led = ledgers.open("l")
-    target = new_target(led)
-    led.set_target_state(target, "active", OWNER)
-    checker = led.freeze_checker(target, new_draft(led, target), OWNER)
-    frozen = led.get("Target", target)
-    assert frozen["state"] == "active"
-    assert frozen["checker_id"] == checker and frozen["checker_hash"] == "chk-hash"
-
-
-def test_freezing_a_retired_target_is_refused(ledgers):
-    led = ledgers.open("l")
-    target = new_target(led)
-    led.set_target_state(target, "retired", OWNER)
-    draft = new_draft(led, target)
-    before = led.export(), {kind: led.query(kind) for kind in KINDS}
-    with pytest.raises(GuardError, match="retired"):
-        led.freeze_checker(target, draft, OWNER)
-    assert (led.export(), {kind: led.query(kind) for kind in KINDS}) == before
-
-
 class MemoryLedger(EventLedger):
     """Events in a list, so a ledger can be copied to try each next step."""
 
@@ -454,9 +413,8 @@ def test_every_target_state_change_is_an_edge_of_its_workflow(role):
     start = MemoryLedger()
     target = new_target(start, role)
     draft = new_draft(start, target)
-    steps = [lambda led, s=s: led.set_target_state(target, s, OWNER) for s in TARGET_STATES]
-    steps += [lambda led: led.freeze_checker(target, draft, OWNER),
-              lambda led: led.approve_target(target, OWNER)]
+    steps = [lambda led: led.freeze_checker(target, draft, OWNER),
+             lambda led: led.approve_target(target, OWNER)]
 
     def config(led):
         t = led.get("Target", target)
@@ -475,5 +433,4 @@ def test_every_target_state_change_is_an_edge_of_its_workflow(role):
             if config(after) not in seen:
                 seen.add(config(after))
                 frontier.append(after)
-    assert ("active", "active") in moves  # freezing an active target keeps it there
     assert {(a, b) for a, b in moves if a != b} <= edges

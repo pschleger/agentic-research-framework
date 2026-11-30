@@ -13,7 +13,7 @@ from arf.ledger import GuardError
 from arf.ledger.eventstore import ChainError
 from arf.ledger.interface import KINDS
 from arf.service import SERVICE, LedgerService
-from helpers import COORD, OWNER, W1, needs_cyoda, toy_run
+from helpers import CA1, COORD, OWNER, W1, needs_cyoda, toy_run
 
 pytestmark = needs_cyoda
 
@@ -39,6 +39,12 @@ def populate(led, claim="design of size 40"):
     att = led.create("Attempt", {"run_id": run, "target_id": target, "target_version": 1,
                                  "instance": "i1", "route": "r", "claim": claim}, W1)
     return target, run, att
+
+
+def draft_for(led, target):
+    """A checker draft for the target, which the owner can freeze."""
+    return led.create("CheckerDraft", {"target_id": target, "sha256": "chk-hash",
+                                       "command": ["python3", "{checker}", "{candidate}"]}, CA1)
 
 
 def snapshot(led):
@@ -105,8 +111,8 @@ def test_cyoda_entities_follow_the_ledger(registry, client, tmp_path):
             assert entity["data"]["seq"] == last["seq"]
     for attempt in led.query("Attempt"):
         entity = entity_of(client, "Attempt", attempt["id"])
-        moves = [f"to_{e['to']}" for e in led.history("Attempt", attempt["id"])
-                 if e["op"] == "transition"]
+        moves = [f"to_{e['to']}" for e in events
+                 if e["op"] == "transition" and e["id"] == attempt["id"]]
         assert made_transitions(client, entity) == moves
     assert len(client.list("Event")) == len(events)
 
@@ -128,6 +134,7 @@ def test_refused_operation_writes_nothing_to_cyoda(client, tmp_path):
 def test_resync_repairs_a_projection_that_fell_behind(client, tmp_path, monkeypatch, caplog):
     led = open_ledger(client, tmp_path)
     target, _, _ = populate(led)
+    draft = draft_for(led, target)
     update, failed = client.update, []
 
     def fail_once(*args, **kwargs):
@@ -138,8 +145,8 @@ def test_resync_repairs_a_projection_that_fell_behind(client, tmp_path, monkeypa
 
     monkeypatch.setattr(client, "update", fail_once)
     with caplog.at_level(logging.WARNING, logger="arf.cyoda.ledger"):
-        led.set_target_state(target, "specified", COORD)  # the operation happened
-    assert failed and led.get("Target", target)["state"] == "specified"
+        led.freeze_checker(target, draft, OWNER)  # the operation happened
+    assert failed and led.get("Target", target)["state"] == "checker_frozen"
     assert led.behind() == 1 and target in caplog.text
     assert entity_of(client, "Target", target)["meta"]["state"] == "proposed"
 
@@ -230,10 +237,10 @@ def test_an_event_committed_before_its_response_was_lost_is_written(client, tmp_
     led = open_ledger(client, tmp_path)
     target, _, _ = populate(led)
     committed_then_lost(client, monkeypatch)
-    led.set_target_state(target, "specified", COORD)  # found stored: the operation happened
-    led.set_target_state(target, "active", OWNER)
+    draft = draft_for(led, target)  # found stored: the operation happened
+    led.freeze_checker(target, draft, OWNER)
     monkeypatch.undo()
-    assert led.get("Target", target)["state"] == "active" and led.behind() == 0
+    assert led.get("Target", target)["state"] == "checker_frozen" and led.behind() == 0
     again = open_ledger(client, tmp_path)
     assert snapshot(again) == snapshot(led)
     assert_follows(client, again, "Target", target)
@@ -243,6 +250,7 @@ def test_an_event_whose_fate_is_unknown_stops_writes_until_reopened(client, tmp_
                                                                      monkeypatch):
     led = open_ledger(client, tmp_path)
     target, run, att = populate(led)
+    draft = draft_for(led, target)
     before = snapshot(led)
     committed_then_lost(client, monkeypatch)
 
@@ -250,30 +258,30 @@ def test_an_event_whose_fate_is_unknown_stops_writes_until_reopened(client, tmp_
         raise CyodaError(0, "the instance could not be reached")
 
     monkeypatch.setattr(client, "list", unreachable)
-    with pytest.raises(LedgerHalted, match="event 4"):
-        led.set_target_state(target, "specified", COORD)
+    with pytest.raises(LedgerHalted, match="event 5"):
+        led.freeze_checker(target, draft, OWNER)
     monkeypatch.undo()
-    for operation in (lambda: led.set_target_state(target, "specified", COORD),
+    for operation in (lambda: led.freeze_checker(target, draft, OWNER),
                       lambda: led.update("Attempt", att, {"notes": "n"}, W1)):
         with pytest.raises(LedgerHalted, match="reopened"):
             operation()
     assert snapshot(led) == before  # reads still work, and nothing moved ahead
     again = open_ledger(client, tmp_path)  # the committed event is part of the log
-    assert again.get("Target", target)["state"] == "specified"
+    assert again.get("Target", target)["state"] == "checker_frozen"
     again.update("Attempt", att, {"notes": "n"}, W1)
 
 
 def test_a_conflicting_event_stops_writes_until_reopened(client, tmp_path):
     first = open_ledger(client, tmp_path)
-    target, _, att = populate(first)
+    _, _, att = populate(first)
     stale = open_ledger(client, tmp_path)
-    first.set_target_state(target, "specified", COORD)
+    first.update("Attempt", att, {"notes": "from the first ledger"}, W1)
     with pytest.raises(LedgerHalted, match="already holds another event 4") as halted:
         stale.update("Attempt", att, {"notes": "from the stale ledger"}, W1)
     assert "may or may not" not in str(halted.value)
     with pytest.raises(LedgerHalted, match="reopened"):
         stale.update("Attempt", att, {"notes": "again"}, W1)
-    assert stale.get("Target", target)["state"] == "proposed"
+    assert "notes" not in stale.get("Attempt", att)
     assert open_ledger(client, tmp_path).export() == first.export()
 
 
@@ -344,7 +352,7 @@ def test_missing_chunk_is_reported(client, tmp_path):
 
 def test_failed_event_write_changes_nothing(client, tmp_path, monkeypatch):
     led = open_ledger(client, tmp_path, chunk_threshold=1000)
-    target, run, att = populate(led)
+    _, _, att = populate(led)
     before = snapshot(led), counts(client)
     create_message, written = client.create_message, []
 
@@ -369,7 +377,7 @@ def test_failed_event_write_changes_nothing(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr(client, "create", no_events)
     with pytest.raises(CyodaError):
-        led.set_target_state(target, "specified", COORD)
+        led.release_attempt(att, COORD)
     monkeypatch.undo()
 
     assert (snapshot(led), counts(client)) == before and led.behind() == 0

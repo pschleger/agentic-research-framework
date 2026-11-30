@@ -9,14 +9,6 @@
     "proposed": {
       "transitions": [
         {
-          "name": "to_specified",
-          "next": "specified",
-          "manual": true,
-          "disabled": false,
-          "criterion": null,
-          "processors": []
-        },
-        {
           "name": "to_checker_frozen",
           "next": "checker_frozen",
           "manual": true,
@@ -27,42 +19,6 @@
         {
           "name": "to_active",
           "next": "active",
-          "manual": true,
-          "disabled": false,
-          "criterion": null,
-          "processors": []
-        },
-        {
-          "name": "to_retired",
-          "next": "retired",
-          "manual": true,
-          "disabled": false,
-          "criterion": null,
-          "processors": []
-        }
-      ]
-    },
-    "specified": {
-      "transitions": [
-        {
-          "name": "to_checker_frozen",
-          "next": "checker_frozen",
-          "manual": true,
-          "disabled": false,
-          "criterion": null,
-          "processors": []
-        },
-        {
-          "name": "to_active",
-          "next": "active",
-          "manual": true,
-          "disabled": false,
-          "criterion": null,
-          "processors": []
-        },
-        {
-          "name": "to_retired",
-          "next": "retired",
           "manual": true,
           "disabled": false,
           "criterion": null,
@@ -79,30 +35,10 @@
           "disabled": false,
           "criterion": null,
           "processors": []
-        },
-        {
-          "name": "to_retired",
-          "next": "retired",
-          "manual": true,
-          "disabled": false,
-          "criterion": null,
-          "processors": []
         }
       ]
     },
     "active": {
-      "transitions": [
-        {
-          "name": "to_retired",
-          "next": "retired",
-          "manual": true,
-          "disabled": false,
-          "criterion": null,
-          "processors": []
-        }
-      ]
-    },
-    "retired": {
       "transitions": []
     }
   }

@@ -45,7 +45,9 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
 ATTEMPT_STATES = ("open", "candidate", "in_review", "verified", "accepted",
                   "refuted", "known", "closed", "expired")
 
-TARGET_STATES = ("proposed", "specified", "checker_frozen", "active", "retired")
+# A target is proposed until its checker is frozen. A branch target is active
+# once its checker is frozen and the human owner has approved it.
+TARGET_STATES = ("proposed", "checker_frozen", "active")
 
 
 @dataclass(frozen=True)
@@ -100,17 +102,11 @@ class Ledger(Protocol):
         """Raise GuardError unless `actor` may freeze, for the target, a
         checker whose drafts are written by `authors`. Writes nothing."""
 
-    def set_target_state(self, target_id: str, state: str, actor: Actor) -> None:
-        """Move a Target forward through its states."""
-
     def approve_target(self, target_id: str, actor: Actor) -> None:
         """Record the human owner's approval of a branch target."""
 
     def mark_reproduced(self, defect_id: str, actor: Actor) -> None:
         """Mark a Defect reproduced (service only)."""
-
-    def history(self, kind: str, entity_id: str) -> list[dict[str, Any]]:
-        """Return every event that touched an entity, oldest first."""
 
     def export(self) -> Iterable[dict[str, Any]]:
         """Yield every event in order. Replaying them must rebuild the same state."""

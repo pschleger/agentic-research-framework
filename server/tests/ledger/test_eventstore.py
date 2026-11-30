@@ -65,7 +65,6 @@ def test_refused_append_changes_nothing():
                                       "statement": "s", "baseline_rev": "b1"}, OWNER),
         lambda: led.claim_attempt(att, WORKER),
         lambda: led.update("Run", run, {"mode": "hands_on"}, OWNER),
-        lambda: led.set_target_state(target, "specified", OWNER),
         lambda: led.transition(att, "closed", {"blocker_artifact": "abc"}, COORD),
     ]
     for operation in operations:
@@ -83,7 +82,7 @@ def test_project_is_called_once_per_event_in_order():
     led.claim_attempt(att, WORKER)
     led.update("Attempt", att, {"claim": "a better claim"}, WORKER)
     led.release_attempt(att, COORD)
-    led.set_target_state(target, "specified", OWNER)
+    led.transition(att, "closed", {"blocker_artifact": "abc"}, COORD)
     with pytest.raises(GuardError):
         led.claim_attempt(att, COORD)  # refused by a guard: nothing to project
     events = led.export()
@@ -97,7 +96,7 @@ def test_project_is_called_once_per_event_in_order():
     assert records[3]["claimed_by"] == "worker-1"
     assert records[4]["claim"] == "a better claim"
     assert records[5]["claimed_by"] is None
-    assert records[6]["state"] == "specified"
+    assert records[6]["state"] == "closed"
 
 
 def test_loading_stored_events_projects_nothing():

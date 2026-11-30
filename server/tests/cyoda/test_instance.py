@@ -149,7 +149,8 @@ def test_target_workflow_moves_forward_only(cyoda):
     assert client.get(target)["meta"]["state"] == "active"
     with pytest.raises(CyodaError):
         client.update(target, {"ledger_id": "target-000001", "kind": "Target",
-                               "state": "specified", "record": "{}"}, transition="to_specified")
+                               "state": "checker_frozen", "record": "{}"},
+                      transition="to_checker_frozen")
 
 
 def test_every_kind_and_the_event_log_have_a_locked_model(cyoda):

@@ -20,8 +20,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from . import guards
-from .interface import (KINDS, MODES, REQUIRED_FIELDS, RUN_STATES, TARGET_STATES, VERDICTS,
-                        Actor, GuardError)
+from .interface import KINDS, MODES, REQUIRED_FIELDS, RUN_STATES, VERDICTS, Actor, GuardError
 
 CREATE_ROLES: dict[str, set[str]] = {
     "Run": {"human_owner"},
@@ -50,14 +49,6 @@ UPDATABLE: dict[tuple[str, str], set[str]] = {
     ("Attempt", "review_slots"): {"coordinator", "service"},
     ("Attempt", "claim"): {"worker"},
     ("Attempt", "notes"): {"worker"},
-}
-
-# Target states a role may set directly. checker_frozen is reached only by
-# freezing a checker.
-TARGET_STATE_ROLES: dict[str, set[str]] = {
-    "specified": {"coordinator", "human_owner"},
-    "active": {"human_owner"},
-    "retired": {"human_owner"},
 }
 
 REVISION_FIXED = {"id", "revision", "state", "author", "claimed_by", "review_slots",
@@ -179,8 +170,6 @@ class EventLedger(abc.ABC):
                     self.update(e["kind"], e["id"], e["data"], actor)
                 elif op == "freeze_checker":
                     self.freeze_checker(e["id"], e["draft_id"], actor, _checker_id=e["checker_id"])
-                elif op == "set_target_state":
-                    self.set_target_state(e["id"], e["to"], actor)
                 elif op == "approve_target":
                     self.approve_target(e["id"], actor)
                 elif op == "mark_reproduced":
@@ -349,9 +338,8 @@ class EventLedger(abc.ABC):
         """Freeze a draft as the target's checker. Allowed once per target
         version, by the human owner. Until then, claims on the target cannot
         reach verified. The Checker's authors are the authors of every draft
-        written for the target. A retired target is not frozen, and a target
-        moves forward only: it becomes active if it is approved or already
-        active, and checker_frozen otherwise."""
+        written for the target. The target becomes active if it is
+        approved, and checker_frozen otherwise."""
         target = self._stored("Target", target_id)
         draft = self._stored("CheckerDraft", draft_id)
         drafts = self.query("CheckerDraft", target_id=target_id)
@@ -372,10 +360,7 @@ class EventLedger(abc.ABC):
             "command": draft["command"], "authors": authors, "draft_id": draft_id,
             **belongs}, actor)
         target.update(checker_hash=draft["sha256"], checker_id=checker_id)
-        if target.get("approved_by") or target["state"] == "active":
-            target["state"] = "active"
-        else:
-            target["state"] = "checker_frozen"
+        target["state"] = "active" if target.get("approved_by") else "checker_frozen"
         return checker_id
 
     def check_freeze(self, target_id: str, authors: Iterable[str], actor: Actor) -> None:
@@ -385,8 +370,6 @@ class EventLedger(abc.ABC):
         target = self._stored("Target", target_id)
         if actor.role != "human_owner":
             _refuse("only the human owner freezes a checker")
-        if target["state"] == "retired":
-            _refuse("a retired target cannot have its checker frozen")
         if target["checker_hash"]:
             _refuse("this target version already has a frozen checker")
         if target["role"] == "branch":
@@ -400,21 +383,6 @@ class EventLedger(abc.ABC):
                                   target_version=target["version"]):
                 if self.query("Artifact", attempt_id=att["id"], kind="candidate"):
                     _refuse("a candidate already exists for this target version")
-
-    @_operation
-    def set_target_state(self, target_id: str, state: str, actor: Actor) -> None:
-        target = self._stored("Target", target_id)
-        if state == "checker_frozen":
-            _refuse("a target reaches checker_frozen only when its checker is frozen "
-                    "(freeze_checker)")
-        if state not in TARGET_STATES:
-            raise ValueError(f"unknown target state {state!r}")
-        if actor.role not in TARGET_STATE_ROLES.get(state, set()):
-            _refuse(f"role {actor.role!r} may not move a target to {state}")
-        if TARGET_STATES.index(state) <= TARGET_STATES.index(target["state"]):
-            _refuse(f"a target moves forward only: it is {target['state']}")
-        self._log("set_target_state", "Target", target_id, actor, to=state)
-        target["state"] = state
 
     @_operation
     def approve_target(self, target_id: str, actor: Actor) -> None:
@@ -448,8 +416,3 @@ class EventLedger(abc.ABC):
     def query(self, kind: str, /, **filters: Any) -> list[dict[str, Any]]:
         return [copy.deepcopy(e) for e in self._entities[kind].values()
                 if all(e.get(k) == v for k, v in filters.items())]
-
-    def history(self, kind: str, entity_id: str) -> list[dict[str, Any]]:
-        return [copy.deepcopy(e) for e in self._events
-                if e["id"] == entity_id
-                or (kind == "Attempt" and e.get("data", {}).get("attempt_id") == entity_id)]
