@@ -31,7 +31,9 @@ docs/
   superpowers/          The plugin's design and implementation plans
   ledger-cyoda.md       How the ledger uses cyoda-go
   research/             Prior art and platform notes
-  spikes/               Findings of the spikes that confirmed the design's mechanisms
+  spikes/               Spike records: hook-identity and usage-capture bear on the plugin as
+                        built (the role stamp, and usage read from transcripts); the others
+                        record experiments with mechanisms the plugin does not use
 packs/
   covering-designs/     Pilot B: tests whether coordination improves a search
   event-totals/         Pilot A: a candidate second pack, where candidates are programs
