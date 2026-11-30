@@ -2,7 +2,8 @@
 it cannot see itself.
 
 Appends one line to `<project>/.arf/inbox.jsonl`: the owner's prompt, or the
-transcript of an agent that stopped, for its usage. The line formats, and
+transcript of an agent that stopped, for its usage. A user turn that is a
+background agent's completion notification is not the owner's and is left out. The line formats, and
 the locks used here, are defined in `server/arf/inbox.py`. Nothing is
 written unless an `arf-mcp` serves the project, which it marks with a shared
 lock on `<project>/.arf/live`; so a project that never used the framework,
@@ -24,6 +25,11 @@ import os
 import sys
 import time
 
+# Claude Code delivers a finished background agent's notification as a user
+# turn that opens with this tag. The owner did not write it, and the agent's
+# own records already hold what it reports, so it is not a message of theirs.
+NOTIFICATION = "<task-notification>"
+
 # How long to wait for the inbox's lock before appending without it.
 LOCK_WAIT = 1.0
 
@@ -33,7 +39,10 @@ def record_of(payload):
     event = payload.get("hook_event_name")
     session = payload["session_id"]
     if event == "UserPromptSubmit":
-        return {"kind": "prompt", "session_id": session, "prompt": payload["prompt"]}
+        prompt = payload["prompt"]
+        if prompt.lstrip().startswith(NOTIFICATION):
+            return None
+        return {"kind": "prompt", "session_id": session, "prompt": prompt}
     if event in ("SubagentStop", "Stop"):
         transcript = payload.get("agent_transcript_path") or payload.get("transcript_path")
         if not transcript:

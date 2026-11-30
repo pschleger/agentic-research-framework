@@ -137,6 +137,21 @@ def test_inbox_appends_a_prompt(project):
     assert (project / ".arf" / "inbox.jsonl").read_bytes().endswith(b"\n")
 
 
+def test_inbox_leaves_out_what_the_owner_did_not_write(project):
+    """Claude Code delivers a finished background agent's notification as a user turn;
+    it is not the owner's message."""
+    notice = ("<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n"
+              "<result>done</result>\n</task-notification>")
+    for prompt in (notice, "\n  " + notice):
+        done = run_hook("inbox.py", {"session_id": SESSION,
+                                     "hook_event_name": "UserPromptSubmit",
+                                     "prompt": prompt}, project)
+        assert (done.returncode, done.stdout) == (0, b"")
+    run_hook("inbox.py", {"session_id": SESSION, "hook_event_name": "UserPromptSubmit",
+                          "prompt": "What does <task-notification> mean?"}, project)
+    assert [r["prompt"] for r in inbox_lines(project)] == ["What does <task-notification> mean?"]
+
+
 def test_inbox_reads_utf8_whatever_the_locale(project):
     prompt = "caf\u00e9 \u2013 7"
     run_hook("inbox.py", {"session_id": SESSION, "hook_event_name": "UserPromptSubmit",
