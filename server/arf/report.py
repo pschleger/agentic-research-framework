@@ -8,11 +8,14 @@ from an export (see `LedgerService.export`), loaded and verified as
 `arf-replay` loads it (`arf.replay.load_export`), so it can be written at any
 time, long after the run, by anyone who holds the export.
 
-Nothing is shortened. Text up to a modest length is quoted where it is
-mentioned: prose as a block quote, files and outputs verbatim in a fenced
-block. Longer text is given in full in an appendix at the end, one entry per
-artifact (by hash) or per record, and the body links to the entry and to the
-artifact's file under `artifacts/`. Times are the ones the events recorded;
+Text up to a modest length is quoted where it is mentioned: prose as a block
+quote, files and outputs verbatim in a fenced block. Longer text is given in
+an appendix at the end, one entry per artifact (by hash) or per record, and
+the body links to the entry and to the artifact's file under `artifacts/`.
+The entry holds the text in full, except for an artifact of more than
+100,000 characters, whose entry gives its beginning and end, its size, its
+SHA-256 and a link to its file in the export, which holds it whole. Text a
+record holds, such as a claim or a brief, is always given in full. Times are the ones the events recorded;
 the report carries no time of its own, so two renders of one export are
 identical. An event recorded without a time is reported without one.
 
@@ -43,6 +46,10 @@ from .replay import (EARLIER_VERSION, HASH, REPLAYABLE, Export, ExportRefused, a
 # Text longer than this is given in the appendix rather than where it is mentioned.
 INLINE_CHARS = 2000
 INLINE_LINES = 40
+# An artifact longer than this is given in the appendix by its beginning and
+# end, each EXCERPT_CHARS long, and by its file in the export.
+WHOLE_CHARS = 100_000
+EXCERPT_CHARS = 2000
 
 QUESTION = "## The question"
 ACCOUNT = "## Account"
@@ -506,13 +513,26 @@ class _Report:
 
     # ---- quoting ----------------------------------------------------------
     def _text(self, text: str, heading: str, prose: bool, what: str,
-              file: str | None = None) -> list[str]:
+              file: str | None = None, sha: str | None = None) -> list[str]:
         """Lines that quote `text`, or, when it is too long, say where in the
-        appendix (under `heading`) it is given in full."""
+        appendix (under `heading`) it is given: in full, or for the artifact
+        `sha` longer than WHOLE_CHARS, by its beginning and end beside its
+        `file`."""
         if text == "":
             return ["It is empty."]
         if _fits(text):
             return _quoted(text) if prose else _fenced(text)
+        if file and sha and len(text) > WHOLE_CHARS:
+            if heading not in self.appendix:
+                self.appendix[heading] = [
+                    f"{_capital(what)}. It is {len(text):,} characters long and its SHA-256 "
+                    f"is {sha}. Its file is {self._link(file)}. Its first and last "
+                    f"{EXCERPT_CHARS:,} characters are below. The whole content is in that "
+                    "file.", "", "The beginning:", "", *_fenced(text[:EXCERPT_CHARS]), "",
+                    "The end:", "", *_fenced(text[-EXCERPT_CHARS:])]
+            return [f"It is {len(text):,} characters long, so its beginning and end are given "
+                    f"in [the appendix](#{_anchor(heading)}) and the whole of it is in the file "
+                    f"{self._link(file)}."]
         if heading not in self.appendix:
             where = f" Its file is {self._link(file)}." if file else ""
             self.appendix[heading] = [f"{_capital(what)}.{where}", "", *_fenced(text)]
@@ -530,7 +550,7 @@ class _Report:
         except UnicodeDecodeError:
             return [f"Its {len(data):,} bytes are not text; they are in the file "
                     f"{self._link(artifact_name(sha))}."]
-        return self._text(text, f"### Artifact {sha}", prose, what, artifact_name(sha))
+        return self._text(text, f"### Artifact {sha}", prose, what, artifact_name(sha), sha)
 
     def _record_text(self, text: Any, heading: str, what: str) -> list[str]:
         """Lines that quote prose a record holds, such as a claim."""
@@ -1566,7 +1586,8 @@ class _Report:
             digests = _and(sorted({c["heldout_hash"] for c in held}))
             lines += ["Some checks read the pack's held-out data, which an export does not "
                       "carry. Whoever holds that data names its directory with "
-                      "`arf-replay <export directory> --heldout <directory>`, and replay uses "
+                      "`uvx --from <checkout>/server arf-replay <export directory> --heldout "
+                      "<directory>`, and replay uses "
                       f"it only if its tree hash is {digests}.", ""]
         verified = self._verified_attempts()
         if not verified:

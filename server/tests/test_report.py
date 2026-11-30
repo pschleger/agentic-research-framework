@@ -18,8 +18,8 @@ from arf.tools import TOOLS, arguments
 
 from helpers import (COORD, OWNER, R1, R2, W1, W2, W3, CA1, CA2, TOY_COMMAND, Clock,
                      author_and_freeze, claimed, decided, even_drafts, freeze_toy, frozen_run,
-                     held_pack, open_branch, review_run, state, submitted, toy_checker, toy_run,
-                     work)
+                     held_pack, open_branch, reregister, review_run, state, submitted,
+                     toy_checker, toy_run, work)
 
 GENERATED = {"## The question", "## The owner's decisions", "## Routes tried",
              "## What was verified", "## What did not work", "## Branch targets",
@@ -170,20 +170,48 @@ def test_a_defect_that_refuted_nothing_is_explained_under_defects_found(counter)
 
 
 def test_nothing_is_shortened(svc, tmp_path):
+    """A record's text is given in full whatever its length, and an artifact
+    up to 100,000 characters is too."""
     run = frozen_run(svc)
     attempt = claimed(svc, run)
-    claim = "".join(f"Step {n}: the integer stays below the bound.\n" for n in range(2000))
-    claim = claim[:50_000]
+    claim = "".join(f"Step {n}: the integer stays below the bound.\n" for n in range(4000))
+    claim = claim[:150_000]
     candidate = ("7" + " " * 49_999).encode()
     svc.submit_candidate(W1, attempt, candidate, claim, "cat candidate")
     text = render(exported(svc, run["run_id"], tmp_path / "export"))
-    assert len(claim) == 50_000 and claim in text
+    assert len(claim) == 150_000 and claim in text
     sha = svc.ledger.query("Artifact", attempt_id=attempt, kind="candidate")[0]["sha256"]
     assert candidate.decode() in text
     appendix = section(text, "Appendix: full texts")
     assert f"### Artifact {sha}" in appendix and f"]({artifact(sha)})" in appendix
     routes = section(text, "Routes tried")
     assert f"(#artifact-{sha})" in routes and candidate.decode() not in routes
+
+
+def test_a_very_long_artifact_is_given_by_its_beginning_end_and_file(svc, packs_root,
+                                                                       tmp_path):
+    """Above 100,000 characters an artifact's appendix entry gives its
+    beginning and end, its size and hash, and links its file in the export,
+    which holds it whole."""
+    noise = "".join(f"line {n:06d} of the checker's output\n" for n in range(10_000))
+    assert len(noise) > 300_000
+    checker = packs_root / "toy-pack" / "checker.py"
+    checker.write_text(f"import sys\nsys.stdout.write({noise!r})\nsys.exit(2)\n")
+    reregister(svc, packs_root)
+    run = frozen_run(svc)
+    attempt = submitted(svc, run)
+    out = svc.request_check(COORD, attempt)
+    sha = out["output_sha256"]
+    dest = exported(svc, run["run_id"], tmp_path / "export")
+    text = render(dest)
+    appendix = section(text, "Appendix: full texts")
+    entry = appendix[appendix.index(f"### Artifact {sha}"):]
+    assert noise not in text and len(text) < 100_000
+    assert noise[:2_000] in entry and noise[-2_000:] in entry
+    assert f"{len(noise):,} characters" in entry and sha in entry
+    assert f"]({artifact(sha)})" in entry
+    assert "The whole content is in that file." in entry
+    assert (dest / artifact(sha)).read_text() == noise
 
 
 def test_content_with_fences_stays_in_its_block(svc, tmp_path):
@@ -346,6 +374,8 @@ def test_heldout_checks_say_how_to_supply_the_data(svc, packs_root, tmp_path):
     reproduce = section(render(exported(svc, run["run_id"], tmp_path / "export")),
                         "How to reproduce")
     assert "--heldout" in reproduce and "--heldout HELDOUT_DIR" in reproduce
+    assert ("`uvx --from <checkout>/server arf-replay <export directory> --heldout "
+            "<directory>`") in reproduce
 
 
 def test_render_names_the_runs_when_the_export_does_not(svc, tmp_path):
