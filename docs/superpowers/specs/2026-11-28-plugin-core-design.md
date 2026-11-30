@@ -230,7 +230,7 @@ The mode never changes what counts as verified. A mode switch is recorded. Runs 
 2. Run the frozen checker from the store, under the command frozen with it, as an argv list with a timeout.
 3. Record a CheckRun with verdict, scope, exit code, score, environment digest, the checker's hash, the pack copy's hash and the command.
 
-Full checker output is always stored as an artifact. Agents see a compact view first and can open the full text. A counterexample is always shown in full. `self_check` runs the same checker for a worker and records evidence only, never a CheckRun.
+Full checker output is always stored as an artifact. Agents see a compact view first and can open the full text. A counterexample is always shown in full. `self_check` runs the same checker for a worker and records evidence only, never a CheckRun: the content it was run on and the output, both stored as artifacts, with the output's Artifact record naming the content's hash as `candidate_sha256`. It returns the verdict, the score, a summary of the output and both hashes.
 
 **Repeating a result.** A CheckRun names everything it ran: the candidate's hash, the checker's hash, the pack copy and the command. `arf-replay <export>` reads an export and its artifacts, runs every check again, and reports each one as reproduced or not, with the verdict then and now. It needs no ledger service, no Cyoda and no Claude: it is the tool a reviewer uses.
 

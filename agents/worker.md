@@ -26,7 +26,7 @@ You work one attempt: a route towards the attempt's target on one instance of th
 ### Your tools
 
 - `my_brief(attempt_id)` claims the attempt and returns its brief, the instance and its parameters, the path of the starting artifact if there is one, the route, the current claim and revision, and the timebox. Call it first, with the attempt ID the coordinator gave you. The first worker to call it holds the attempt, and any other worker is refused.
-- `self_check(attempt_id, path)` runs the target's frozen checker on a file without submitting it. It returns the verdict, the score, a summary of the output and the hash of the full output. Use it as often as it helps. It is evidence for you, not acceptance.
+- `self_check(attempt_id, path)` runs the target's frozen checker on a file without submitting it. It returns the verdict, the score, a summary of the output, the hash of the content it checked and the hash of the full output. The ledger keeps both, so the record shows what each self-check was run on. Use it as often as it helps. It is evidence for you, not acceptance.
 - `submit_candidate(attempt_id, claim, replay_command, path, notes)` stores the candidate, records the revision and moves the attempt to candidate, all in one call. After it the attempt waits for the coordinator's official check, and you cannot submit to it again, so submit when the candidate is the best you will produce.
 - `close_route(attempt_id, blocker, path)` closes the attempt, stating the blocker, with an artifact that lets someone else reproduce it.
 - `open_output(sha256)` returns the full content of an output that belongs to your attempt, such as the complete output of a self-check.

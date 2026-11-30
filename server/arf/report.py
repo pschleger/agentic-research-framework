@@ -981,10 +981,21 @@ class _Report:
                 f"{accepted}{reviews}.", ""]
 
     def _self_check(self, art: dict[str, Any]) -> list[str]:
+        """A self-check: what it was run on, unless that is the revision's
+        candidate, and its output."""
         at = self.created_at[art["id"]]
-        return [f"Self-check by its worker{_comma(at)}. Its output:", "",
-                *self._artifact(art["sha256"], f"the output of a self-check, artifact "
-                                               f"{art['id']}"), ""]
+        output = self._artifact(art["sha256"], f"the output of a self-check, artifact "
+                                               f"{art['id']}")
+        candidate = self._candidate(art["attempt_id"], art["attempt_revision"])
+        if candidate is not None and candidate["sha256"] == art["candidate_sha256"]:
+            when = ("then" if self.created_seq[candidate["id"]] > self.created_seq[art["id"]]
+                    else "had")
+            return [f"Self-check by its worker{_comma(at)}, of the content it {when} "
+                    "submitted. Its output:", "", *output, ""]
+        return [f"Self-check by its worker{_comma(at)}, of this content:", "",
+                *self._artifact(art["candidate_sha256"], f"the content of a self-check, "
+                                                         f"artifact {art['id']}"), "",
+                "Its output:", "", *output, ""]
 
     def _candidate_lines(self, att: dict[str, Any], revision: int,
                          candidate: dict[str, Any]) -> list[str]:

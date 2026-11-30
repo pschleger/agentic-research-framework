@@ -1,6 +1,7 @@
 """Export and `arf-replay`: a run's export stands on its own, and every check
 recorded in it runs again from the export alone, each reported as
 reproduced, different or not run."""
+import hashlib
 import json
 import shutil
 import subprocess
@@ -34,6 +35,7 @@ def recorded_run(svc):
     revised = work(svc, run, "i1", W2, b"12")
     assert svc.request_check(COORD, revised)["verdict"] == "unmet"
     svc.my_brief(W3, revised)
+    svc.self_check(W3, revised, b"5")
     svc.submit_candidate(W3, revised, b"6", "revised", "cat candidate")
     assert svc.request_check(COORD, revised)["verdict"] == "accepted"
     wrong = work(svc, run, "i3", W1, b"-1")
@@ -111,7 +113,10 @@ def test_every_check_is_reproduced(exported, project, capsys):
     ledger = project.service.ledger
     named = ({m["content_sha256"] for m in ledger.query("Message")}  # the briefs
              | {c["output_sha256"] for c in ledger.query("CheckRun")}
-             | {a["sha256"] for a in ledger.query("Artifact")})
+             | {a["sha256"] for a in ledger.query("Artifact")}
+             | {a["candidate_sha256"]
+                for a in ledger.query("Artifact", kind="self_check_output")})
+    assert hashlib.sha256(b"5").hexdigest() in named
     assert named <= {p.name for p in stored}
     run = project.service.ledger.get("Run", index["run_id"])
     assert (exported / "packs" / run["pack"] / run["pack_hash"] / "pack.toml").is_file()
@@ -393,6 +398,10 @@ def test_export_from_cyoda_replays(new_tenant, registry, packs_root, tmp_path):
     audit.replay(read_events(dest))
     assert audit.export() == svc.ledger.export()
     assert outcomes(replay(dest)) == ["reproduced"] * 4
+    checked = hashlib.sha256(b"5").hexdigest()
+    assert checked in {a["candidate_sha256"]
+                       for a in audit.query("Artifact", kind="self_check_output")}
+    assert (dest / "artifacts" / checked[:2] / checked).read_bytes() == b"5"
 
 
 def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):

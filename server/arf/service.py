@@ -728,9 +728,12 @@ class LedgerService:
         att = self._held_attempt(actor, attempt_id)
         _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
         outcome, _, _ = self._run_checker(att, bytes(data))
-        digest = self._store_output(att, outcome, "self_check_output")
+        candidate_sha = self.ledger.put_artifact(bytes(data))
+        digest = self._store_output(att, outcome, "self_check_output",
+                                    candidate_sha256=candidate_sha)
         return {"verdict": outcome.verdict, "score": outcome.score,
-                "summary": outcome.summary, "output_sha256": digest}
+                "summary": outcome.summary, "candidate_sha256": candidate_sha,
+                "output_sha256": digest}
 
     # ---- checker author -----------------------------------------------
     @contextlib.contextmanager
@@ -948,11 +951,13 @@ class LedgerService:
             raise GuardError(str(exc)) from exc
         return outcome, pack, checker
 
-    def _store_output(self, att: dict[str, Any], outcome: CheckOutcome, kind: str) -> str:
+    def _store_output(self, att: dict[str, Any], outcome: CheckOutcome, kind: str,
+                      **fields: Any) -> str:
+        """Store a check's output as an Artifact of `kind`, with `fields`."""
         digest = self.ledger.put_artifact(outcome.output)
         self.ledger.create("Artifact", {
             "attempt_id": att["id"], "attempt_revision": att["revision"], "kind": kind,
-            "sha256": digest, "size": len(outcome.output)}, SERVICE)
+            "sha256": digest, "size": len(outcome.output), **fields}, SERVICE)
         return digest
 
     def _try_verify(self, attempt_id: str) -> tuple[str, str | None]:
@@ -1179,7 +1184,7 @@ class LedgerService:
 # The fields of each kind of record that name an artifact by its hash.
 ARTIFACT_FIELDS = {
     "Target": ("checker_hash",),
-    "Artifact": ("sha256",),
+    "Artifact": ("sha256", "candidate_sha256"),
     "CheckRun": ("candidate_sha256", "checker_hash", "output_sha256"),
     "Review": ("candidate_sha256", "evidence_artifact"),
     "Defect": ("minimal_trace", "failing_candidate", "reproduce_output"),

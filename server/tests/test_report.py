@@ -631,6 +631,27 @@ def test_short_self_check_outputs_are_quoted(toy):
     assert after.split("\n\n")[1] == '```\n{"verdict": "better", "score": 7}\n```'
 
 
+def test_each_self_check_gives_what_it_checked(svc, tmp_path):
+    run = frozen_run(svc)
+    attempt = claimed(svc, run)
+    better = svc.self_check(W1, attempt, b"3")
+    lower = svc.self_check(W1, attempt, b"2")
+    svc.submit_candidate(W1, attempt, b"3", "3 is the least that passes", "cat candidate")
+    svc.self_check(W1, attempt, b"3")
+    routes = section(render(exported(svc, run["run_id"], tmp_path / "export")), "Routes tried")
+    paragraphs = routes.split("\n\n")
+    checks = [n for n, p in enumerate(paragraphs) if p.startswith("Self-check by its worker")]
+    assert len(checks) == 3
+    submitted_one, other, after = checks
+    assert paragraphs[after].endswith(", of the content it had submitted. Its output:")
+    assert paragraphs[submitted_one].endswith(
+        ", of the content it then submitted. Its output:")
+    assert paragraphs[submitted_one + 1] == f"```\n{json.dumps(better['summary'])}\n```"
+    assert paragraphs[other].endswith(", of this content:")
+    assert paragraphs[other + 1:other + 4] == [
+        "```\n2\n```", "Its output:", f"```\n{json.dumps(lower['summary'])}\n```"]
+
+
 def verified_twice(svc):
     """An attempt verified, then reopened by a reproduced defect and the
     coordinator, then revised and verified again, a minute between steps."""

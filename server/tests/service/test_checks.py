@@ -124,6 +124,19 @@ def test_self_check_creates_no_checkrun(svc):
         svc.self_check(W2, attempt, b"7")
 
 
+def test_self_check_records_what_it_checked(svc):
+    run = frozen_run(svc)
+    attempt = claimed(svc, run)
+    first = svc.self_check(W1, attempt, b"3")
+    second = svc.self_check(W1, attempt, b"2")
+    outputs = svc.ledger.query("Artifact", attempt_id=attempt, kind="self_check_output")
+    assert [o["candidate_sha256"] for o in outputs] == [
+        hashlib.sha256(b"3").hexdigest(), hashlib.sha256(b"2").hexdigest()]
+    assert [first["candidate_sha256"], second["candidate_sha256"]] == [
+        o["candidate_sha256"] for o in outputs]
+    assert [svc.ledger.get_artifact(o["candidate_sha256"]) for o in outputs] == [b"3", b"2"]
+
+
 def test_revision_two_needs_its_own_check(svc):
     run = frozen_run(svc)
     attempt = submitted(svc, run, b"12")
