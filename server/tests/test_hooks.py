@@ -1,9 +1,14 @@
 """The plugin's two hook scripts, run as the Claude Code runs them: a JSON
 payload on standard input."""
+import fcntl
 import hashlib
 import json
+import os
+import time
 
 import pytest
+
+from arf import inbox
 
 from helpers import arf_mcp, decided, path_without_cyoda, run_hook
 
@@ -75,8 +80,12 @@ def test_stamp_prints_nothing_without_a_session(raw):
 
 @pytest.fixture
 def project(tmp_path):
+    """A project with a record that an `arf-mcp` serves: the test holds the
+    mark a running server holds."""
     (tmp_path / ".arf").mkdir()
-    return tmp_path
+    held = inbox.announce(tmp_path / ".arf")
+    yield tmp_path
+    os.close(held)
 
 
 def inbox_lines(project):
@@ -89,6 +98,34 @@ def test_inbox_writes_nothing_without_a_record(tmp_path):
                                  "prompt": "hello"}, tmp_path)
     assert (done.returncode, done.stdout) == (0, b"")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_inbox_writes_nothing_when_no_server_serves_the_project(tmp_path):
+    """A session in the project that is not running the plugin's server, or
+    whose server has ended, leaves no prompts behind."""
+    (tmp_path / ".arf").mkdir()
+    payload = {"session_id": SESSION, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}
+    done = run_hook("inbox.py", payload, tmp_path)
+    assert (done.returncode, done.stdout) == (0, b"")
+    held = inbox.announce(tmp_path / ".arf")
+    os.close(held)  # the server ended
+    run_hook("inbox.py", payload, tmp_path)
+    assert not (tmp_path / ".arf" / "inbox.jsonl").exists()
+
+
+def test_inbox_appends_while_the_service_holds_the_inbox(project):
+    """The hook waits a moment for the inbox's lock, and appends anyway when
+    it does not get it."""
+    path = project / ".arf" / "inbox.jsonl"
+    with path.open("ab") as service:
+        fcntl.flock(service.fileno(), fcntl.LOCK_EX)
+        started = time.monotonic()
+        done = run_hook("inbox.py", {"session_id": SESSION,
+                                     "hook_event_name": "UserPromptSubmit",
+                                     "prompt": "hi"}, project)
+        assert time.monotonic() - started < 10
+    assert done.returncode == 0
+    assert [r["prompt"] for r in inbox_lines(project)] == ["hi"]
 
 
 def test_inbox_appends_a_prompt(project):

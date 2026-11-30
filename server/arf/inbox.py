@@ -1,10 +1,15 @@
 """The inbox: what the plugin's hooks hand to the ledger service.
 
 The hooks do not talk to the service. They append lines to
-`<project>/.arf/inbox.jsonl`, and only when `.arf/` exists, so a project
-that never used the framework is left untouched. The service reads the new
-lines before it handles each tool call, and once more as it ends. Each line
-is one JSON object, carrying the Claude Code session it comes from:
+`<project>/.arf/inbox.jsonl`, and only while an `arf-mcp` serves the
+project: every server holds a shared lock on `.arf/live` for as long as it
+runs, from its start when `.arf/` exists then, or else from the moment it
+creates the record. A hook that can take an exclusive lock on `.arf/live`
+at once finds no server, and writes nothing; so does a hook in a project
+with no `.arf/`. A session in the project that is not running the plugin's
+server leaves nothing behind.
+
+Each line is one JSON object, carrying the Claude Code session it comes from:
 
     {"kind": "prompt", "session_id": <str>, "prompt": <str>}
         a message the owner sent to the main session (UserPromptSubmit)
@@ -15,16 +20,27 @@ is one JSON object, carrying the Claude Code session it comes from:
         transcript (SubagentStop), or for the main session null, null and
         its transcript (Stop)
 
-A line is appended in one write ending with a newline. The service keeps the
-byte offset it has read up to in `.arf/inbox.offset`.
+A hook appends its line in writes ending with a newline, holding an
+exclusive lock on the inbox file; if it cannot have the lock within a
+second it appends without it. The service reads the new lines before it
+handles each tool call, and once more as it ends, keeping the byte offset it
+has read up to in `.arf/inbox.offset`. When it has read the inbox to its
+end, it empties the file and resets the offset, under the same lock taken
+without waiting, and only if the file holds no more than it read; when the
+lock is held, it leaves the file for a later drain.
 
-A line is recorded for the run its session is attached to, while that run is
-open. Once the run has ended, only usage from a transcript the run already
-counts is recorded, so the session's last turn is kept. Every other line is
-read and passed over.
+A line is recorded for the run its session is attached to, while that run
+is open. Once the run has ended, only usage from a transcript the run
+already counts is recorded, so the session's last turn is kept. A session
+is attached to a run by its first ledger call that names an open run (see
+arf.mcp_server). Until then, the lines of the session making the call wait
+in the inbox, with every line after them, so that what it sent before that
+call is recorded with it; as the server ends they are read with the rest.
+Every other line is read and passed over.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -46,6 +62,26 @@ STORE_FAILURES = (OSError, CyodaError, LedgerHalted)
 
 # The main session's ID in the record: the coordinator.
 MAIN_SESSION = "coordinator"
+
+# The file every server serving the project holds a shared lock on.
+LIVE = "live"
+
+
+def announce(arf: Path) -> int | None:
+    """Mark the project as served by this process, for as long as it runs or
+    until the returned descriptor is closed: a shared lock on `.arf/live`.
+    None when the project has no `.arf/`, or the mark cannot be made."""
+    if not arf.is_dir():
+        return None
+    try:
+        fd = os.open(arf / LIVE, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        log.warning("the project cannot be marked as served, so the hooks will not write "
+                    "to its inbox: %s", exc)
+        return None
+    # A hook holds its exclusive lock for a moment only.
+    fcntl.flock(fd, fcntl.LOCK_SH)
+    return fd
 
 
 def append(project_root: str | Path, record: dict) -> None:
@@ -113,12 +149,52 @@ def _handle(service: LedgerService, attached: Mapping[str, str], record: Any) ->
     return True
 
 
-def drain(project: Project, service: LedgerService, attached: Mapping[str, str]) -> int:
+def _waits(record: Any, attached: Mapping[str, str], caller: str | None) -> bool:
+    """Whether `record` is a line of the calling session while it is attached
+    to no run."""
+    return (caller is not None and caller not in attached and isinstance(record, dict)
+            and record.get("session_id") == caller)
+
+
+def _write_offset(offset_path: Path, offset: int) -> None:
+    partial = offset_path.with_name(offset_path.name + ".partial")
+    partial.write_text(str(offset), encoding="ascii")
+    os.replace(partial, offset_path)
+
+
+def _empty(inbox: Path, offset_path: Path, offset: int) -> None:
+    """Empty the inbox, read up to `offset`, if no hook holds it and it holds
+    nothing more. The offset is reset first: a failure between the two steps
+    reads lines again rather than losing any."""
+    try:
+        fd = os.open(inbox, os.O_WRONLY)
+    except OSError:
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        if os.fstat(fd).st_size != offset:
+            return
+        _write_offset(offset_path, 0)
+        os.ftruncate(fd, 0)
+    except OSError as exc:
+        log.warning("the inbox was read but not emptied: %s", exc)
+    finally:
+        os.close(fd)
+
+
+def drain(project: Project, service: LedgerService, attached: Mapping[str, str],
+          caller: str | None = None) -> int:
     """Record the inbox's new lines for the runs their sessions are attached
     to (`attached` maps a session ID to its run) and return how many were
-    recorded. Lines that are not records, or that are not to be recorded,
-    are passed over. A line not yet ended by its newline, and a line the
-    store fails to record, are left for the next drain."""
+    recorded. `caller` is the session making the tool call the drain comes
+    before: while it is attached to no run, its first line and every line
+    after it wait for a later drain. Lines that are not records, or that are
+    not to be recorded, are passed over. A line not yet ended by its
+    newline, and a line the store fails to record, are left for the next
+    drain. An inbox read to its end is emptied."""
     inbox, offset_path = project.arf / "inbox.jsonl", project.arf / "inbox.offset"
     try:
         offset = int(offset_path.read_text(encoding="ascii"))
@@ -135,20 +211,22 @@ def drain(project: Project, service: LedgerService, attached: Mapping[str, str])
     except OSError as exc:
         log.warning("the inbox cannot be read, and is left for the next drain: %s", exc)
         return 0
-    handled = 0
-    partial = offset_path.with_name(offset_path.name + ".partial")
+    handled, end = 0, offset + len(data)
     for line in data.split(b"\n")[:-1]:  # the last piece has no newline yet
         try:
             record = json.loads(line.decode("utf-8", errors="surrogatepass"))
         except ValueError:
             record = None
+        if _waits(record, attached, caller):
+            break
         try:
             handled += _handle(service, attached, record)
             offset += len(line) + 1
-            partial.write_text(str(offset), encoding="ascii")
-            os.replace(partial, offset_path)
+            _write_offset(offset_path, offset)
         except STORE_FAILURES as exc:
             log.warning("an inbox line was not recorded, or not marked read, and is left for "
                         "the next drain: %s", exc)
             break
+    if offset == end and end > 0:
+        _empty(inbox, offset_path, offset)
     return handled

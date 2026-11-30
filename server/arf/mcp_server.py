@@ -12,9 +12,14 @@ every call: the Claude Code session's ID, and a subagent's ID and type, or
 neither for the main session, which is the coordinator and acts for the
 owner on the owner's tools.
 
-A session is attached to the run it starts or last asked `run_state` about,
-for as long as this process serves it; a new session starts attached to no
-run, and `status` names the run last worked on in the project.
+A session is attached to a run for as long as this process serves it. A
+new session starts attached to no run, and `status` names the run last
+worked on in the project. Its first call that names an open run (by
+`run_id`, or through the attempt or branch target it names) attaches it to
+that run before the inbox is read for the call, so that what the session
+sent before is recorded there; `start_run`, and `run_state` on another run,
+attach it to that run. While the project has `.arf/`, the process marks it
+as served, so that the plugin's hooks write to its inbox (see arf.inbox).
 """
 from __future__ import annotations
 
@@ -45,7 +50,8 @@ OWNER = Actor("owner", "human_owner")
 COORDINATOR = Actor("coordinator", "coordinator")
 ACTOR = {"type": "object",
          "description": "Who is calling; the plugin's hook sets it, so leave it out"}
-# The tools whose call attaches the session to the run it names.
+# The tools whose call attaches the session to the run it names, even when
+# it is attached to another.
 ATTACHING = ("start_run", "run_state")
 
 NOT_STAMPED = ("the call reached the ledger without the stamp that names its caller. The arf "
@@ -98,16 +104,31 @@ class Session:
         self.project = project
         self.attached: dict[str, str] = {}
         self._opening = threading.Lock()
+        # The mark that this process serves the project, held from now when
+        # the project has `.arf/`, or else from when the record is created.
+        self._served = inbox.announce(project.arf)
 
-    def _service(self):
-        """The open service, after the inbox is read and due attempts
-        expired. A ledger that has stopped taking writes is reopened."""
+    def _attach(self, session_id: str, run_id: str) -> None:
+        self.attached[session_id] = run_id
+        self.project.remember_run(run_id)
+
+    def _service(self, session_id: str, given: dict[str, Any]):
+        """The open service, after the calling session is attached to the
+        open run the call names, if it is attached to none, the inbox is
+        read and due attempts expired. A ledger that has stopped taking
+        writes is reopened."""
         with self._opening:
             service = self.project.open()
             if getattr(service.ledger, "halted", None):
                 self.project.close()
                 service = self.project.open()
-            inbox.drain(self.project, service, self.attached)
+            if self._served is None:
+                self._served = inbox.announce(self.project.arf)
+            if session_id not in self.attached:
+                run_id = service.open_run_named(given)
+                if run_id is not None:
+                    self._attach(session_id, run_id)
+            inbox.drain(self.project, service, self.attached, caller=session_id)
             service.expire_due()
             return service
 
@@ -120,7 +141,7 @@ class Session:
             raise Refused(NOT_STAMPED)
         session_id, actor = caller_of(name, given.pop("_actor"))
         try:
-            service = self._service()
+            service = self._service(session_id, given)
             args = arguments(spec, given, self.project.root)
             result = spec.call(service, actor, args,
                                CallContext(attached_run=self.attached.get(session_id)))
@@ -135,17 +156,20 @@ class Session:
                 "reopens it; call run_state then to see whether this step was recorded "
                 "before repeating it") from exc
         if name in ATTACHING:
-            run_id = result["run_id"] if name == "start_run" else args["run_id"]
-            self.attached[session_id] = run_id
-            self.project.remember_run(run_id)
+            self._attach(session_id, result["run_id"] if name == "start_run"
+                         else args["run_id"])
         return result
 
     def close(self) -> None:
-        """Record what the inbox still holds, then close the project."""
+        """Record what the inbox still holds, close the project, and stop
+        marking it as served."""
         with self._opening:
             if self.project.service is not None:
                 inbox.drain(self.project, self.project.service, self.attached)
             self.project.close()
+            if self._served is not None:
+                served, self._served = self._served, None
+                os.close(served)
 
 
 def _text(text: str, error: bool = False) -> types.CallToolResult:

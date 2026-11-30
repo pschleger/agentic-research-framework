@@ -1,5 +1,6 @@
 """The inbox: the owner's messages and agents' usage, handed over by the
 plugin's hooks and recorded for the run their session is attached to."""
+import fcntl
 import json
 import shutil
 from pathlib import Path
@@ -199,3 +200,72 @@ def test_a_store_failure_leaves_the_line_for_the_next_drain(project, run_id, mon
     monkeypatch.setattr(svc, "log_message", log_message)
     assert inbox.drain(project, svc, attached(run_id)) == 2
     assert [m[2] for m in messages(svc, run_id)] == [b"first", b"second"]
+
+
+def test_the_calling_sessions_lines_wait_until_it_is_attached(project, run_id, tmp_path):
+    """A session that has not yet named a run keeps its lines in the inbox,
+    and they are recorded once it is attached; other sessions' lines are
+    passed over meanwhile."""
+    svc = project.open()
+    inbox.append(project.root, prompt("unrelated work", session_id="session-2"))
+    inbox.append(project.root, prompt("Carry on with the run."))
+    inbox.append(project.root, usage_record(copied(tmp_path, "main.jsonl"), None, None))
+    assert inbox.drain(project, svc, {}, caller=SESSION) == 0
+    assert inbox.drain(project, svc, {}, caller=SESSION) == 0
+    assert svc.ledger.query("Message") == [] and svc.ledger.query("Usage") == []
+    assert inbox.drain(project, svc, attached(run_id), caller=SESSION) == 2
+    assert messages(svc, run_id) == [("owner", "coordinator", b"Carry on with the run.")]
+    (usage,) = svc.ledger.query("Usage")
+    assert usage["run_id"] == run_id
+
+
+def test_lines_of_a_session_that_never_attached_are_passed_over_at_the_end(project, run_id):
+    svc = project.open()
+    inbox.append(project.root, prompt("What is in this project?"))
+    assert inbox.drain(project, svc, {}, caller=SESSION) == 0
+    assert inbox.drain(project, svc, {}) == 0  # as the server ends
+    assert inbox.drain(project, svc, attached(run_id), caller=SESSION) == 0
+    assert svc.ledger.query("Message") == []
+
+
+def inbox_bytes(project):
+    return (project.root / ".arf" / "inbox.jsonl").read_bytes()
+
+
+def test_a_drained_inbox_is_emptied(project, run_id):
+    svc = project.open()
+    inbox.append(project.root, prompt("first"))
+    inbox.append(project.root, prompt("unrelated", session_id="session-2"))
+    assert inbox.drain(project, svc, attached(run_id), caller=SESSION) == 1
+    assert inbox_bytes(project) == b""
+    inbox.append(project.root, prompt("second"))
+    assert inbox.drain(project, svc, attached(run_id), caller=SESSION) == 1
+    assert inbox_bytes(project) == b""
+    assert [m[2] for m in messages(svc, run_id)] == [b"first", b"second"]
+
+
+def test_an_inbox_with_waiting_lines_is_not_emptied(project, run_id):
+    svc = project.open()
+    inbox.append(project.root, prompt("waits"))
+    assert inbox.drain(project, svc, {}, caller=SESSION) == 0
+    assert inbox_bytes(project) != b""
+    path = project.root / ".arf" / "inbox.jsonl"
+    with path.open("ab") as f:
+        f.write(json.dumps(prompt("being written"))[:10].encode())
+    assert inbox.drain(project, svc, attached(run_id), caller=SESSION) == 1
+    assert inbox_bytes(project).endswith(json.dumps(prompt("being written"))[:10].encode())
+
+
+def test_the_inbox_is_not_emptied_while_a_hook_appends(project, run_id):
+    """A hook holds the inbox's lock while it appends; the service then
+    leaves the inbox as it is and empties it on a later drain."""
+    svc = project.open()
+    inbox.append(project.root, prompt("first"))
+    path = project.root / ".arf" / "inbox.jsonl"
+    with path.open("ab") as hook:
+        fcntl.flock(hook.fileno(), fcntl.LOCK_EX)
+        assert inbox.drain(project, svc, attached(run_id), caller=SESSION) == 1
+        assert inbox_bytes(project) != b""
+    assert inbox.drain(project, svc, attached(run_id), caller=SESSION) == 0
+    assert inbox_bytes(project) == b""
+    assert [m[2] for m in messages(svc, run_id)] == [b"first"]

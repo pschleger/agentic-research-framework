@@ -464,12 +464,15 @@ def test_run_continues_in_a_new_session(start_on_file, project, ending):
         first.server.kill()
 
     later = start_on_file("session-2")
-    before = "Fix the typo in the README first."
+    # A prompt sent before the session names the run is recorded with the
+    # call that names it; status names none.
+    before = "Where did the run get to?"
     later.prompt(before)
     status = later.call("status")
     assert status["attached_run"] is None
     assert status["last_run"]["id"] == run_id
     assert [r["id"] for r in status["open_runs"]] == [run_id]
+    assert later.call("query", kind="Message", fields=["id"], filters={"run_id": run_id}) == []
     assert later.call("run_state", run_id=run_id)["state"] == "open"
     after = "Carry on with the run on i1."
     later.prompt(after)
@@ -482,7 +485,63 @@ def test_run_continues_in_a_new_session(start_on_file, project, ending):
     messages = later.call("query", kind="Message", fields=["content_sha256"],
                           filters={"run_id": run_id, "sender": "owner"})
     assert later.server.stop() == 0
-    assert [m["content_sha256"] for m in messages] == [hashlib.sha256(after.encode()).hexdigest()]
+    assert [m["content_sha256"] for m in messages] == [
+        hashlib.sha256(text.encode()).hexdigest() for text in (before, after)]
+
+
+def owner_messages(session, run_id):
+    return [m["content_sha256"] for m in session.call(
+        "query", kind="Message", fields=["content_sha256"],
+        filters={"run_id": run_id, "sender": "owner"})]
+
+
+@pytest.mark.parametrize("ending", ["stop", "kill"])
+def test_a_new_server_records_the_run_it_is_called_on(start_on_file, project, tmp_path,
+                                                      ending):
+    """After the ledger server restarts mid-run, the coordinator carries on
+    from its context without asking for run_state. The owner's prompt and
+    the worker's usage are recorded for the run its calls name."""
+    first = start_on_file("session-1")
+    run = first.call("start_run", pack="toy-pack", tier="smoke", mode="autonomous",
+                     decision=START)
+    run_id = run["run_id"]
+    frozen(first, project, run["target_id"])
+    if ending == "stop":
+        assert first.server.stop() == 0
+    else:
+        first.server.kill()
+
+    later = start_on_file("session-2")
+    prompt = "Carry on with i1; seven looks worth a try."
+    later.prompt(prompt)
+    attempt = later.call("open_attempt", run_id=run_id, instance="i1", route="seven",
+                         brief="Try seven.")
+    worker = later.as_agent("arf:worker", "agent-w1")
+    worked(later, worker, attempt, "7", "7 holds.")
+    later.agent_stops(worker, transcript(tmp_path, "agent-w1"))
+    assert later.call("request_check", attempt_id=attempt)["state"] == "verified"
+    assert later.call("status")["attached_run"]["id"] == run_id
+    assert owner_messages(later, run_id) == [hashlib.sha256(prompt.encode()).hexdigest()]
+    assert later.call("usage", run_id=run_id)["tokens"] == {"worker": AGENT_TOKENS}
+    # Everything in the inbox has been read, so the inbox is empty.
+    assert (project / ".arf" / "inbox.jsonl").read_bytes() == b""
+    assert later.server.stop() == 0
+
+
+def test_a_session_that_only_asks_for_status_records_nothing(start_on_file, project):
+    first = start_on_file("session-1")
+    run_id = first.call("start_run", pack="toy-pack", tier="smoke", mode="autonomous",
+                        decision=START)["run_id"]
+    assert first.server.stop() == 0
+    aside = "What else is in this project?"
+    looking = start_on_file("session-2")
+    looking.prompt(aside)
+    assert looking.call("status")["attached_run"] is None
+    assert looking.server.stop() == 0
+    later = start_on_file("session-3")
+    assert later.call("run_state", run_id=run_id)["state"] == "open"
+    assert owner_messages(later, run_id) == []
+    assert later.server.stop() == 0
 
 
 def tree(directory):

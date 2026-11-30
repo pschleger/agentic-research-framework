@@ -4,6 +4,7 @@ Nothing is created until the record is first opened. Then `.arf/` holds:
 
     .gitignore      `*`, so the record is not committed with the project
     lock            held by the process that has the record open
+    live            held, shared, by every ledger server serving the project (see arf.inbox)
     store           `cyoda` or `file`: the store the record was created on, written
                     once the record first opens on it
     session.json    the run last worked on, a hint for the next session

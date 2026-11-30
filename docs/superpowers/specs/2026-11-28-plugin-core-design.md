@@ -59,7 +59,7 @@ Claude Code session in a research project (coordinator, guided by the plugin's s
 
 **The ledger is in Cyoda when Cyoda is there.** If the `cyoda` binary is on `PATH`, the service provisions and runs a local cyoda-go instance under `.arf/cyoda/`, as [`docs/ledger-cyoda.md`](../../ledger-cyoda.md) describes, and keeps the event log and one entity per record there, with large content chunked into edge messages. Otherwise it keeps the same event log in a file. `status` says which. Both replay to the same state.
 
-**One session per project at a time.** The service takes a lock in `.arf/`; a second session in the same project is told that another session holds the project's ledger. A run survives across sessions: a new session re-attaches to it with `run_state`.
+**One session per project at a time.** The service takes a lock in `.arf/`; a second session in the same project is told that another session holds the project's ledger. A run survives across sessions: a new session attaches to it with `run_state`, or with its first call that names the run, one of its attempts or one of its branch targets, and what the owner wrote in that session before the call is recorded with it.
 
 **Language.** Python 3.11+, the official Python MCP SDK, run with `uv` so dependencies need no manual install. The service's environment is kept in the plugin's data directory (`${CLAUDE_PLUGIN_DATA}`).
 
@@ -251,7 +251,7 @@ These are properties of the plumbing. None of them is a limit, a target or somet
 - **No session-start injection.** The plugin adds nothing to context until a run command is used, and is absent from projects where it is not switched on.
 - **Prose by instruction.** Role instructions ask for writing that is concise, accurate and understandable, and state that completeness wins over brevity. The ledger imposes no length limits.
 
-**Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks note each agent's ID, type and transcript path, and the service reads usage from the transcripts into Usage records by token type, counting each API message once. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
+**Usage is recorded, not policed.** `SubagentStop` and `Stop` hooks note each agent's ID, type and transcript path, and the service reads usage from the transcripts into Usage records by token type, counting each API message once. The hooks, and the one that hands over the owner's messages, write to an inbox in `.arf/` only while a ledger service serves the project, and the service empties the inbox as it reads it. The owner can look at it at any time, and Pilot B uses it for its comparison. See [`docs/spikes/usage-capture.md`](../../spikes/usage-capture.md).
 
 ## 9. Layout
 

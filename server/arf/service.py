@@ -153,6 +153,18 @@ class LedgerService:
         except (KeyError, TypeError):
             return None
 
+    def open_run_named(self, args: Mapping[str, Any]) -> str | None:
+        """The open run that a tool call's arguments name: its `run_id`, or
+        the run of the attempt or branch target it names. None when they
+        name no open run."""
+        with self._lock:
+            for argument in CONCERNS:
+                if isinstance(args.get(argument), str):
+                    run = self._run_concerned(argument, args[argument])
+                    if run is not None and run.get("state", "open") == "open":
+                        return run["id"]
+        return None
+
     def _get(self, kind: str, entity_id: str) -> dict[str, Any]:
         try:
             return self.ledger.get(kind, entity_id)
