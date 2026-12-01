@@ -19,10 +19,13 @@ def test_every_service_tool_has_a_tool_spec():
 def test_owner_tools_take_the_owner_decision(svc, tmp_path):
     for name in OWNER_TOOLS:
         assert "decision" in TOOLS[name].input_schema["required"], name
+        assert TOOLS[name].input_schema["properties"]["decision"]["properties"]["options"] == {
+            "type": "array", "items": {"type": "string"}}
     run = frozen_run(svc)
     spec = TOOLS["end_run"]
     decision = {"question": "End the run here?", "answer": "Yes, we are done.",
-                "shown": "The best result per instance."}
+                "shown": "The best result per instance.",
+                "options": ["Yes, we are done.", "Not yet"]}
     out = spec.call(svc, OWNER, arguments(spec, {"run_id": run["run_id"],
                                                  "decision": decision}, tmp_path))
     record = svc.ledger.get("Decision", out["decision_id"])
@@ -35,7 +38,7 @@ def test_owner_tools_take_the_owner_decision(svc, tmp_path):
 def test_an_owner_tool_without_a_decision_says_to_ask_the_owner(name, given, tmp_path):
     """On the tool path the refusal is the one that steers the coordinator:
     the action is the owner's, so the question goes to the owner and their
-    answer, in their own words, goes in `decision`."""
+    reply, exactly as given, goes in `decision`."""
     spec = TOOLS[name]
     others = {arg: [] if prop["type"] == "array" else {} if prop["type"] == "object" else "x"
               for arg, prop in spec.input_schema["properties"].items()
@@ -44,7 +47,8 @@ def test_an_owner_tool_without_a_decision_says_to_ask_the_owner(name, given, tmp
         arguments(spec, {**others, **given}, tmp_path)
     message = str(refused.value)
     assert f"{name} is the owner's to decide" in message
-    assert "plain language" in message and "in their own words" in message
+    assert "plain language" in message and "exactly as given" in message
+    assert "options" in message
 
 
 def test_every_tool_has_a_schema_and_a_short_description():

@@ -267,3 +267,17 @@ def test_every_event_carries_the_time_it_was_recorded(ledgers, tmp_path):
     edited[0]["at"] = "2027-01-15T07:00:00Z"
     with pytest.raises(ChainError):  # the time is part of what the chain covers
         FileLedger(tmp_path / "edited").replay(edited)
+
+
+def test_a_decision_keeps_the_options_offered(ledgers, registry, packs_root):
+    """The choices put to the owner are kept with the decision, in order, on
+    every store, and read back the same from a reopened ledger."""
+    from arf.service import LedgerService
+    led = ledgers.open()
+    svc = LedgerService(led, registry, project_dir=packs_root.parent)
+    options = ["Catch-all draft (Recommended)", "Draft without the catch-all", "Neither yet"]
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous",
+                        {"question": "Start the run?", "answer": options[0],
+                         "options": options})
+    assert led.get("Decision", run["decision_id"])["options"] == options
+    assert ledgers.reopen(led).get("Decision", run["decision_id"])["options"] == options

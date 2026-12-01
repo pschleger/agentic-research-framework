@@ -37,9 +37,10 @@ CONTENT = {"path": {"type": "string", "description": "A file holding the content
            "text": {"type": "string", "description": "The content as text"}}
 # The owner's decision that an owner tool carries out.
 DECISION = {"type": "object",
-            "description": "The question put to the owner and their answer in their own words, "
-                           "with what they were shown",
-            "properties": {"question": STRING, "answer": STRING, "shown": STRING},
+            "description": "The question put to the owner, their reply exactly as given, what "
+                           "they were shown, and the options offered, in order, if any",
+            "properties": {"question": STRING, "answer": STRING, "shown": STRING,
+                           "options": STRINGS},
             "required": ["question", "answer"], "additionalProperties": False}
 
 _JSON_TYPES = {"string": str, "number": (int, float), "boolean": bool, "object": dict,

@@ -65,7 +65,7 @@ The toy pack also holds a reference `checker.py`, which the framework's own test
 
 ## What you will be asked and why
 
-Six decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer in your own words. You can ask for more, or to see anything in full, before you answer.
+Six decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
 
 - **Starting a run:** the pack, tier, mode and budget. The run checks against a copy of the pack as it is at that moment.
 - **Freezing a checker:** which of two independently written checkers judges every result on the target. Once frozen it cannot be changed for that target version, which is what makes its verdicts comparable.

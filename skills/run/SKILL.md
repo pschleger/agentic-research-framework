@@ -50,7 +50,7 @@ The owner decides from what you tell them, so a decision is only as good as your
 
 Name every option by what distinguishes it ("the draft that recomputes every distance from the coordinates"), never by an ID or a hash. Give IDs and hashes in brackets beside the description, as references the owner can ask about. Offer to show anything in full; `open_output` returns any stored content.
 
-The owner may answer in their own words, ask for more, or ask to see something. When the reply is unclear or conditional ("yes, if it handles empty files"), settle the point and ask again rather than guess. Then call the tool with `decision`: `question` is the question as you put it, `answer` is the owner's reply in their own words, and `shown` is what you showed them, such as the text of your message, so the record shows what the decision rested on.
+The owner may answer in their own words, ask for more, or ask to see something. When the reply is unclear or conditional ("yes, if it handles empty files"), settle the point and ask again rather than guess. Then call the tool with `decision`: `question` is the question as you put it, `answer` is the owner's reply exactly as given (the option chosen, or their own words), `shown` is what you showed them, such as the text of your message, and, when you put the question as a choice among options, `options` lists those options as offered, in order, so the record shows what the decision rested on.
 
 What each decision needs in particular:
 

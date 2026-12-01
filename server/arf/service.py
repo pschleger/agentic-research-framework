@@ -94,20 +94,25 @@ def ask_the_owner(action: str) -> str:
     """Why an owner action without the owner's decision is refused, and what
     to do instead."""
     return (f"{action} is the owner's to decide: ask the owner first. Put the question to "
-            "them in plain language, with what they need to decide it, and pass the "
-            "question and their answer, in their own words, as decision (with what they "
-            "were shown as shown)")
+            "them in plain language, with what they need to decide it, and pass it as "
+            "decision: question, answer (their reply exactly as given: the option they "
+            "chose, or their own words), shown (what they were shown) and, when you offered "
+            "choices, options (each choice as a string, in the order offered)")
 
 
 def _decision_given(action: str, decision: Any) -> None:
     """Refuse an owner action that does not carry the owner's decision: the
-    question put to them and their answer, in their own words."""
+    question put to them and their reply, with the options offered, if any,
+    as a list of strings."""
     _require(isinstance(decision, Mapping)
              and all(isinstance(decision.get(key), str) and decision[key]
                      for key in ("question", "answer")),
              ask_the_owner(action))
     _require(isinstance(decision.get("shown", ""), str),
              "a decision's shown is the text the owner was shown")
+    options = decision.get("options", [])
+    _require(isinstance(options, list) and all(isinstance(o, str) for o in options),
+             ask_the_owner(action))
 
 
 def _still_open(run: dict[str, Any]) -> None:
@@ -217,6 +222,7 @@ class LedgerService:
         return self.ledger.create("Decision", {
             "run_id": run_id, "action": action, "question": decision["question"],
             "answer": decision["answer"], "shown": decision.get("shown", ""),
+            **({"options": list(decision["options"])} if "options" in decision else {}),
             "subject": subject, **taken}, actor)
 
     def _run_of(self, target: dict[str, Any]) -> str | None:

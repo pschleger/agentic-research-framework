@@ -34,6 +34,35 @@ def test_owner_action_records_the_decision(svc):
     assert record["created_by"] == {"id": "owner", "role": "human_owner"}
 
 
+def test_a_decision_records_the_options_offered(svc):
+    run = frozen_run(svc)
+    attempt = verified(svc, run)
+    options = ["Accept (Recommended)", "Not yet", "Show me the candidate first"]
+    out = svc.accept_result(OWNER, attempt, {"question": "Accept 7 on i1?",
+                                             "answer": "Accept (Recommended)",
+                                             "options": options})
+    record = svc.ledger.get("Decision", out["decision_id"])
+    assert record["options"] == options and record["answer"] == "Accept (Recommended)"
+
+
+def test_a_decision_without_options_records_none(svc):
+    run = frozen_run(svc)
+    out = svc.end_run(OWNER, run["run_id"], decided("end the run"))
+    assert "options" not in svc.ledger.get("Decision", out["decision_id"])
+
+
+@pytest.mark.parametrize("options", ["Accept", ["Accept", 2], [None], {"a": "Accept"}],
+                         ids=repr)
+def test_options_that_are_not_a_list_of_strings_are_refused(svc, options):
+    run = frozen_run(svc)
+    before = svc.ledger.export()
+    with pytest.raises(GuardError, match="ask the owner") as refused:
+        svc.end_run(OWNER, run["run_id"], {"question": "End?", "answer": "Yes",
+                                           "options": options})
+    assert "options" in str(refused.value)
+    assert svc.ledger.export() == before
+
+
 @pytest.fixture
 def scene(svc):
     """Plausible arguments for every owner tool: a run with a verified
