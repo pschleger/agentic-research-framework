@@ -296,19 +296,17 @@ def test_toy_run_end_to_end(start, store, project, tmp_path):
     assert [d["action"] for d in decisions] == ["start_run", "freeze_checker", "accept_result",
                                                 "end_run"]
     assert message["content_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
-    assert ("The owner ended the run" in report.split("\n\n")[1]
-            and "That fixed its score at 6, from verified results on 1 of the 2 instances in "
-                "the tier." in report.split("\n\n")[1])
-    owner = section(report, "The owner's decisions")
+    verified = section(report, "Verified")
+    assert "- score: 6, final" in verified and "- covered: 1 of 2" in verified
+    owner = section(report, "Decisions")
     for decision in decisions:
-        assert f"> {decision['question']}" in owner and f"> {decision['answer']}" in owner
-    assert f"> {FREEZE['shown']}" in owner
-    assert prompt in owner[owner.index("### Messages from the owner"):]
-    routes = section(report, "Routes tried")
-    # The owner's message is told where it came: after the first attempt's check.
-    assert (routes.index(f"### Attempt {first}:") < routes.index(prompt)
-            < routes.index(f"### Attempt {second}:"))
-    assert "| workers | 12 |" in section(report, "Usage by role")
+        assert f"- question: {json.dumps(decision['question'])}" in owner
+        assert f"- answer: {json.dumps(decision['answer'])}" in owner
+    assert f"- shown: {json.dumps(FREEZE['shown'])}" in owner
+    assert f"`{prompt}`" in section(report, "Owner messages")
+    attempts = section(report, "Attempts")
+    assert attempts.index(f"### {first} · i1 · ") < attempts.index(f"### {second} · i1 · ")
+    assert "| worker | 12 |" in section(report, "Usage")
 
     replay = assert_replays(export, store, 3)
     shutil.rmtree(project / ".arf")
@@ -365,9 +363,10 @@ def test_review_run_end_to_end(start, store, project):
     report = Path(session.call("report", run_id=run_id)["path"]).read_text(encoding="utf-8")
     assert session.server.stop() == 0
 
-    failed = section(report, "What did not work")
-    assert f"Attempt {flawed}" in failed and "refuted" in failed
-    assert f"> {ROOT_CAUSE}" in failed and f"defect {defect['defect_id']}" in failed
+    attempts = section(report, "Attempts")
+    assert f"### {flawed} · r1 · refuted" in attempts
+    assert f"{defect['defect_id']} by referee agent-r2" in attempts
+    assert f"  - root cause: {json.dumps(ROOT_CAUSE)}" in attempts
     assert_replays(project / "runs" / run_id / "export", store, 2)
 
 
@@ -433,13 +432,14 @@ def test_branch_end_to_end(start, store, project):
     assert session.server.stop() == 0
 
     assert ended["final_score"] == 7  # the branch's 8 is beside the score, not in it
-    assert "That fixed its score at 7" in report.split("\n\n")[1]
     branches = section(report, "Branch targets")
-    assert f"### Branch target even ({branch})" in branches
-    assert f"> {BRANCH_REASON}" in branches and f"attempt {even}" in branches
-    assert "score 8" in branches
-    verified = section(report, "What was verified")
-    assert "The run's score is 7" in verified and f"attempt {even}" in verified
+    assert f"### branch target even ({branch})" in branches
+    assert f"- reason: {json.dumps(BRANCH_REASON)}" in branches
+    assert f"- attempts: {even}" in branches
+    verified = section(report, "Verified")
+    assert "- score: 7, final" in verified
+    assert f"| {even} | i1 | branch target even ({branch}) | 1 |" in verified
+    assert "| 8 |" in verified
     replay = assert_replays(project / "runs" / run_id / "export", store, 2)
     assert f"branch target even ({branch}): accepted (score 8)" in replay
 

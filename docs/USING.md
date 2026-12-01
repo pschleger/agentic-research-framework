@@ -84,7 +84,7 @@ The modes are:
 
 ## Reading the report
 
-`/arf:report` writes `runs/<run id>/REPORT.md` in the project. It says what was asked, the coordinator's account of how the work went, your decisions and what you were shown for each, every route tried and what became of it, what was verified and with which check, what did not work, any branch targets, the usage by role, and the commands that check every result again. It can be written at any time, during the run or long after it.
+`/arf:report` writes `runs/<run id>/REPORT.md` in the project: a compact digest of the run's record, written for agents rather than for reading through. It gives every fact once, with the IDs and hashes that find it in the export: the run's terms, the coordinator's account of what happened and what was learned, your decisions with what you were shown and the choices offered, every attempt with its events in order, what was verified and with which check, any branch targets, the usage by role, and the commands that check every result again. To have any part of it explained, ask the coordinator, which works from the report. It can be written at any time, during the run or long after it.
 
 ## Reproducing a result
 
