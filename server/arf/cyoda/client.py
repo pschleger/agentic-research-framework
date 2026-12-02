@@ -163,7 +163,7 @@ class CyodaClient:
         the code SEARCH_RESULT_LIMIT."""
         answer = self._exchange("POST", f"/search/direct/{_quote(model)}/{MODEL_VERSION}",
                                 condition, {"limit": limit}, "application/x-ndjson")
-        return [json.loads(line) for line in answer.decode("utf-8").splitlines() if line.strip()]
+        return [json.loads(line) for line in answer.split(b"\n") if line.strip()]
 
     # ---- edge messages ------------------------------------------------
     def create_message(self, subject: str, payload: Any, metadata: dict[str, Any]) -> str:

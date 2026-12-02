@@ -1,8 +1,12 @@
 """(UI) Reading the record: events from either store, replayed read-only into
 a ledger that keeps the sound part of a damaged log."""
 import copy
+import hashlib
 import json
 
+import pytest
+
+from arf.cyoda.client import CyodaClient, CyodaError
 from arf.cyoda.ledger import CyodaLedger
 from arf.ledger.eventstore import event_hash
 from arf.service import LedgerService
@@ -94,3 +98,50 @@ def test_cyoda_events_reads_all_and_reads_after_a_seq(new_tenant, registry, tmp_
     assert [e["seq"] for e in cyoda_events(client, after=3)] == list(range(4, n + 1))
     assert cyoda_events(client, after=n) == []
     assert Record.from_events(cyoda_events(client)).problem is None
+
+
+def an_event_entity(event):
+    text = json.dumps(event)
+    return {"meta": {"id": f"e{event['seq']}"},
+            "data": {"seq": event["seq"], "record": text, "chunks": [], "chunk_count": 0,
+                     "length": len(text), "sha256": hashlib.sha256(text.encode()).hexdigest()}}
+
+
+class StubClient:
+    """A client whose search is refused and whose list holds `events`."""
+
+    def __init__(self, events, error):
+        self.events, self.error = events, error
+
+    def search(self, model, condition, limit=10000):
+        raise self.error
+
+    def list(self, model):
+        return [an_event_entity(e) for e in self.events]
+
+
+def refused(code):
+    return CyodaError(400, json.dumps({"properties": {"errorCode": code}}))
+
+
+def test_cyoda_events_lists_and_filters_when_a_search_has_too_many_matches(svc):
+    events = exported(svc)
+    n = len(events)
+    client = StubClient(events, refused("SEARCH_RESULT_LIMIT"))
+    assert cyoda_events(client, after=n - 3) == events[-3:]
+    assert cyoda_events(client, after=n) == []
+
+
+def test_cyoda_events_raises_any_other_search_refusal(svc):
+    client = StubClient(exported(svc), refused("BAD_REQUEST"))
+    with pytest.raises(CyodaError):
+        cyoda_events(client, after=3)
+
+
+def test_a_search_answer_is_split_on_newlines_only():
+    text = "a\u0085b c\x0bd\x1ce"
+    body = (json.dumps({"data": {"t": text}}, ensure_ascii=False) + "\n"
+            + json.dumps({"data": {"t": "x"}}, ensure_ascii=False) + "\n").encode("utf-8")
+    client = CyodaClient("http://127.0.0.1:1", "t", "id", "secret")
+    client._exchange = lambda *args: body
+    assert [e["data"]["t"] for e in client.search("Event", {})] == [text, "x"]
