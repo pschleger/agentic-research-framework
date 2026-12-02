@@ -78,7 +78,7 @@ function chain(view, e) {
     links.push(link("ok", "Accepted by the owner",
       [view.ref(e.acceptance.decision_id), " · ", at(e.acceptance.at)]));
   } else if (c.ready.some((r) => r.id === e.attempt_id)) {
-    links.push(link("wait", "Ready for your decision", "Answered in the session"));
+    links.push(link("wait", "Ready for your decision", "Decide in the session"));
   } else if (c.summary.state === "ended") {
     links.push(link("wait", "Not accepted", "The case ended with this attempt verified and not accepted."));
   } else {

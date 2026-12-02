@@ -263,6 +263,15 @@ def test_decisions_are_given_as_written(svc):
     assert first["id"].startswith("decision-") and first["at"]
 
 
+def test_a_decision_names_the_event_that_recorded_it(svc):
+    run_id = review_run(svc)
+    c, _ = case_of(svc, run_id)
+    events = {e["seq"]: e for e in record_of(svc).events}
+    for d in c["decisions"]:
+        event = events[d["seq"]]
+        assert (event["kind"], event["op"], event["id"]) == ("Decision", "create", d["id"])
+
+
 def test_decisions_come_in_order_and_belong_to_the_run(svc):
     first = review_run(svc)
     other = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", decided("start another"))

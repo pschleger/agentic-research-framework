@@ -74,7 +74,7 @@ function card(c) {
       figure(tokens(c.tokens), "tokens"),
       figure(number(c.agents_at_work), "agents at work")),
     c.pack_missing ? el("p", { class: "meta" }, missingPack(c)) : null,
-    strip(c.attempt_states));
+    strip(c.attempt_states, true));
 }
 
 function missingPack(c) {
@@ -90,7 +90,7 @@ function readyMark(ready) {
       ready.length === 1
         ? el("p", {}, ready[0].text)
         : el("ul", {}, ready.map((r) => el("li", {}, r.text))),
-      el("p", {}, "Answered in the session.")));
+      el("p", {}, "Decide in the session.")));
 }
 
 // ---- completed ----------------------------------------------------------------

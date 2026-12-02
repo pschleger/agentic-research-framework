@@ -44,7 +44,8 @@ export function result(view) {
     const button = has.has(row.attempt_id) ? evidenceButton(view, row.attempt_id, "result") : null;
     const params = Object.entries(row.params ?? {});
     const states = Object.entries(row.attempt_states);
-    let state = el("span", { class: "none" }, "No attempt yet");
+    let state = el("span", { class: "none" },
+                   c.summary.state === "ended" ? "No attempt" : "No attempt yet");
     if (row.state) {
       state = el("div", { class: "tags" }, tag(row.state), ready.has(row.attempt_id) ? tag("ready") : null);
     } else if (states.length) {

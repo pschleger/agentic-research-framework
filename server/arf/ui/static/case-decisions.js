@@ -21,11 +21,12 @@ export function decisions(view) {
   const rows = c.decisions.map((d) => ({
     id: d.id,
     cells: [moment(d.at, stamp(d.at)), asked(d), el("span", { class: "written" }, d.answer),
-            plain(d.action), view.ref(d.subject), el("span", { class: "mono id" }, d.id)],
+            plain(d.action), view.ref(d.subject),
+            el("a", { class: "mono id", href: `#event-${d.seq}` }, d.id)],
   }));
   for (const r of c.ready) {
     rows.push({ cls: "ready",
-                cells: [tag("ready"), el("p", { class: "q" }, r.text), "Answered in the session",
+                cells: [tag("ready"), el("p", { class: "q" }, r.text), "Decide in the session",
                         DASH, view.ref(r.id), DASH] });
   }
   const columns = [{ label: "Time" }, { label: "Question" }, { label: "Answer" },

@@ -114,7 +114,8 @@ def case(record: Record, run_id: str, pack: Pack | None, artifact: Artifact) -> 
         "decisions": [{"id": d["id"], "action": d["action"], "question": d["question"],
                        "options": d.get("options", []), "answer": d["answer"],
                        "shown": d.get("shown", ""), "subject": d["subject"],
-                       "at": facts.created[d["id"]]["at"]}
+                       "at": facts.created[d["id"]]["at"],
+                       "seq": facts.created[d["id"]]["seq"]}
                       for d in ledger.query("Decision", run_id=run_id)],
         "ready": summary["ready"],
         "cost": _cost(record, run, ledger.query("Usage", run_id=run_id)),

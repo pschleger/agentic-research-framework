@@ -78,7 +78,7 @@ const STATES = {
   candidate: ["Candidate", "work"],
   open: ["Open", "idle"],
   refuted: ["Refuted", "bad"],
-  known: ["Known", "dead"],
+  known: ["Known", "known"],
   closed: ["Closed", "dead"],
   expired: ["Expired", "dead"],
   ready: ["Ready for your decision", "wait"],
@@ -115,8 +115,9 @@ export function tag(state, text) {
 // A run's attempts: a strip of one cell per attempt, coloured by state, and a
 // legend giving the count and the word of each state present. `attempts` is
 // the attempts' states in record order, or the count of attempts by state;
-// from counts the cells stand grouped by state.
-export function strip(attempts) {
+// from counts the cells stand grouped by state. With `lead` the cells are
+// larger: the strip is the first thing read where it stands.
+export function strip(attempts, lead = false) {
   const counts = {};
   let states;
   if (Array.isArray(attempts)) {
@@ -127,8 +128,8 @@ export function strip(attempts) {
     states = present(counts).flatMap((s) => Array(counts[s]).fill(s));
   }
   if (!states.length) return el("div", { class: "attempts" }, el("p", { class: "meta" }, "No attempts yet"));
-  const cells = el("div", { class: states.length > STRIP_DENSE ? "strip strip-dense" : "strip",
-                            "aria-hidden": "true" },
+  const cls = ["strip", states.length > STRIP_DENSE ? "strip-dense" : null, lead ? "strip-lead" : null];
+  const cells = el("div", { class: cls.filter(Boolean).join(" "), "aria-hidden": "true" },
                    states.map((s) => el("i", { class: swatch(s) })));
   const legend = el("ul", { class: "legend", "aria-label": "Attempts by state" },
                     present(counts).map((s) =>
@@ -146,9 +147,10 @@ function swatch(state) {
   return STRIP_ORDER.includes(state) ? `s-${state}` : "s-other";
 }
 
-// A figure: a large value over its label. A missing value shows a dash.
-export function figure(value, label) {
-  return el("div", { class: "fig" },
+// A figure: a large value over its label. A missing value shows a dash. With
+// `href` the figure is a link to what backs it.
+export function figure(value, label, href) {
+  return el(href ? "a" : "div", { class: "fig", href },
             el("div", { class: "v" }, value ?? DASH),
             el("div", { class: "k" }, label));
 }

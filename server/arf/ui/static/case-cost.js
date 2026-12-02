@@ -1,7 +1,7 @@
 // Cost: tokens by role as stacked bars with the numbers beside them, tokens
-// by agent, and agent time against wall-clock time.
+// by agent, and the agents' time beside the time the case has taken.
 
-import { el, duration, number, plain, table } from "./dom.js";
+import { el, duration, number, plain, seconds, table } from "./dom.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 // The kinds of token in the order they are shown; any other kind follows.
@@ -52,10 +52,15 @@ export function cost(view) {
   const head = el("h2", { id: "cost-h" }, "Cost");
   const open = c.summary.state !== "ended";
   const roles = Object.entries(c.cost.by_role);
+  // An ended case took from its start to its end, as its header says; an open
+  // one is measured to the last event recorded, which the record holds.
+  const took = open
+    ? `${duration(c.cost.wall_clock_s)} from the case's first event to its last so far.`
+    : `${duration(seconds(c.summary.started_at, c.summary.ended_at))} from start to end.`;
   const times = el("p", { class: "about" },
-    roles.length ? `Agent time ${duration(c.cost.agent_time_s)} across ` +
+    roles.length ? `Agent time ${duration(c.cost.agent_time_s)}, summed over ` +
       `${c.cost.by_agent.length} ${c.cost.by_agent.length === 1 ? "agent" : "agents"} · ` : null,
-    `wall-clock time ${duration(c.cost.wall_clock_s)}.`, open ? ` ${NOT_YET}` : null);
+    took, open ? ` ${NOT_YET}` : null);
   if (!roles.length) {
     return [head, times, el("p", { class: "none" }, "No usage is recorded for this case yet.")];
   }

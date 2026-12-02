@@ -181,13 +181,13 @@ function head(c) {
          ` · tier ${s.tier} · ${s.mode} mode · ${reviews}`),
       el("div", { class: "tags" }, tag(ended ? "ended" : "running"),
          s.ready.length ? tag("ready") : null),
-      strip(s.attempt_states)),
+      strip(s.attempt_states, true)),
     el("div", { class: "figs" },
-      figure(number(s.score), (ended ? "final score" : "score so far") + named),
+      figure(number(s.score), (ended ? "final score" : "score so far") + named, "#result"),
       figure(s.covered === null || s.instances === null ? DASH : `${s.covered} / ${s.instances}`,
-             "instances covered"),
-      figure(span, ended ? "duration" : "elapsed"),
-      figure(tokens(s.tokens), "tokens")));
+             "instances covered", "#result"),
+      figure(span, ended ? "from start to end" : "since the start", "#cost"),
+      figure(tokens(s.tokens), "tokens", "#cost")));
 }
 
 function tabs(c) {

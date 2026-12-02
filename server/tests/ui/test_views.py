@@ -95,7 +95,13 @@ def test_a_run_with_no_verified_result(svc):
     run = frozen_run(svc)
     _, _, _, s = summary_of(svc, run["run_id"])
     assert s["score"] is None and s["covered"] == 0 and s["attempts_by_state"] == {}
-    assert s["tokens"] == 0 and s["ready"] == [] and s["defects"] == 0
+    assert s["ready"] == [] and s["defects"] == 0
+
+
+def test_a_run_without_usage_has_no_token_count(svc):
+    run = frozen_run(svc)
+    _, _, _, s = summary_of(svc, run["run_id"])
+    assert s["tokens"] is None
 
 
 def test_a_claimed_attempt_puts_its_agent_at_work(svc):

@@ -19,6 +19,7 @@
   --text-primary: #161616; --text-secondary: #525252; --text-on-color: #ffffff;
   --border-subtle: #e0e0e0; --border-strong: #8d8d8d;
   --link: #0f62fe; --link-hover: #0043ce; --focus: #0f62fe; --highlight: #d0e2ff;
+  --layer-selected: #e0e0e0; --border-selected: #161616;
   /* Carbon's tag colours, each fill with its ink */
   --ok-fill: #a7f0ba; --ok-ink: #0e6027;
   --work-fill: #d0e2ff; --work-ink: #0043ce;
@@ -26,11 +27,12 @@
   --wait-fill: #fcf4d6; --wait-ink: #684e00; --wait-line: #8e6a00;
   --idle-fill: #e0e0e0; --idle-ink: #161616;
   --dead-fill: #525252; --dead-ink: #ffffff;
+  --known-fill: #e8daff; --known-ink: #6929c4;
   --error-fill: #fff1f1; --error-line: #da1e28;
   /* the attempts strip: each at 3:1 or more on a layer */
   --strip-accepted: #0e6027; --strip-verified: #24a148;
   --strip-in-review: #0043ce; --strip-candidate: #4589ff;
-  --strip-open: #8d8d8d; --strip-refuted: #da1e28; --strip-dead: #525252;
+  --strip-open: #8d8d8d; --strip-refuted: #da1e28; --strip-known: #8a3ffc; --strip-dead: #525252;
   /* the chain's mark for what holds, and the kinds of token (Carbon's categorical colours) */
   --chain-ok: #198038;
   --kind-input: #6929c4; --kind-cache-read: #1192e8; --kind-cache-creation: #005d5d; --kind-output: #9f1853;
@@ -123,12 +125,16 @@ h3 { font: 600 16px/22px var(--sans); letter-spacing: 0; }
 .tag-wait { background: var(--wait-fill); color: var(--wait-ink); box-shadow: inset 0 0 0 1px var(--wait-line); }
 .tag-idle { background: var(--idle-fill); color: var(--idle-ink); }
 .tag-dead { background: var(--dead-fill); color: var(--dead-ink); }
+.tag-known { background: var(--known-fill); color: var(--known-ink); }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; }
 
 /* ---- the attempts strip and its legend ---- */
 .strip { display: flex; gap: 2px; height: 12px; }
 .strip i { flex: 1 1 0; min-width: 0; max-width: 12px; }
 .strip-dense { gap: 0; }
+/* Where the strip leads, on a running card and in a case's header, its cells are larger. */
+.strip-lead { height: 20px; }
+.strip-lead i { max-width: 24px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px;
   font-size: 12px; line-height: 16px; letter-spacing: .32px; color: var(--text-secondary); }
 .legend li { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -139,7 +145,8 @@ h3 { font: 600 16px/22px var(--sans); letter-spacing: 0; }
 .s-candidate { background: var(--strip-candidate); }
 .s-open, .s-other { background: var(--strip-open); }
 .s-refuted { background: var(--strip-refuted); }
-.s-known, .s-closed, .s-expired { background: var(--strip-dead); }
+.s-known { background: var(--strip-known); }
+.s-closed, .s-expired { background: var(--strip-dead); }
 
 /* ---- running cases ---- */
 .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -161,6 +168,12 @@ h3 { font: 600 16px/22px var(--sans); letter-spacing: 0; }
 .figs { display: flex; gap: 32px; margin-top: 24px; }
 .fig .v { font: 300 28px/36px var(--sans); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fig .k { font-size: 12px; line-height: 16px; letter-spacing: .32px; color: var(--text-secondary); }
+/* A figure that leads to the section that backs it: the label is the link's mark. */
+a.fig { display: block; color: var(--text-primary); text-decoration: none; }
+a.fig .k { color: var(--link); transition: color var(--quick); }
+a.fig:hover { color: var(--text-primary); }
+a.fig:hover .k { color: var(--link-hover); text-decoration: underline; text-underline-offset: 2px; }
+a.fig:focus-visible { outline-offset: 4px; }
 .card .attempts { margin-top: auto; padding-top: 24px; }
 .skeleton { height: 232px; background: var(--skeleton); }
 .skeleton:hover { background: var(--skeleton); }
@@ -264,7 +277,8 @@ section > .ghost { margin-top: 16px; background: var(--layer); }
 
 /* ---- rows that are chosen, named by the address, dead ends, or ready ---- */
 td.tight, th.tight { width: 48px; padding: 0; }
-tr.selected { background: var(--layer-accent); }
+/* The chosen row: Carbon's selected layer inside a full rule, which keeps it apart from the head. */
+tr.selected { background: var(--layer-selected); outline: 1px solid var(--border-selected); outline-offset: -1px; }
 tr.selected.opens:hover { background: var(--layer-accent-hover); }
 tr.dead { background: var(--background); }
 tr.ready { background: var(--wait-fill); }
@@ -284,6 +298,12 @@ table.inner th { height: 32px; background: var(--background); border-bottom: 1px
   font-size: 12px; line-height: 16px; letter-spacing: .32px; }
 table.inner td { padding: 7px 16px 8px; }
 table.inner tr:last-child td { border-bottom: 0; }
+/* The record's events in Carbon's short row, 32 px. */
+table.events th { height: 32px; }
+table.events td { padding: 6px 16px 5px; }
+table.events td.tight, table.events th.tight { width: 32px; padding: 0; }
+table.events .toggle { width: 32px; height: 31px; }
+table.events tr.detail > td { padding: 0 16px 16px 32px; }
 
 /* ---- evidence: the claim with its candidate, and the chain that backs it ---- */
 .two { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
