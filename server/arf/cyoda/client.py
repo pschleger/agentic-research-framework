@@ -97,17 +97,17 @@ class CyodaClient:
                 self._token = None
 
     # ---- requests -----------------------------------------------------
-    def request(self, method: str, path: str, body: Any = None,
-                params: dict[str, Any] | None = None) -> Any:
-        """Send `body` as JSON to `path` under the API root and return the
-        decoded answer. Raises CyodaError unless the status is 2xx."""
+    def _exchange(self, method: str, path: str, body: Any, params: dict[str, Any] | None,
+                  accept: str) -> bytes:
+        """One request with token renewal on 401; the answer's bytes. Raises
+        CyodaError unless the status is 2xx."""
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
         data = None if body is None else json.dumps(body).encode("utf-8")
         for renewed in (False, True):
             token = self._bearer()
-            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            headers = {"Authorization": f"Bearer {token}", "Accept": accept}
             if data is not None:
                 headers["Content-Type"] = "application/json"
             status, answer = http(method, url, data, headers)
@@ -116,6 +116,13 @@ class CyodaClient:
             self._refused(token)
         if not 200 <= status < 300:
             raise CyodaError(status, answer.decode("utf-8", "replace"))
+        return answer
+
+    def request(self, method: str, path: str, body: Any = None,
+                params: dict[str, Any] | None = None) -> Any:
+        """Send `body` as JSON to `path` under the API root and return the
+        decoded answer. Raises CyodaError unless the status is 2xx."""
+        answer = self._exchange(method, path, body, params, "application/json")
         return json.loads(answer) if answer.strip() else None
 
     # ---- entities -----------------------------------------------------
@@ -149,6 +156,14 @@ class CyodaClient:
             if len(batch) < self.PAGE_SIZE:
                 return entities
             page += 1
+
+    def search(self, model: str, condition: dict[str, Any], limit: int = 10000) -> list[dict[str, Any]]:
+        """The entities of `model` that match `condition` (a direct search),
+        as their envelopes. A match set larger than `limit` is refused with
+        the code SEARCH_RESULT_LIMIT."""
+        answer = self._exchange("POST", f"/search/direct/{_quote(model)}/{MODEL_VERSION}",
+                                condition, {"limit": limit}, "application/x-ndjson")
+        return [json.loads(line) for line in answer.decode("utf-8").splitlines() if line.strip()]
 
     # ---- edge messages ------------------------------------------------
     def create_message(self, subject: str, payload: Any, metadata: dict[str, Any]) -> str:
