@@ -47,6 +47,7 @@ line is read and passed over.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import logging
@@ -95,6 +96,23 @@ def announce(arf: Path) -> int | None:
                     "to its inbox: %s", exc)
         return None
     return fd
+
+
+def served(arf: Path) -> bool:
+    """Whether a process holds the shared lock on `.arf/live`: a session
+    serves the project. Takes no lock that outlasts the call and never
+    creates the file."""
+    try:
+        fd = os.open(arf / LIVE, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        return exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
+    finally:
+        os.close(fd)
+    return False
 
 
 def leave(arf: Path, served: int) -> None:

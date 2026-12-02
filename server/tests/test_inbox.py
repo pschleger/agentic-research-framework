@@ -275,3 +275,25 @@ def test_a_filesystem_without_locks_leaves_the_project_unmarked(tmp_path, monkey
     monkeypatch.setattr(fcntl, "flock", no_locks)
     assert inbox.announce(tmp_path / ".arf") is None
     assert len(os.listdir("/dev/fd")) == open_fds
+
+
+def test_served_tells_whether_a_session_holds_the_project(tmp_path):
+    arf = tmp_path / ".arf"
+    arf.mkdir()
+    assert inbox.served(arf) is False and not (arf / "live").exists()
+    fd = inbox.announce(arf)
+    assert inbox.served(arf) is True
+    inbox.leave(arf, fd)
+    assert inbox.served(arf) is False
+
+
+def test_served_takes_no_lock_of_its_own_and_is_false_without_a_project(tmp_path):
+    assert inbox.served(tmp_path / ".arf") is False
+    arf = tmp_path / ".arf"
+    arf.mkdir()
+    (arf / "live").touch()
+    assert inbox.served(arf) is False
+    assert inbox.served(arf) is False  # asking twice leaves nothing held
+    fd = inbox.announce(arf)  # a shared lock is still possible
+    assert fd is not None
+    inbox.leave(arf, fd)

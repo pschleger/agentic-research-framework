@@ -473,3 +473,27 @@ def test_stop_survives_a_process_that_exits_first(tmp_path, monkeypatch):
         monkeypatch.undo()
         if instance._is_alive(record):
             os.kill(record["pid"], signal.SIGKILL)
+
+
+def test_a_released_instance_keeps_running_and_can_be_adopted(tmp_path):
+    a = CyodaInstance(tmp_path, shutil.which("cyoda"), *free_ports(3))
+    b = None
+    pid = None
+    try:
+        a.provision()
+        assert a.launched
+        pid = json.loads(a.pid_path.read_text())["pid"]
+        a.release()
+        assert not a.running() and a._log is None and a.pid_path.exists()
+        assert process_info(pid) is not None
+        b = CyodaInstance(tmp_path, a.binary, *a._ports())
+        b.start()
+        assert not b.launched and json.loads(b.pid_path.read_text())["pid"] == pid
+        b.stop()
+        assert process_info(pid) is None
+    finally:
+        for instance in (a, b):
+            if instance is not None:
+                instance.stop()
+        if pid is not None and process_info(pid) is not None:
+            os.kill(pid, signal.SIGKILL)

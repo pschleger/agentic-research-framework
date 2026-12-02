@@ -237,6 +237,19 @@ class CyodaInstance:
                 self.pid_path.unlink(missing_ok=True)
             self._close_log()
 
+    @property
+    def launched(self) -> bool:
+        """Whether this object started the process it runs."""
+        return self._process is not None
+
+    def release(self) -> None:
+        """Forget the process, launched or adopted, without signalling it. Its
+        pid record stays, so a later start adopts it. `running()` is false
+        afterwards."""
+        self._process = None
+        self._adopted = None
+        self._close_log()
+
     def _stop_recorded(self, record: dict[str, Any]) -> None:
         """Stop a recorded process whose identity is verified, which need not
         be this object's child."""
