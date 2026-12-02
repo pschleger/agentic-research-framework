@@ -262,8 +262,13 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:  # a signal to end before or after the serving
         return 0
     finally:
+        # A second signal must not cut the closing short and leave the instance.
+        interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        for sig in ending:
+            signal.signal(sig, signal.SIG_IGN)
         try:
             _close(project, httpd.lock if httpd is not None else None)
         finally:
+            signal.signal(signal.SIGINT, interrupt)
             for sig, handler in zip(ending, before):
                 signal.signal(sig, handler)

@@ -1,8 +1,9 @@
 """A local cyoda-go instance on SQLite under JWT auth, run by the ledger service.
 
 Everything it keeps is in `<data_dir>/cyoda` (mode 0700): the RSA signing key,
-the ledger service's M2M client secret, the database, the log, and the record
-of the running process (pid, start time and executable). The record lets a
+the ledger service's M2M client secret, the database, the log, the record
+of the running process (pid, start time and executable), and the lock a start
+is made under. The record lets a
 later start recognise an instance whose starter exited, and use it rather than
 refuse its ports. Setup follows
 docs/spikes/cyoda-jwt-setup.md. Secrets never appear on a command line: the
@@ -34,6 +35,7 @@ UNIQUE_KEYS = {"Event": [{"id": "seq", "fields": ["$.seq"]}]}
 CLIENT_ID = "ledger-server"
 READY_TIMEOUT_S = 30.0
 STOP_TIMEOUT_S = 10.0
+START_LOCK_TIMEOUT_S = 90.0  # longer than one starter's readiness wait, twice, and its stop
 
 
 def _write_private(path: pathlib.Path, data: bytes) -> None:
@@ -206,7 +208,18 @@ class CyodaInstance:
         self._prepare_dir()
         fd = os.open(self.start_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            deadline = time.monotonic() + START_LOCK_TIMEOUT_S
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            f"another process has been starting cyoda for this project for "
+                            f"{START_LOCK_TIMEOUT_S:.0f} s (it holds {self.start_lock_path}). "
+                            "End it, then try again") from None
+                    time.sleep(0.05)
             self._start(replace)
         finally:
             os.close(fd)
@@ -263,8 +276,12 @@ class CyodaInstance:
             elif adopted is not None:
                 self._stop_recorded(adopted)
         finally:
-            if process is not None or adopted is not None:
-                self.pid_path.unlink(missing_ok=True)
+            # Another starter may have recorded its own process meanwhile.
+            pid = process.pid if process is not None else adopted and adopted["pid"]
+            if pid is not None:
+                recorded = self._recorded()
+                if recorded is None or recorded["pid"] == pid:
+                    self.pid_path.unlink(missing_ok=True)
             self._close_log()
 
     @property

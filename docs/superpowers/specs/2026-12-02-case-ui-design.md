@@ -61,6 +61,7 @@ The UI uses the project's instance on its kept ports (`.arf/cyoda/ports.json`) a
 - **The instance goes away while the UI is open** (a session ends and stops it). The next read fails; the UI starts the instance and reads again. The page shows that it is reconnecting and keeps what it has.
 - **A session starts while the UI's instance runs.** The session adopts the running instance and stops it when it ends; the case above then applies. If the UI exits first, it leaves the instance to the session.
 - **A session is open but has made no ledger call.** It holds the lock on `.arf/live` and has not adopted the instance. If the UI exits then, it leaves the instance running and the session does not stop it; the next start of the project's instance, by a session or the UI, adopts it and stops it on its own exit. *(Known limit.)*
+- **Known limits of the shared instance.** An instance left by a UI that was killed is adopted by a later UI but stopped only when a session closes the project. With an instance running and no usable process record, a session picks fresh ports and starts beside it; the start lock does not cover that. A recorded process on ports other than the kept ones makes the UI report the instance unavailable until a session opens the project. A starter waits for another for up to 90 s.
 
 The UI does not provision: it imports no models and creates no client. If `.arf/cyoda` lacks its client secret or `cyoda` is not on `PATH`, the page says what is missing.
 

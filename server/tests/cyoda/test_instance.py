@@ -568,3 +568,19 @@ def test_a_start_waits_for_another_starter_of_the_same_directory(tmp_path):
             os.close(held)
         starter.join(timeout=60)
         instance.stop()
+
+
+def test_stop_leaves_a_record_another_starter_wrote(tmp_path, monkeypatch):
+    """A stop removes the record of the process it stopped, not the record of
+    a process another starter has launched and recorded meanwhile."""
+    instance = fresh_instance(tmp_path)
+    try:
+        instance.provision()
+        other = {"pid": json.loads(instance.pid_path.read_text())["pid"] + 1}
+        monkeypatch.setattr(instance, "_recorded", lambda: other)
+        instance.stop()
+        assert instance.pid_path.exists() and ports_free(instance)
+    finally:
+        monkeypatch.undo()
+        instance.stop()
+        instance.pid_path.unlink(missing_ok=True)

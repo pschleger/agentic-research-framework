@@ -96,6 +96,9 @@ class UiProject:
         self._reading = None
         try:
             events = cyoda_events(self._cyoda_client(), after)
+        except ChainError:
+            self._reading = "running"  # it answered; what it holds is damaged
+            raise
         except CyodaError as exc:
             if exc.status != 0:
                 raise
@@ -109,11 +112,13 @@ class UiProject:
         Raise RuntimeError with the reason if that fails."""
         try:
             held = self._instance
-            if not (held.running() and self._ports() == [held.http_port, held.grpc_port,
-                                                         held.admin_port]):
-                # A process this object launched and still runs stays its own.
-                # Anything else is forgotten, unsignalled: the ports may have
-                # been chosen anew, and the process may be a session's by now.
+            ours = held.running() and (held.launched or self._ports() == [
+                held.http_port, held.grpc_port, held.admin_port])
+            if not ours:
+                # A process this object launched and still runs stays its own,
+                # so that closing stops it. Anything else is forgotten,
+                # unsignalled: the ports may have been chosen anew, and the
+                # process may be a session's by now.
                 held.release()
                 self._instance = None
             self._client = None
