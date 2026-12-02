@@ -147,6 +147,18 @@ def test_static_files_have_a_type_by_suffix(ui):
         (STATIC / "a.json").unlink()
 
 
+def test_the_icon_is_served_as_svg_with_the_same_headers(ui):
+    status, headers, body = ui("/static/favicon.svg")
+    assert status == 200 and headers["Content-Type"] == "image/svg+xml"
+    assert headers["Cache-Control"] == "no-store"
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    text = body.decode("utf-8")
+    assert text.lstrip().startswith("<svg") and "<script" not in text.lower()
+    # No reference leaves the file: the only address in it is the SVG namespace's name.
+    assert "href" not in text and "url(" not in text
+    assert text.replace('xmlns="http://www.w3.org/2000/svg"', "").count("//") == 0
+
+
 def test_a_foreign_host_is_refused(ui):
     assert ui("/api/cases", host="evil.example")[0] == 403
     assert ui("/api/cases", host="127.0.0.1.evil.example")[0] == 403

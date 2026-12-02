@@ -2,8 +2,9 @@
 // router over the page's paths, the banners, and the poll that re-renders the
 // view when the record grows.
 
-import { el, add, ago, icon } from "./dom.js";
+import { el, add, ago, duration, icon, seconds } from "./dom.js";
 import * as overview from "./overview.js";
+import * as casePage from "./case.js";
 
 const POLL_MS = 2000;
 const RECONNECTING = "Reconnecting to the project's record…";
@@ -48,14 +49,6 @@ function later(title, sentence) {
                        el("p", { class: "lede" }, sentence));
 }
 
-// The case: its run ID, with the way back to the cases.
-function caseView(root, c) {
-  add(root, el("a", { class: "crumb", href: "/" }, icon("arrow-left"), "Cases"),
-      el("header", { class: "page-head" }, el("h1", {}, c.summary.id)),
-      el("p", { class: "lede" }, "This page will hold the case's result, evidence, path, " +
-        "decisions, cost and record."));
-}
-
 // Each view: the path it answers, its area, its title, how its data is read,
 // how it renders (`render(root, data, project)`) and, for a view of one
 // record, what it says when the record is not there.
@@ -64,7 +57,7 @@ export const ROUTES = [
     load: () => api("/api/cases"), render: overview.render },
   { path: /^\/case\/([^/]+)$/, area: "cases", title: ([id]) => decodeURIComponent(id),
     load: ([id]) => api(`/api/cases/${id}`),
-    render: caseView,
+    render: casePage.render,
     missing: ([id]) => `There is no case ${decodeURIComponent(id)} in this project's record.` },
   { path: /^\/activity$/, area: "activity", title: "Activity",
     render: later("Activity", "This area will hold the event stream across runs, filterable " +
@@ -168,6 +161,8 @@ function renderBanners() {
   if (said === state.said) return;
   state.said = said;
   banners.replaceChildren(...shown.map((b) => banner(...b)));
+  // What sticks to the top of a view stands below the banners.
+  document.documentElement.style.setProperty("--banners", `${banners.offsetHeight}px`);
 }
 
 function markArea(area) {
@@ -207,6 +202,24 @@ function refocus(root, focused) {
     : [...root.querySelectorAll(focused.tag)].find((node) =>
         node.getAttribute("href") === focused.href && node.textContent === focused.text);
   like?.focus({ preventScroll: true });
+}
+
+// The first place with a name that the window shows in `root`, and how far
+// down the window it stands: what a render keeps where it is while the content
+// above it grows. Nothing when the page stands at its top.
+function placeOf(root) {
+  if (window.scrollY <= 0) return null;
+  for (const node of root.querySelectorAll("[id]")) {
+    if (!node.getClientRects().length) continue;
+    const top = node.getBoundingClientRect().top;
+    if (top >= 0) return { id: node.id, top };
+  }
+  return null;
+}
+
+function replace(place) {
+  const node = place && document.getElementById(place.id);
+  if (node?.getClientRects().length) window.scrollBy(0, node.getBoundingClientRect().top - place.top);
 }
 
 // Whether a control in the content is in use, or text in it is selected: a
@@ -264,6 +277,7 @@ async function show({ arrived = false } = {}) {
       found.route.render(view, data, project);
     }
     const focused = focusOf(main);
+    const place = state.arrived ? null : placeOf(main);
     main.removeAttribute("aria-busy");
     main.replaceChildren(view);
     state.broken = false;
@@ -274,6 +288,7 @@ async function show({ arrived = false } = {}) {
       main.focus({ preventScroll: true });
     } else {
       refocus(main, focused);
+      replace(place);
     }
   } catch (error) {
     if (ticket === state.shown) failed(error);
@@ -306,6 +321,9 @@ async function poll() {
   for (const node of document.querySelectorAll("[data-ago]")) {
     node.textContent = ago(node.dataset.ago);
   }
+  for (const node of document.querySelectorAll("[data-since]")) {
+    node.textContent = duration(seconds(node.dataset.since));
+  }
   setTimeout(poll, POLL_MS);
 }
 
@@ -320,10 +338,17 @@ function follow(event) {
   if (url.hash) return;  // a place on this page, as the skip link's
   event.preventDefault();
   if (url.pathname !== location.pathname) history.pushState(null, "", url.pathname);
+  shownPath = url.pathname;
   show({ arrived: true });
 }
 
 shell();
 document.addEventListener("click", follow);
-window.addEventListener("popstate", () => show({ arrived: true }));
+// Going back or forward between places on one page leaves the view as it is.
+let shownPath = location.pathname;
+window.addEventListener("popstate", () => {
+  if (location.pathname === shownPath) return;
+  shownPath = location.pathname;
+  show({ arrived: true });
+});
 show().finally(() => setTimeout(poll, POLL_MS));

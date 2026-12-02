@@ -74,7 +74,7 @@ function card(c) {
       figure(tokens(c.tokens), "tokens"),
       figure(number(c.agents_at_work), "agents at work")),
     c.pack_missing ? el("p", { class: "meta" }, missingPack(c)) : null,
-    strip(c.attempts_by_state));
+    strip(c.attempt_states));
 }
 
 function missingPack(c) {
@@ -140,7 +140,7 @@ function row(c, named) {
       [number(c.score),
        !named && c.score_name ? el("div", { class: "meta" }, c.score_name) : null],
       coverage(c),
-      strip(c.attempts_by_state),
+      strip(c.attempt_states),
       duration(seconds(c.started_at, c.ended_at)),
       tokens(c.tokens),
       moment(c.ended_at, when(c.ended_at)),

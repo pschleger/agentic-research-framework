@@ -66,6 +66,17 @@ def test_every_file_the_page_names_exists():
         assert target.is_file() and target.resolve().is_relative_to(STATIC.resolve()), name
 
 
+def test_the_page_declares_its_icon():
+    page = (STATIC / "index.html").read_text()
+    assert re.search(r"""<link rel="icon" href="/static/favicon\.svg" type="image/svg\+xml">""", page)
+
+
+def test_the_case_page_names_its_six_sections():
+    text = (STATIC / "case.js").read_text()
+    for name in ("Result", "Evidence", "Path", "Decisions", "Cost", "Record"):
+        assert name in text
+
+
 def test_no_pack_wording_in_the_page():
     for f in [*STATIC.rglob("*.js"), STATIC / "index.html", STATIC / "carbon.css"]:
         assert not re.search(r"blocks|covering", f.read_text(), re.I), f

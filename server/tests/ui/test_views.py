@@ -41,6 +41,16 @@ def test_summary_of_an_open_run_agrees_with_run_state(svc):
     assert s["started_at"] and s["agents_at_work"] == 0
 
 
+def test_summary_gives_the_attempts_states_in_record_order(svc):
+    run_id = review_run(svc)
+    _, _, _, s = summary_of(svc, run_id)
+    assert s["attempt_states"] == ["refuted", "accepted"]  # as opened, not grouped by state
+    claimed(svc, {"run_id": run_id}, "r1")
+    _, _, _, s = summary_of(svc, run_id)
+    assert s["attempt_states"] == ["refuted", "accepted", "open"]
+    assert s["attempts_by_state"] == {"accepted": 1, "refuted": 1, "open": 1}
+
+
 def test_summary_of_an_ended_run_shows_what_it_recorded(svc):
     run_id = toy_run(svc)
     _, run, _, s = summary_of(svc, run_id)

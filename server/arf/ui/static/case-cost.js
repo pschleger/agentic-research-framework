@@ -1,0 +1,80 @@
+// Cost: tokens by role as stacked bars with the numbers beside them, tokens
+// by agent, and agent time against wall-clock time.
+
+import { el, duration, number, plain, table } from "./dom.js";
+
+const SVG = "http://www.w3.org/2000/svg";
+// The kinds of token in the order they are shown; any other kind follows.
+const KINDS = ["input", "cache_read", "cache_creation", "output"];
+const NOT_YET = "Usage is recorded when an agent stops, so a running agent's tokens appear then.";
+
+function kindsOf(c) {
+  const seen = new Set();
+  for (const by of Object.values(c.cost.by_role)) {
+    for (const k of Object.keys(by)) if (k !== "wall_clock_s") seen.add(k);
+  }
+  return [...KINDS.filter((k) => seen.has(k)), ...[...seen].filter((k) => !KINDS.includes(k))];
+}
+
+function swatch(kind) {
+  return el("i", { class: `swatch ${KINDS.includes(kind) ? `c-${kind}` : "c-other"}`, "aria-hidden": "true" });
+}
+
+function total(by, kinds) {
+  return kinds.reduce((n, k) => n + (by[k] ?? 0), 0);
+}
+
+// A stacked bar of `by`'s tokens by kind, `most` tokens filling its width.
+function bar(by, kinds, most) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", "bar");
+  svg.setAttribute("viewBox", "0 0 1000 8");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  let x = 0;
+  for (const k of kinds) {
+    const width = most ? (by[k] ?? 0) / most * 1000 : 0;
+    if (!width) continue;
+    const rect = document.createElementNS(SVG, "rect");
+    rect.setAttribute("class", KINDS.includes(k) ? `c-${k}` : "c-other");
+    rect.setAttribute("x", x);
+    rect.setAttribute("y", 0);
+    rect.setAttribute("width", width);
+    rect.setAttribute("height", 8);
+    svg.append(rect);
+    x += width;
+  }
+  return svg;
+}
+
+export function cost(view) {
+  const { c } = view;
+  const head = el("h2", { id: "cost-h" }, "Cost");
+  const open = c.summary.state !== "ended";
+  const roles = Object.entries(c.cost.by_role);
+  const times = el("p", { class: "about" },
+    roles.length ? `Agent time ${duration(c.cost.agent_time_s)} across ` +
+      `${c.cost.by_agent.length} ${c.cost.by_agent.length === 1 ? "agent" : "agents"} · ` : null,
+    `wall-clock time ${duration(c.cost.wall_clock_s)}.`, open ? ` ${NOT_YET}` : null);
+  if (!roles.length) {
+    return [head, el("p", { class: "none" }, "No usage is recorded for this case yet."), times];
+  }
+  const kinds = kindsOf(c);
+  const most = Math.max(...roles.map(([, by]) => total(by, kinds)));
+  const kindColumns = kinds.map((k) => ({ label: [swatch(k), plain(k)], num: true }));
+  const byRole = table(
+    [{ label: "Role" }, { label: "Tokens by kind" }, ...kindColumns,
+     { label: "Total", num: true }, { label: "Agent time", num: true }],
+    roles.map(([role, by]) => [plain(role), bar(by, kinds, most),
+                               ...kinds.map((k) => number(by[k] ?? 0)),
+                               number(total(by, kinds)), duration(by.wall_clock_s)]),
+    "Tokens by role");
+  const byAgent = table(
+    [{ label: "Agent" }, { label: "Role" }, ...kinds.map((k) => ({ label: plain(k), num: true })),
+     { label: "Total", num: true }, { label: "Agent time", num: true }],
+    c.cost.by_agent.map((a) => [a.agent_id, plain(a.role),
+                                ...kinds.map((k) => number(a.tokens[k] ?? 0)),
+                                number(total(a.tokens, kinds)), duration(a.wall_clock_s)]),
+    "Tokens by agent");
+  return [head, times, el("h3", {}, "By role"), byRole, el("h3", {}, "By agent"), byAgent];
+}

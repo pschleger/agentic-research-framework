@@ -98,6 +98,7 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
         "tokens": tokens,
         "agents_at_work": 0 if ended else _agents_at_work(ledger, attempts),
         "attempts_by_state": {s: n for s, n in counts.items() if n},
+        "attempt_states": [a["state"] for a in attempts],  # in the order they were opened
         "accepted": counts["accepted"],
         "defects": sum(len(ledger.query("Defect", attempt_id=a["id"])) for a in attempts),
         "ready": ready(ledger, run, best),

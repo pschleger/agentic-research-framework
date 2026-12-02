@@ -49,6 +49,9 @@ const ICONS = {
   "arrow-left": ["M13 8H3", "M7 4 3 8l4 4"],
   arrows: ["M5 13V3", "M2.5 5.5 5 3l2.5 2.5", "M11 3v10", "M8.5 10.5 11 13l2.5-2.5"],
   "chevron-down": ["M3.5 6 8 10.5 12.5 6"],
+  "chevron-right": ["M6 3.5 10.5 8 6 12.5"],
+  check: ["M8 1.75a6.25 6.25 0 1 0 0 12.5a6.25 6.25 0 1 0 0-12.5Z", "M5.25 8.25 7.25 10.25 10.75 6"],
+  pending: ["M8 1.75a6.25 6.25 0 1 0 0 12.5a6.25 6.25 0 1 0 0-12.5Z"],
 };
 
 // The icon `name`, hidden from assistive technology: the words beside an icon
@@ -91,8 +94,9 @@ const STRIP_ORDER = ["accepted", "verified", "in_review", "candidate", "open",
 // Above this many attempts the strip's cells are drawn without gaps.
 const STRIP_DENSE = 64;
 
-function plain(state) {
-  return String(state).replaceAll("_", " ");
+// A name of the record's, such as a state, a role or an operation, as words.
+export function plain(name) {
+  return String(name).replaceAll("_", " ");
 }
 
 // The word for `state`, in lower case for running text.
@@ -156,10 +160,12 @@ const SORTS = { ascending: "arrow-up", descending: "arrow-down", other: "arrow-d
 // A data table. Each of `columns` is `{label, num, sort, onSort, id}`: a `num`
 // column is right-aligned and set in tabular figures; a column with `onSort`
 // has a header that sorts by it when pressed, `sort` being its present order
-// ("ascending", "descending", "other" or "none"). Each row is an array of
-// cells, or `{cells, href}` for a row that opens `href` when clicked anywhere:
-// the link to `href` in its cells is the way in for the keyboard and for
-// screen readers. `caption` names the table to assistive technology.
+// ("ascending", "descending", "other" or "none"). A label may be nodes. Each
+// row is an array of cells, or `{cells, href, button, id, cls}`: `id` and
+// `cls` are the row's own, and a row with `href` or `button` acts when
+// clicked anywhere, as the link to `href` in its cells or the `button` does:
+// those are the way in for the keyboard and for screen readers. `caption`
+// names the table to assistive technology.
 export function table(columns, rows, caption) {
   const head = el("tr", {}, columns.map((c) => {
     const th = el("th", { scope: "col", class: c.num ? "num" : null,
@@ -173,24 +179,29 @@ export function table(columns, rows, caption) {
   const body = el("tbody");
   for (const row of rows) {
     const cells = Array.isArray(row) ? row : row.cells;
-    const tr = el("tr", {}, cells.map((cell, i) =>
+    const tr = el("tr", { id: row.id, class: row.cls }, cells.map((cell, i) =>
       el("td", { class: columns[i]?.num ? "num" : null }, cell)));
-    if (!Array.isArray(row) && row.href) {
+    if (row.href || row.button) {
       tr.classList.add("opens");
-      tr.addEventListener("click", (event) => {
-        // Only a plain click opens the row here; with a modifier key the link
-        // itself is the way to another tab or window.
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        if (event.target.closest("a, button") || String(window.getSelection())) return;
-        [...tr.querySelectorAll("a[href]")]
-          .find((a) => a.getAttribute("href") === row.href)?.click();
-      });
+      whenRowClicked(tr, () => (row.button ?? [...tr.querySelectorAll("a[href]")]
+        .find((a) => a.getAttribute("href") === row.href))?.click());
     }
     body.append(tr);
   }
   return el("div", { class: "table-wrap" },
             el("table", {}, caption ? el("caption", {}, caption) : null,
                el("thead", {}, head), body));
+}
+
+// Do `act` when `tr` is clicked outside its links and buttons. Only a plain
+// click counts: with a modifier key the link itself is the way to another tab
+// or window, and a click that ends a selection of text selects.
+export function whenRowClicked(tr, act) {
+  tr.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (event.target.closest("a, button") || String(window.getSelection())) return;
+    act();
+  });
 }
 
 // ---- formatters ----------------------------------------------------------------
@@ -250,6 +261,19 @@ export function when(iso) {
   const year = d.getFullYear() === new Date().getFullYear() ? "" : ` ${d.getFullYear()}`;
   const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${year}, ${time}`;
+}
+
+// A moment in local time to the second: "30 Nov, 18:40:07".
+export function stamp(iso) {
+  const d = new Date(iso ?? NaN);
+  if (Number.isNaN(d.getTime())) return DASH;
+  return `${when(iso)}:${String(d.getSeconds()).padStart(2, "0")}`;
+}
+
+// The time since `iso`, kept current by the page.
+export function since(iso) {
+  if (!iso || Number.isNaN(Date.parse(iso))) return DASH;
+  return el("span", { "data-since": iso }, duration(seconds(iso)));
 }
 
 // `iso` as a time element showing `text`: `ago(iso)`, kept current by the

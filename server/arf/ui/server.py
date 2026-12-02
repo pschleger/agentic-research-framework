@@ -24,7 +24,7 @@ from arf.ui.source import UiProject
 STATIC = Path(__file__).resolve().parent / "static"
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".woff2": "font/woff2",
-         ".txt": "text/plain; charset=utf-8"}
+         ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml"}
 PAGES = ("/", "/activity", "/statistics", "/instance")
 LOOPBACK = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?", re.I)
 JSON = "application/json; charset=utf-8"
