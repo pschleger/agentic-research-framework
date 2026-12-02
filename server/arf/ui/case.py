@@ -118,7 +118,7 @@ def case(record: Record, run_id: str, pack: Pack | None, artifact: Artifact) -> 
                        "seq": facts.created[d["id"]]["seq"]}
                       for d in ledger.query("Decision", run_id=run_id)],
         "ready": summary["ready"],
-        "cost": _cost(record, run, ledger.query("Usage", run_id=run_id)),
+        "cost": _cost(record, run, facts),
         "record": {"last_seq": record.last_seq, "problem": record.problem,
                    "events": events(record, run_id=run_id)},
     }
@@ -158,12 +158,14 @@ def _params(pack: Pack | None, instance: str) -> dict:
         return {}
 
 
-def _cost(record: Record, run: dict, usage: list[dict]) -> dict:
+def _cost(record: Record, run: dict, facts: "_Facts") -> dict:
     figs = figures.usage(record.ledger, run["id"])
     agents: dict[tuple[str, str], dict] = {}
-    for u in usage:
+    for u in sorted(facts.usage, key=lambda u: facts.created[u["id"]]["seq"]):
         agent = agents.setdefault((u["agent_id"], u["role"]), {
-            "agent_id": u["agent_id"], "role": u["role"], "tokens": {}, "wall_clock_s": 0.0})
+            "agent_id": u["agent_id"], "role": u["role"], "tokens": {}, "wall_clock_s": 0.0,
+            "usage": []})
+        agent["usage"].append({"id": u["id"], "seq": facts.created[u["id"]]["seq"]})
         for kind, count in u["tokens"].items():
             agent["tokens"][kind] = agent["tokens"].get(kind, 0) + count
         agent["wall_clock_s"] += u.get("wall_clock_s", 0.0)

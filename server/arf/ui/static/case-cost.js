@@ -1,5 +1,6 @@
 // Cost: tokens by role as stacked bars with the numbers beside them, tokens
-// by agent, and the agents' time beside the time the case has taken.
+// by agent with the usage records each row sums, and the agents' time beside
+// the time the case has taken.
 
 import { el, duration, number, plain, seconds, table } from "./dom.js";
 
@@ -47,6 +48,12 @@ function bar(by, kinds, most) {
   return svg;
 }
 
+// The usage records a row sums, each a link to the event that recorded it.
+function records(usage) {
+  return usage.flatMap((u, i) => [
+    i ? " " : null, el("a", { class: "mono id", href: `#event-${u.seq}` }, u.id)]);
+}
+
 export function cost(view) {
   const { c } = view;
   const head = el("h2", { id: "cost-h" }, "Cost");
@@ -76,10 +83,11 @@ export function cost(view) {
     "Tokens by role", "cost-by-role");
   const byAgent = table(
     [{ label: "Agent" }, { label: "Role" }, ...kinds.map((k) => ({ label: plain(k), num: true })),
-     { label: "Total", num: true }, { label: "Agent time", num: true }],
+     { label: "Total", num: true }, { label: "Agent time", num: true }, { label: "Usage" }],
     c.cost.by_agent.map((a) => [a.agent_id, plain(a.role),
                                 ...kinds.map((k) => number(a.tokens[k] ?? 0)),
-                                number(total(a.tokens, kinds)), duration(a.wall_clock_s)]),
+                                number(total(a.tokens, kinds)), duration(a.wall_clock_s),
+                                records(a.usage)]),
     "Tokens by agent", "cost-by-agent");
   return [head, times, el("h3", {}, "By role"), byRole, el("h3", {}, "By agent"), byAgent];
 }

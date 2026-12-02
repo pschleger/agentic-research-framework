@@ -288,11 +288,28 @@ def test_cost_agrees_with_usage(svc):
     assert {r: {k: v for k, v in t.items() if k != "wall_clock_s"}
             for r, t in c["cost"]["by_role"].items()} == svc.usage(COORD, run_id)["tokens"]
     assert c["cost"]["by_role"]["worker"]["wall_clock_s"] == 1.0
+    made = [{"id": e["id"], "seq": e["seq"]} for e in record_of(svc).events
+            if e["kind"] == "Usage" and e["op"] == "create"]
+    assert len(made) == 1
     assert c["cost"]["by_agent"] == [{"agent_id": "worker-1", "role": "worker",
                                       "tokens": {"input": 10, "output": 2},
-                                      "wall_clock_s": 1.0}]
+                                      "wall_clock_s": 1.0, "usage": made}]
     assert c["cost"]["agent_time_s"] == 1.0
     assert isinstance(c["cost"]["wall_clock_s"], int) and c["cost"]["wall_clock_s"] >= 0
+
+
+def test_an_agents_cost_names_the_usage_records_it_sums_in_record_order(svc):
+    run_id = toy_run(svc)
+    svc.record_usage(run_id, "worker-1", "worker", {"input": 5}, 2.0)
+    c, _ = case_of(svc, run_id)
+    events = {e["seq"]: e for e in record_of(svc).events}
+    (agent,) = c["cost"]["by_agent"]
+    assert agent["tokens"] == {"input": 15, "output": 2}
+    assert len(agent["usage"]) == 2
+    assert [u["seq"] for u in agent["usage"]] == sorted(u["seq"] for u in agent["usage"])
+    for u in agent["usage"]:
+        event = events[u["seq"]]
+        assert (event["kind"], event["op"], event["id"]) == ("Usage", "create", u["id"])
 
 
 def test_cost_of_a_run_without_usage_is_empty(svc):
