@@ -1,0 +1,285 @@
+// The page's shell: the header with its areas and the instance's status, the
+// router over the page's paths, the banners, and the poll that re-renders the
+// view when the record grows.
+
+import { el, add, ago, icon } from "./dom.js";
+import * as overview from "./overview.js";
+
+const POLL_MS = 2000;
+const RECONNECTING = "Reconnecting to the project's record…";
+
+// ---- requests ------------------------------------------------------------------
+
+export class RequestFailed extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// The JSON at `path`. A request the server refuses or does not answer throws
+// RequestFailed with the server's own message when it gave one.
+export async function api(path) {
+  let response;
+  try {
+    response = await fetch(path, { headers: { Accept: "application/json" } });
+  } catch {
+    throw new RequestFailed(0, "The server does not answer. Start it again with arf-ui.");
+  }
+  let body = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    throw new RequestFailed(response.status,
+      body?.error ?? `The server answered with HTTP status ${response.status}.`);
+  }
+  return body;
+}
+
+// ---- views -----------------------------------------------------------------------
+
+// A later area: its heading and the one sentence naming what it will hold.
+function later(title, sentence) {
+  return (root) => add(root, el("header", { class: "page-head" }, el("h1", {}, title)),
+                       el("p", { class: "lede" }, sentence));
+}
+
+// The case: its run ID, with the way back to the cases.
+function caseView(root, c) {
+  add(root, el("a", { class: "crumb", href: "/" }, icon("arrow-left"), "Cases"),
+      el("header", { class: "page-head" }, el("h1", {}, c.summary.id)),
+      el("p", { class: "lede" }, "This page will hold the case's result, evidence, path, " +
+        "decisions, cost and record."));
+}
+
+// Each view: the path it answers, its area, its title, how its data is read,
+// how it renders (`render(root, data, project)`) and, for a view of one
+// record, what it says when the record is not there.
+export const ROUTES = [
+  { path: /^\/$/, area: "cases", title: "Cases",
+    load: () => api("/api/cases"), render: overview.render },
+  { path: /^\/case\/([^/]+)$/, area: "cases", title: ([id]) => decodeURIComponent(id),
+    load: ([id]) => api(`/api/cases/${id}`),
+    render: caseView,
+    missing: ([id]) => `There is no case ${decodeURIComponent(id)} in this project's record.` },
+  { path: /^\/activity$/, area: "activity", title: "Activity",
+    render: later("Activity", "This area will hold the event stream across runs, filterable " +
+      "by run, agent, role and kind, and each entity's audit history from Cyoda.") },
+  { path: /^\/statistics$/, area: "statistics", title: "Statistics",
+    render: later("Statistics", "This area will hold tokens, timing, storage and outcome " +
+      "rates across cases.") },
+  { path: /^\/instance$/, area: "instance", title: "Instance",
+    render: later("Instance", "This area will hold the instance's status, the entities " +
+      "behind the event log, chain verification and the instance log.") },
+];
+
+const AREAS = [["cases", "Cases", "/"], ["activity", "Activity", "/activity"],
+               ["statistics", "Statistics", "/statistics"], ["instance", "Instance", "/instance"]];
+
+function match(pathname) {
+  for (const route of ROUTES) {
+    let found;
+    try {
+      found = route.path.exec(pathname);
+      found?.slice(1).forEach(decodeURIComponent);
+    } catch {
+      found = null;  // a path that is not valid percent-encoding names nothing
+    }
+    if (found) return { route, params: found.slice(1) };
+  }
+  return null;
+}
+
+// ---- the shell ---------------------------------------------------------------------
+
+const state = { project: null, lastSeq: null, failure: null, shown: 0 };
+
+const status = el("p", { class: "status mono" });
+const areas = AREAS.map(([area, label, href]) => el("a", { href, "data-area": area }, label));
+const banners = el("div", { class: "banners wrap", role: "status" });
+const main = el("main", { class: "wrap", id: "main", tabindex: "-1" });
+
+function shell() {
+  const header = el("header", { class: "shell" },
+    el("a", { class: "product", href: "/" }, "Research ledger"),
+    el("nav", { "aria-label": "Areas" }, areas),
+    status);
+  document.body.replaceChildren(
+    el("a", { class: "skip", href: "#main" }, "Skip to the content"), header, banners, main);
+  markArea(match(location.pathname)?.route.area);
+  loading();
+}
+
+// What stands in the page until the record has been read.
+function loading() {
+  main.setAttribute("aria-busy", "true");
+  main.replaceChildren(
+    el("p", { class: "lede" }, "Reading the project's record…"),
+    el("div", { class: "cards", "aria-hidden": "true" },
+       el("div", { class: "card skeleton" }), el("div", { class: "card skeleton" })));
+}
+
+// The instance's status as words: the store, the instance's state and the
+// last `seq` of the record.
+function renderStatus() {
+  const p = state.project;
+  let tone = p.problem ? "bad" : "ok";
+  let words;
+  if (p.store === "cyoda") {
+    if (p.instance !== "running") tone = p.instance === "unavailable" ? "bad" : "idle";
+    words = `Cyoda ${p.instance ?? "not running"}`;
+  } else {
+    words = `${p.store} store`;
+  }
+  if (!p.record) {
+    tone = "idle";
+    words = "no record";
+  }
+  status.replaceChildren(el("span", { class: `dot dot-${tone}`, "aria-hidden": "true" }),
+                         p.record ? `${words} · seq ${p.last_seq}` : words);
+}
+
+function banner(kind, iconName, title, text) {
+  return el("div", { class: `notice notice-${kind}` }, icon(iconName),
+            el("div", {}, el("strong", {}, title), el("p", {}, text)));
+}
+
+function renderBanners() {
+  const shown = [];
+  if (state.project?.problem) {
+    shown.push(banner("error", "error", "The project's record has a problem", state.project.problem));
+  }
+  if (state.failure) shown.push(banner("wait", "warning", RECONNECTING, state.failure));
+  banners.replaceChildren(...shown);
+}
+
+function markArea(area) {
+  for (const a of areas) {
+    if (a.dataset.area === area) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+}
+
+function failed(error) {
+  state.failure = error instanceof RequestFailed ? error.message : String(error);
+  renderBanners();
+}
+
+// What has the focus inside `root`, as a way to find its like after a render.
+function focusOf(root) {
+  const node = document.activeElement;
+  if (!node || node === root || !root.contains(node)) return null;
+  return { id: node.id, tag: node.tagName, href: node.getAttribute("href"), text: node.textContent };
+}
+
+function refocus(root, focused) {
+  if (!focused) return;
+  const like = focused.id
+    ? root.querySelector(`#${CSS.escape(focused.id)}`)
+    : [...root.querySelectorAll(focused.tag)].find((node) =>
+        node.getAttribute("href") === focused.href && node.textContent === focused.text);
+  like?.focus({ preventScroll: true });
+}
+
+// Read the project and the current view again and render both. A failed read
+// leaves the last content in place under the reconnecting banner; a path the
+// server does not know is said on the page. `arrived` says the path is newly
+// come to: the page then starts at its top, with the focus on the content.
+async function show({ arrived = false } = {}) {
+  const ticket = ++state.shown;
+  const found = match(location.pathname);
+  try {
+    const project = await api("/api/project");
+    let data = null;
+    let missing = null;
+    if (found?.route.load) {
+      try {
+        data = await found.route.load(found.params);
+      } catch (error) {
+        if (!(error instanceof RequestFailed) || ![400, 404].includes(error.status)) throw error;
+        missing = error.status === 404 && found.route.missing
+          ? found.route.missing(found.params) : error.message;
+      }
+    }
+    if (ticket !== state.shown) return;
+    state.project = project;
+    state.lastSeq = project.last_seq;
+    state.failure = null;
+    renderStatus();
+    renderBanners();
+    markArea(found?.route.area);
+    let title = "Not found";
+    if (found && missing === null) {
+      title = typeof found.route.title === "function"
+        ? found.route.title(found.params) : found.route.title;
+    }
+    document.title = `${title} · ${project.name} · Research ledger`;
+    const focused = focusOf(main);
+    main.removeAttribute("aria-busy");
+    main.replaceChildren();
+    if (!found || missing !== null) {
+      add(main, el("header", { class: "page-head" }, el("h1", {}, "Not found")),
+          el("p", { class: "lede" }, missing ?? `There is nothing at ${location.pathname}.`, " ",
+             el("a", { href: "/" }, "See the cases"), "."));
+    } else {
+      found.route.render(main, data, project);
+    }
+    if (arrived) {
+      window.scrollTo(0, 0);
+      main.focus({ preventScroll: true });
+    } else {
+      refocus(main, focused);
+    }
+  } catch (error) {
+    if (ticket === state.shown) failed(error);
+  }
+}
+
+// Ask for the events after the last `seq` the page has shown, page by page
+// while the answer has more, and show the view again when any arrived.
+async function poll() {
+  try {
+    if (state.lastSeq === null || state.failure) {
+      await show();
+    } else {
+      let after = state.lastSeq;
+      let grew = false;
+      let answer;
+      do {
+        answer = await api(`/api/events?after=${after}`);
+        if (!answer.events.length) break;
+        grew = true;
+        after = Math.max(after, ...answer.events.map((e) => e.seq));
+      } while (answer.more);
+      if (grew || answer.last_seq < state.lastSeq) await show();
+    }
+  } catch (error) {
+    failed(error);
+  }
+  for (const node of document.querySelectorAll("[data-ago]")) {
+    node.textContent = ago(node.dataset.ago);
+  }
+  setTimeout(poll, POLL_MS);
+}
+
+// Follow a link to one of the page's own paths without reloading the page.
+function follow(event) {
+  if (event.defaultPrevented || event.button !== 0 ||
+      event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest("a[href]");
+  if (!link || link.target || link.hasAttribute("download")) return;
+  const url = new URL(link.href);
+  if (url.origin !== location.origin || !match(url.pathname)) return;
+  if (url.hash) return;  // a place on this page, as the skip link's
+  event.preventDefault();
+  if (url.pathname !== location.pathname) history.pushState(null, "", url.pathname);
+  show({ arrived: true });
+}
+
+shell();
+document.addEventListener("click", follow);
+window.addEventListener("popstate", () => show({ arrived: true }));
+show().finally(() => setTimeout(poll, POLL_MS));
