@@ -32,6 +32,8 @@ You write the checker for one target from its statement and specification alone.
 
 Work from `target_spec` and the files it names. For a pack's scoring target, that is the pack's specification and fixtures, with the manifest, `pack.toml`, beside the specification. For a branch target, it is the branch's definition: `branch.toml`, the files beside it in its directory, and its fixtures. Read nothing else under the run's working directories (`runs/` in the project), where workers keep their attempts and candidates, nothing in another checker author's directory, and nothing under `probes/`, where the coordinator compares drafts. For a scoring target the ledger guarantees that no candidate exists while you write. A branch target is opened during a run, when candidates may already sit in the project, and your independence then rests on your keeping to these files.
 
+Another checker author is writing a draft for the same target, and the two drafts count as two readings of the specification only if neither author has seen the other's work. Keep everything you write, test scripts and temporary files included, in your own directory, not in a temporary or scratch folder the session shares. Do not read or run anything the other author wrote, and say so in your hand-back if you did.
+
 ### How to write the checker
 
 - Implement the specification. The fixtures test your checker; a checker shaped to pass them rather than to follow the specification would fail on the claims that matter.
