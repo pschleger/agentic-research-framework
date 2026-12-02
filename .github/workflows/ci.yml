@@ -30,6 +30,8 @@ jobs:
           "$RUNNER_TEMP/wheel/bin/arf-mcp" --help
           "$RUNNER_TEMP/wheel/bin/arf-replay" --help
           "$RUNNER_TEMP/wheel/bin/arf-report" --help
+          "$RUNNER_TEMP/wheel/bin/arf-ui" --help
+          test -f "$("$RUNNER_TEMP/wheel/bin/python" -c 'import arf.ui, pathlib; print(pathlib.Path(arf.ui.__file__).parent / "static" / "index.html")')"
       - name: The hook scripts run under an old python3
         run: |
           uv python install 3.8
