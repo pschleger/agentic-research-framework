@@ -7,6 +7,7 @@ import * as overview from "./overview.js";
 
 const POLL_MS = 2000;
 const RECONNECTING = "Reconnecting to the project's record…";
+const NOT_SHOWN = "This page could not be shown.";
 
 // ---- requests ------------------------------------------------------------------
 
@@ -95,7 +96,11 @@ function match(pathname) {
 
 // ---- the shell ---------------------------------------------------------------------
 
-const state = { project: null, lastSeq: null, failure: null, shown: 0 };
+// `failure` is what a request that failed said, `broken` whether a view
+// could not render, `arrived` whether the path is newly come to and no render
+// has yet started it at its top, `said` what the banners last showed.
+const state = { project: null, lastSeq: null, failure: null, broken: false, arrived: false,
+                shown: 0, said: "" };
 
 const status = el("p", { class: "status mono" });
 const areas = AREAS.map(([area, label, href]) => el("a", { href, "data-area": area }, label));
@@ -147,13 +152,22 @@ function banner(kind, iconName, title, text) {
             el("div", {}, el("strong", {}, title), el("p", {}, text)));
 }
 
+// The banners that apply. The region is a live one, so its content is
+// replaced only when what it says changes.
 function renderBanners() {
   const shown = [];
   if (state.project?.problem) {
-    shown.push(banner("error", "error", "The project's record has a problem", state.project.problem));
+    shown.push(["error", "error", "The project's record has a problem", state.project.problem]);
   }
-  if (state.failure) shown.push(banner("wait", "warning", RECONNECTING, state.failure));
-  banners.replaceChildren(...shown);
+  if (state.broken) {
+    shown.push(["error", "error", NOT_SHOWN,
+                "Load the page again. The browser's console names the error."]);
+  }
+  if (state.failure) shown.push(["wait", "warning", RECONNECTING, state.failure]);
+  const said = JSON.stringify(shown);
+  if (said === state.said) return;
+  state.said = said;
+  banners.replaceChildren(...shown.map((b) => banner(...b)));
 }
 
 function markArea(area) {
@@ -163,8 +177,19 @@ function markArea(area) {
   }
 }
 
+// A request that failed means reconnecting. Any other error is the page's
+// own: it is logged and said, and the last content stays.
 function failed(error) {
-  state.failure = error instanceof RequestFailed ? error.message : String(error);
+  if (error instanceof RequestFailed) {
+    state.failure = error.message;
+  } else {
+    console.error(error);
+    state.broken = true;
+    if (main.hasAttribute("aria-busy")) {  // nothing was shown yet
+      main.removeAttribute("aria-busy");
+      main.replaceChildren();
+    }
+  }
   renderBanners();
 }
 
@@ -184,12 +209,25 @@ function refocus(root, focused) {
   like?.focus({ preventScroll: true });
 }
 
+// Whether a control in the content is in use, or text in it is selected: a
+// render would then close the control or drop the selection.
+function inUse() {
+  const active = document.activeElement;
+  if (active && main.contains(active) && active.matches("select, input, textarea")) return true;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  return main.contains(selection.anchorNode) || main.contains(selection.focusNode);
+}
+
 // Read the project and the current view again and render both. A failed read
-// leaves the last content in place under the reconnecting banner; a path the
-// server does not know is said on the page. `arrived` says the path is newly
-// come to: the page then starts at its top, with the focus on the content.
+// leaves the last content in place under the reconnecting banner, and so does
+// a view that cannot render, since the view is built aside and put in the
+// page only when it is whole; a path the server does not know is said on the
+// page. `arrived` says the path is newly come to: the next render then starts
+// the page at its top, with the focus on the content.
 async function show({ arrived = false } = {}) {
   const ticket = ++state.shown;
+  state.arrived ||= arrived;
   const found = match(location.pathname);
   try {
     const project = await api("/api/project");
@@ -217,17 +255,21 @@ async function show({ arrived = false } = {}) {
         ? found.route.title(found.params) : found.route.title;
     }
     document.title = `${title} · ${project.name} · Research ledger`;
-    const focused = focusOf(main);
-    main.removeAttribute("aria-busy");
-    main.replaceChildren();
+    const view = document.createDocumentFragment();
     if (!found || missing !== null) {
-      add(main, el("header", { class: "page-head" }, el("h1", {}, "Not found")),
+      add(view, el("header", { class: "page-head" }, el("h1", {}, "Not found")),
           el("p", { class: "lede" }, missing ?? `There is nothing at ${location.pathname}.`, " ",
              el("a", { href: "/" }, "See the cases"), "."));
     } else {
-      found.route.render(main, data, project);
+      found.route.render(view, data, project);
     }
-    if (arrived) {
+    const focused = focusOf(main);
+    main.removeAttribute("aria-busy");
+    main.replaceChildren(view);
+    state.broken = false;
+    renderBanners();
+    if (state.arrived) {
+      state.arrived = false;
       window.scrollTo(0, 0);
       main.focus({ preventScroll: true });
     } else {
@@ -239,7 +281,9 @@ async function show({ arrived = false } = {}) {
 }
 
 // Ask for the events after the last `seq` the page has shown, page by page
-// while the answer has more, and show the view again when any arrived.
+// while the answer has more, and show the view again when any arrived. While
+// a control or a selection in the content is in use the view is left as it
+// is; the events are then found again by the next poll.
 async function poll() {
   try {
     if (state.lastSeq === null || state.failure) {
@@ -254,7 +298,7 @@ async function poll() {
         grew = true;
         after = Math.max(after, ...answer.events.map((e) => e.seq));
       } while (answer.more);
-      if (grew || answer.last_seq < state.lastSeq) await show();
+      if ((grew || answer.last_seq < state.lastSeq) && !inUse()) await show();
     }
   } catch (error) {
     failed(error);

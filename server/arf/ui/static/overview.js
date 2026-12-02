@@ -88,7 +88,7 @@ function readyMark(ready) {
     el("div", {},
       el("strong", {}, "Ready for your decision"),
       ready.length === 1
-        ? el("p", {}, `${ready[0].text}.`)
+        ? el("p", {}, ready[0].text)
         : el("ul", {}, ready.map((r) => el("li", {}, r.text))),
       el("p", {}, "Answered in the session.")));
 }

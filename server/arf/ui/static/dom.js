@@ -178,6 +178,9 @@ export function table(columns, rows, caption) {
     if (!Array.isArray(row) && row.href) {
       tr.classList.add("opens");
       tr.addEventListener("click", (event) => {
+        // Only a plain click opens the row here; with a modifier key the link
+        // itself is the way to another tab or window.
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         if (event.target.closest("a, button") || String(window.getSelection())) return;
         [...tr.querySelectorAll("a[href]")]
           .find((a) => a.getAttribute("href") === row.href)?.click();
@@ -220,11 +223,13 @@ export function duration(seconds) {
   return `${Math.floor(hours / 24)} d ${hours % 24} h`;
 }
 
-// The seconds from `fromIso` to `toIso` (by default now).
+// The seconds from `fromIso` to `toIso` (by default now); null when either
+// is not a time.
 export function seconds(fromIso, toIso) {
   if (!fromIso) return null;
   const end = toIso ? Date.parse(toIso) : Date.now();
-  return (end - Date.parse(fromIso)) / 1000;
+  const span = (end - Date.parse(fromIso)) / 1000;
+  return Number.isNaN(span) ? null : span;
 }
 
 // How long ago `iso` was: "under a minute ago", "31 min ago".
@@ -240,8 +245,8 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
 // A moment in local time: "30 Nov, 18:40", with the year when it is not this
 // year's.
 export function when(iso) {
-  if (!iso) return DASH;
-  const d = new Date(iso);
+  const d = new Date(iso ?? NaN);
+  if (Number.isNaN(d.getTime())) return DASH;
   const year = d.getFullYear() === new Date().getFullYear() ? "" : ` ${d.getFullYear()}`;
   const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${year}, ${time}`;
@@ -250,7 +255,7 @@ export function when(iso) {
 // `iso` as a time element showing `text`: `ago(iso)`, kept current by the
 // page, when `text` is left out.
 export function moment(iso, text) {
-  if (!iso) return DASH;
+  if (!iso || Number.isNaN(Date.parse(iso))) return DASH;
   return el("time", { datetime: iso, title: when(iso), "data-ago": text === undefined ? iso : null },
             text ?? ago(iso));
 }

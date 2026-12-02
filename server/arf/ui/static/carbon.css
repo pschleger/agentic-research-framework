@@ -148,7 +148,7 @@ h3 { font: 600 16px/22px var(--sans); letter-spacing: 0; }
 .card-head { display: flex; align-items: center; gap: 12px; }
 .card-head h3 { min-width: 0; overflow-wrap: anywhere; }
 .card-head .id { margin-left: auto; color: var(--text-secondary); white-space: nowrap; }
-.card-link { color: var(--text-primary); text-decoration: none; outline: none; }
+.card-link { color: var(--text-primary); text-decoration: none; }
 .card-link:hover { color: var(--text-primary); }
 .card-link::after { content: ""; position: absolute; inset: 0; }
 .card:hover .card-link { text-decoration: underline; }
@@ -201,7 +201,10 @@ tr.opens:hover td { background: var(--layer-hover); }
 tr.opens:has(.row-link:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
 .row-link { color: var(--text-primary); font-weight: 600; text-decoration: none; }
 .row-link:hover, tr.opens:hover .row-link { color: var(--text-primary); text-decoration: underline; }
-.row-link:focus-visible { outline: none; }
+/* Where the card or the row shows the focus of its link, the link does not. */
+@supports selector(:has(a)) {
+  .card-link, .row-link:focus-visible { outline: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
