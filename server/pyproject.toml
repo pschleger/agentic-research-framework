@@ -13,6 +13,7 @@ arf-selftest = "arf.selftest:main"
 arf-mcp = "arf.mcp_server:main"
 arf-replay = "arf.replay:main"
 arf-report = "arf.report:main"
+arf-ui = "arf.ui.server:main"
 
 [dependency-groups]
 dev = [
@@ -25,8 +26,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["arf"]
-# The cyoda-go entity models and workflows that CyodaInstance imports.
-artifacts = ["arf/cyoda/definitions/**/*.json"]
+# The cyoda-go entity models and workflows that CyodaInstance imports, and the case UI's page.
+artifacts = ["arf/cyoda/definitions/**/*.json", "arf/ui/static/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

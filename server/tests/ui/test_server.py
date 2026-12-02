@@ -1,0 +1,282 @@
+"""(UI) The HTTP server: its routes, its refusals and the `arf-ui` command."""
+import http.client
+import json
+import re
+import socket
+import threading
+from contextlib import contextmanager
+
+import pytest
+
+from arf.ui import server
+from arf.ui.source import UiProject
+from helpers import needs_cyoda
+from make_demo import make_demo
+
+
+@contextmanager
+def running(project):
+    """`project` served on a free port: a `get(path, host=None, method="GET")`
+    returning (status, headers, body)."""
+    httpd = server.serve(project)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    port = httpd.server_address[1]
+
+    def get(path, host=None, method="GET"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request(method, path, headers={"Host": host or f"127.0.0.1:{port}"})
+            response = conn.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            conn.close()
+
+    try:
+        yield get
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join()
+        project.close()
+
+
+@pytest.fixture
+def ui(demo):
+    root, runs = demo
+    project = UiProject(root)
+    with running(project) as get:
+        get.project, get.runs, get.root = project, runs, root
+        yield get
+
+
+def as_json(body):
+    return json.loads(body.decode("utf-8"))
+
+
+def test_cases_lists_the_running_and_the_completed_case(ui):
+    status, headers, body = ui("/api/cases")
+    cases = as_json(body)
+    assert status == 200
+    assert headers["Content-Type"] == "application/json; charset=utf-8"
+    assert {c["id"] for c in cases["running"]} == {ui.runs["open"], ui.runs["review"]}
+    assert [c["id"] for c in cases["completed"]] == [ui.runs["ended"]]
+
+
+def test_the_project_is_described(ui):
+    status, _, body = ui("/api/project")
+    assert status == 200 and as_json(body)["name"] == ui.root.name
+
+
+def test_a_case_and_an_unknown_case(ui):
+    status, _, body = ui(f"/api/cases/{ui.runs['ended']}")
+    assert status == 200 and "result" in as_json(body)
+    status, _, body = ui("/api/cases/run-999999")
+    assert status == 404 and as_json(body) == {"error": "no run run-999999"}
+
+
+def test_events_after_a_seq_and_a_bad_number(ui):
+    status, _, body = ui("/api/events?after=0")
+    page = as_json(body)
+    assert status == 200 and page["events"] and page["last_seq"] >= 1
+    status, _, body = ui(f"/api/events?after={page['last_seq']}")
+    assert status == 200 and as_json(body)["events"] == []
+    status, _, body = ui(f"/api/events?run={ui.runs['ended']}&limit=1")
+    assert status == 200 and len(as_json(body)["events"]) == 1
+    for query in ("after=x", "limit=x", "before=1.5", "after=-1"):
+        status, _, body = ui(f"/api/events?{query}")
+        assert status == 400 and "error" in as_json(body)
+
+
+def test_the_events_limit_is_capped(ui):
+    status, _, body = ui("/api/events?after=0&limit=100000")
+    assert status == 200 and len(as_json(body)["events"]) <= 200
+
+
+def sha_of_an_artifact(ui):
+    for case_id in (ui.runs["ended"], ui.runs["open"], ui.runs["review"]):
+        for sha in re.findall(r"[0-9a-f]{64}", json.dumps(as_json(ui(f"/api/cases/{case_id}")[2]))):
+            return sha
+    raise AssertionError("the demo holds no artifact")
+
+
+def test_an_artifact_whole_and_by_its_head(ui):
+    sha = sha_of_an_artifact(ui)
+    data = ui.project.artifact(sha)
+    status, headers, body = ui(f"/api/artifacts/{sha}")
+    assert status == 200 and body == data
+    assert headers["Content-Type"] == "application/octet-stream"
+    assert headers["Content-Disposition"].startswith("attachment")
+    status, headers, body = ui(f"/api/artifacts/{sha}?head=2")
+    head = as_json(body)
+    assert status == 200 and head["size"] == len(data)
+    assert headers["Content-Type"] == "application/json; charset=utf-8"
+    assert head["text"] == data.decode("utf-8")[:2]
+    assert ui("/api/artifacts/" + "0" * 64)[0] == 404
+
+
+def test_a_bad_head_is_refused(ui):
+    sha = sha_of_an_artifact(ui)
+    for head in ("x", "0", "-1", "1.5", "100001", ""):
+        assert ui(f"/api/artifacts/{sha}?head={head}")[0] == 400
+    assert ui(f"/api/artifacts/{sha}?head=100000")[0] == 200
+
+
+def test_paths_outside_static_are_refused(ui):
+    for p in ("/static/../server.py", "/static/%2e%2e/%2e%2e/pyproject.toml",
+              "/api/artifacts/..%2f..%2fstore", "/static/%00", "/static/", "/nothing"):
+        assert ui(p)[0] == 404
+
+
+def test_static_files_have_a_type_by_suffix(ui):
+    from arf.ui.server import STATIC
+    for name, kind in (("a.css", "text/css"), ("a.js", "text/javascript"),
+                       ("a.woff2", "font/woff2"), ("a.txt", "text/plain"),
+                       ("a.html", "text/html")):
+        (STATIC / name).write_bytes(b"x")
+        try:
+            status, headers, _ = ui(f"/static/{name}")
+        finally:
+            (STATIC / name).unlink()
+        assert status == 200 and headers["Content-Type"].split(";")[0] == kind
+    (STATIC / "a.json").write_bytes(b"{}")
+    try:
+        assert ui("/static/a.json")[0] == 404
+    finally:
+        (STATIC / "a.json").unlink()
+
+
+def test_a_foreign_host_is_refused(ui):
+    assert ui("/api/cases", host="evil.example")[0] == 403
+    assert ui("/api/cases", host="127.0.0.1.evil.example")[0] == 403
+    for host in ("localhost:1", "localhost", "127.0.0.1:9", "[::1]:80", "[::1]"):
+        assert ui("/api/cases", host=host)[0] == 200
+
+
+def test_other_methods_are_refused(ui):
+    for method in ("POST", "PUT", "DELETE", "PATCH", "HEAD"):
+        assert ui("/api/cases", method=method)[0] == 405
+
+
+def test_every_response_says_not_to_store_or_sniff(ui):
+    for path in ("/api/cases", "/api/cases/run-999999", "/nothing", "/"):
+        _, headers, _ = ui(path)
+        assert headers["Cache-Control"] == "no-store"
+        assert headers["X-Content-Type-Options"] == "nosniff"
+    assert ui("/api/cases", method="POST")[1]["Cache-Control"] == "no-store"
+
+
+def test_pages_fall_back_to_the_index(ui):
+    for path in ("/", f"/case/{ui.runs['ended']}", "/activity", "/statistics", "/instance"):
+        status, headers, body = ui(path)
+        assert status == 200 and headers["Content-Type"].startswith("text/html")
+        assert headers["Content-Security-Policy"] == "default-src 'self'"
+        assert b"app.js" in body
+    assert ui("/api/cases")[1].get("Content-Security-Policy") is None
+
+
+def test_a_record_that_cannot_be_read_answers_503_and_serving_goes_on(ui):
+    def broken():
+        raise RuntimeError("the record is unreadable")
+    ui.project.record = broken
+    status, headers, body = ui("/api/cases")
+    assert status == 503 and as_json(body) == {"error": "the record is unreadable"}
+    assert headers["Content-Type"] == "application/json; charset=utf-8"
+    assert ui(f"/api/cases/{ui.runs['ended']}")[0] == 503
+    assert ui("/api/events")[0] == 503
+    del ui.project.record
+    assert ui("/api/cases")[0] == 200
+
+
+def test_requests_are_answered_at_the_same_time(ui):
+    results = []
+
+    def fetch():
+        results.append(ui("/api/cases")[0])
+    threads = [threading.Thread(target=fetch) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [200] * 8
+
+
+@needs_cyoda
+def test_no_response_holds_the_client_secret(tmp_path):
+    root = tmp_path / "demo"
+    make_demo(root, store="cyoda")
+    secret = json.loads((root / ".arf" / "cyoda" / "client.json").read_text())["client_secret"]
+    assert secret
+    project = UiProject(root)
+    with running(project) as get:  # closes the project, and with it the instance
+        cases = as_json(get("/api/cases")[2])
+        run = (cases["running"] + cases["completed"])[0]["id"]
+        bodies = [get(p)[2] for p in ("/api/project", "/api/cases", f"/api/cases/{run}",
+                                      "/api/events?after=0", "/api/events", "/", "/nothing")]
+    assert as_json(bodies[1])["completed"] or as_json(bodies[1])["running"]
+    assert all(secret.encode() not in body for body in bodies)
+
+
+def test_a_project_without_a_record_answers(tmp_path):
+    root = tmp_path / "empty"
+    root.mkdir()
+    with running(UiProject(root)) as get:
+        assert as_json(get("/api/project")[2])["record"] is False
+        assert as_json(get("/api/cases")[2]) == {"running": [], "completed": []}
+
+
+class Watch:
+    """Records what `main` does to the project and the browser."""
+    def __init__(self, monkeypatch):
+        self.closed, self.opened = [], []
+        close = UiProject.close
+        monkeypatch.setattr(UiProject, "close", lambda p: (self.closed.append(p), close(p))[1])
+        monkeypatch.setattr(server.webbrowser, "open", lambda url: self.opened.append(url))
+
+
+def test_main_prints_the_address_and_closes_the_project(demo, capsys, monkeypatch):
+    root, _ = demo
+    watch = Watch(monkeypatch)
+
+    def interrupt(self, *a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", interrupt)
+    assert server.main(["--project", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert re.fullmatch(r"Case UI: http://127\.0\.0\.1:\d+/\n", out)
+    assert len(watch.closed) == 1
+    assert watch.opened == [out.split()[-1]]
+
+
+def test_main_leaves_the_browser_alone_when_told(demo, monkeypatch):
+    root, _ = demo
+    watch = Watch(monkeypatch)
+    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever",
+                        lambda self, *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert server.main(["--project", str(root), "--no-open"]) == 0
+    assert watch.opened == []
+
+
+def test_main_closes_the_project_when_serving_fails(demo, monkeypatch):
+    root, _ = demo
+    watch = Watch(monkeypatch)
+
+    def fail(self, *a, **k):
+        raise RuntimeError("serving failed")
+    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", fail)
+    with pytest.raises(RuntimeError):
+        server.main(["--project", str(root), "--no-open"])
+    assert len(watch.closed) == 1
+
+
+def test_main_names_a_port_that_is_taken(demo, capsys, monkeypatch):
+    root, _ = demo
+    watch = Watch(monkeypatch)
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        assert server.main(["--project", str(root), "--port", str(port), "--no-open"]) == 2
+    captured = capsys.readouterr()
+    assert str(port) in captured.err and captured.err.count("\n") == 1
+    assert captured.out == "" and len(watch.closed) == 1 and watch.opened == []
