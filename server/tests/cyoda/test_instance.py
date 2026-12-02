@@ -1,5 +1,6 @@
 """(C) A local cyoda-go instance under JWT auth, and the client the ledger uses."""
 import base64
+import fcntl
 import json
 import os
 import shutil
@@ -538,3 +539,32 @@ def test_a_start_that_replaces_nothing_leaves_the_recorded_process_and_launches_
     finally:
         other.kill()
         other.wait()
+
+
+def test_a_start_waits_for_another_starter_of_the_same_directory(tmp_path):
+    """Two starters of one data directory take turns: the second launches
+    nothing while the first holds the start lock, and then finds the record
+    the first wrote."""
+    instance = fresh_instance(tmp_path)
+    instance._prepare_dir()
+    held = os.open(instance.start_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    starter = threading.Thread(target=instance.provision)
+    try:
+        starter.start()
+        time.sleep(0.5)
+        assert not instance.pid_path.exists() and ports_free(instance)
+        os.close(held)
+        held = None
+        starter.join(timeout=60)
+        assert instance.running()
+        other = CyodaInstance(tmp_path, instance.binary, http_port=instance.http_port,
+                              grpc_port=instance.grpc_port, admin_port=instance.admin_port)
+        other.start()
+        assert not other.launched and other.running()
+        other.release()
+    finally:
+        if held is not None:
+            os.close(held)
+        starter.join(timeout=60)
+        instance.stop()

@@ -11,6 +11,7 @@ environment, and tokens and client credentials travel in request headers.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pathlib
@@ -80,6 +81,7 @@ class CyodaInstance:
         self.db_path = self.cyoda_dir / "cyoda.db"
         self.log_path = self.cyoda_dir / "cyoda.log"
         self.pid_path = self.cyoda_dir / "cyoda.pid"
+        self.start_lock_path = self.cyoda_dir / "start.lock"
         self.http_port = http_port
         self.grpc_port = grpc_port
         self.admin_port = admin_port
@@ -194,10 +196,22 @@ class CyodaInstance:
 
         With `replace` false, a recorded process is never signalled and, while
         it lives, nothing is launched beside it on the same data directory:
-        one that cannot be used is left running and RuntimeError says why."""
+        one that cannot be used is left running and RuntimeError says why.
+
+        Everything from reading the record to writing it is done under a lock
+        on `start_lock_path`, so two starters of one data directory (a session
+        and the case UI) never both find no record and both launch."""
         if self.running():
             return
         self._prepare_dir()
+        fd = os.open(self.start_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self._start(replace)
+        finally:
+            os.close(fd)
+
+    def _start(self, replace: bool) -> None:
         recorded = self._recorded()
         if recorded is not None:
             on_ports = recorded["ports"] == self._ports()

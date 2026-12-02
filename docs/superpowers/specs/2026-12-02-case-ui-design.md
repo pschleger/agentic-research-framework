@@ -60,8 +60,11 @@ The UI uses the project's instance on its kept ports (`.arf/cyoda/ports.json`) a
 - **No session is running.** The UI starts the instance. On exit it stops the instance if it is still the process the UI started and no session serves the project. A session that serves the project holds a shared lock on `.arf/live` (`server/arf/inbox.py`), which the UI tests without waiting; it never touches the ledger lock.
 - **The instance goes away while the UI is open** (a session ends and stops it). The next read fails; the UI starts the instance and reads again. The page shows that it is reconnecting and keeps what it has.
 - **A session starts while the UI's instance runs.** The session adopts the running instance and stops it when it ends; the case above then applies. If the UI exits first, it leaves the instance to the session.
+- **A session is open but has made no ledger call.** It holds the lock on `.arf/live` and has not adopted the instance. If the UI exits then, it leaves the instance running and the session does not stop it; the next start of the project's instance, by a session or the UI, adopts it and stops it on its own exit. *(Known limit.)*
 
 The UI does not provision: it imports no models and creates no client. If `.arf/cyoda` lacks its client secret or `cyoda` is not on `PATH`, the page says what is missing.
+
+Two cyoda processes never run on one project's data: they would share its SQLite database. A start reads the process record, launches and writes the record under a lock on `.arf/cyoda/start.lock`, which the session's ledger service and the UI both take, and the UI launches nothing while a recorded process lives. The UI starts its instance in a process session of its own, so that Ctrl-C in its terminal does not reach an instance a session has adopted; the ledger service's instance stays in the session's process group.
 
 `CyodaInstance.stop()` stops an adopted process as well as its own. The UI must stop only a process it launched, so the builder gives it a way to leave an adopted instance running.
 
