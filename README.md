@@ -54,6 +54,8 @@ server/                 The Python package, run with uv
   arf/crosscheck.py     Compares two checker drafts case by case
   arf/replay.py         arf-replay: runs every check of an export again
   arf/report.py         arf-report: writes a run's report from its export
+  arf/figures.py        Best results, score and coverage, for the service and the UI
+  arf/ui/               arf-ui: a project's cases in the browser, read-only
   tests/                The test suite, with the toy pack in fixtures/toy-pack
 LICENSE                 MIT
 ```

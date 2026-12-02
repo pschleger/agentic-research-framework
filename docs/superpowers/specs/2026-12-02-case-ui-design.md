@@ -1,6 +1,6 @@
 # Case UI: design
 
-Status: designed, not built.
+Status: built.
 
 This document designs a browser UI for the record a project keeps in its local Cyoda instance. The record, its entities and the instance are described in [`docs/ledger-cyoda.md`](../../ledger-cyoda.md); the plugin that writes it is described in [`2026-11-28-plugin-core-design.md`](2026-11-28-plugin-core-design.md).
 
@@ -151,7 +151,7 @@ The mockup that fixed the layout is [`2026-12-02-case-ui-mockup.html`](2026-12-0
 
 The front end is plain HTML, CSS and JavaScript modules with no build step. Carbon's tokens are CSS custom properties in one stylesheet, and the table, tag, tab and strip components are written by hand. The fonts ship with the package, so the page needs no network. *(Author's call: Carbon's React and web-component packages need Node to build, which the plugin does not have.)*
 
-The Impeccable skill pack (`pbakaus/impeccable`) is used for the design work: its critique and polish passes are run on the two pages before the piece is done. It is a tool of the people working on this repository, installed as a Claude Code plugin from its own marketplace (`/plugin marketplace add pbakaus/impeccable`). It is not committed here and is no part of what the `arf` plugin ships.
+The Impeccable skill pack (`pbakaus/impeccable`) is used for the design work: the pages are built under it, from the product record in `PRODUCT.md` and the direction contract in `.impeccable/surfaces/`, and the piece ends with its finish review and the `DESIGN.md` it writes. It is a tool of the people working on this repository, installed as a Claude Code plugin from its own marketplace (`/plugin marketplace add pbakaus/impeccable`). It is not committed here and is no part of what the `arf` plugin ships.
 
 ## 11. Decisions and calls
 

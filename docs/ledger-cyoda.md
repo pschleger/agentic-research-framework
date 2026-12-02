@@ -14,7 +14,7 @@ cyoda-go is an Apache-2.0 Go server: an entity database with a workflow state ma
 
 ## Why the ledger service holds the rules
 
-cyoda-go has no per-role permissions: any client token reaches every data operation of its tenant, including importing workflows. So the roles and guards live in the ledger service. It takes each caller's role from the stamp the plugin's hook writes into every ledger call, evaluates the guards in `server/arf/ledger/guards.py` under a lock, and only then fires the Cyoda transition. The instance runs in JWT mode with one M2M client, the ledger service's, whose secret is kept under `.arf/cyoda/`.
+cyoda-go has no per-role permissions: any client token reaches every data operation of its tenant, including importing workflows. So the roles and guards live in the ledger service. It takes each caller's role from the stamp the plugin's hook writes into every ledger call, evaluates the guards in `server/arf/ledger/guards.py` under a lock, and only then fires the Cyoda transition. The instance runs in JWT mode with one M2M client, the ledger service's, whose secret is kept under `.arf/cyoda/`. The case UI (`arf-ui`) is a second client of the instance that only reads: it uses the same M2M client, sends no request that writes, imports no models, and takes no ledger lock.
 
 ## Mapping
 

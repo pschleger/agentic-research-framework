@@ -108,6 +108,22 @@ Your messages in a session reach the ledger through `.arf/inbox.jsonl` while tha
 
 One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended nothing more can be done in it, and it can still be reported on, exported and replayed.
 
+## Looking at cases in the browser
+
+`arf-ui` shows the project's record in a browser: every case (a run) of the project, the running ones first and the completed ones below, and one page per case with its result, the evidence behind it, the path that led to it, your decisions, the cost in tokens, and the record's events. From a checkout, in the project:
+
+```
+uvx --from <checkout>/server arf-ui
+```
+
+It prints the page's address, on `127.0.0.1` only, and opens it. `--project <directory>` names a project other than the current directory, `--port <number>` names the port, and `--no-open` leaves the browser alone. It runs until interrupted.
+
+It works with or without a session. Beside a running session it follows the record and shows new steps within a few seconds; alone, days later, it shows the cases as they were left. When the record is kept in Cyoda and no session runs, it starts the project's instance and stops it on exit; a session's instance it uses as it is and leaves running.
+
+The page only reads. Decisions are answered in the session. A running case is marked "Ready for your decision" when the record shows that the next step is yours: a verified result that is the best of its instance and not yet accepted, a target with a checker draft and no frozen checker, or a branch target not yet approved. The mark is read from the state of the record, not from a question, so a verified result you leave unaccepted stays marked until the run ends.
+
+Scores are shown under the pack's own name for its score. Tokens are recorded when an agent stops, so a running agent's tokens appear then.
+
 ## Cyoda
 
 The ledger is kept in a local [cyoda-go](https://github.com/cyoda/cyoda-go) instance when the `cyoda` binary is on your `PATH` at the moment the project's record is first created, and in a plain event log file otherwise. Cyoda adds an entity database with a workflow state per record and a full audit history, so the run can also be inspected there. Both stores replay to the same state, and both export the same way. `ARF_STORE=file` or `ARF_STORE=cyoda` in the environment chooses the store when the record is first created; after that a record keeps its store, and `/arf:status` says which. Provisioning the instance also needs `openssl` on your `PATH`, for its signing key. A record kept in Cyoda needs `cyoda` on your `PATH` in later sessions too. The instance runs under `.arf/cyoda/` and stops with the session.
