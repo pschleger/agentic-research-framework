@@ -1,16 +1,20 @@
 """(UI) A project as the UI holds it: its store, its Cyoda instance, its files."""
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 
 import pytest
 
 from arf.cyoda import client as cyoda_client
-from arf.cyoda.process import process_info
+from arf.cyoda import instance as instance_module
+from arf.cyoda.instance import CyodaInstance
+from arf.cyoda.process import boot_id, process_info
 from arf.inbox import announce, leave
 from arf.project import Project
 from arf.ui.source import UiProject
-from helpers import Clock, needs_cyoda, path_without_cyoda
+from helpers import Clock, free_ports, needs_cyoda, path_without_cyoda
 from make_demo import make_demo
 
 
@@ -159,6 +163,7 @@ def test_it_starts_the_instance_and_stops_it_on_close(tmp_path):
         assert ui.record().ledger.query("Run")
         assert ui.status()["instance"] == "running"
         pid = pid_of(root)
+        assert os.getpgid(pid) != os.getpgrp()  # a Ctrl-C in the terminal does not reach it
     finally:
         ui.close()
     assert process_info(pid) is None
@@ -172,7 +177,9 @@ def test_it_attaches_to_a_sessions_instance_and_leaves_it(tmp_path):
     fd = announce(root / ".arf")
     try:
         ui = UiProject(root)
+        assert ui.status()["instance"] is None  # nothing was read yet
         assert ui.record().ledger.query("Run")
+        assert ui.status()["instance"] == "running"
         ui.close()
         assert project._cyoda.running()
     finally:
@@ -215,23 +222,165 @@ def test_it_recovers_when_the_instance_is_stopped(tmp_path):
         ui.close()
 
 
+def record_as_the_instance(root, process, ports):
+    """Record `process` as the project's Cyoda process on `ports`."""
+    info = process_info(process.pid)
+    (root / ".arf" / "cyoda" / "cyoda.pid").write_text(json.dumps(
+        {"pid": process.pid, "started": info.started, "path": info.path, "boot": boot_id(),
+         "ports": ports}))
+
+
+def no_launch(monkeypatch):
+    """Make launching a process fail, and return the list of launches tried."""
+    tried = []
+
+    def refuse(*args, **kwargs):
+        tried.append(args)
+        raise AssertionError("a second process was launched on the project's data directory")
+
+    monkeypatch.setattr(instance_module.subprocess, "Popen", refuse)
+    return tried
+
+
+def kept_ports(root):
+    return json.loads((root / ".arf" / "cyoda" / "ports.json").read_text())
+
+
+@needs_cyoda
+def test_a_recorded_process_on_other_ports_is_left_alive_and_nothing_is_launched(
+        tmp_path, monkeypatch):
+    root = cyoda_project(tmp_path)
+    other = subprocess.Popen(["sleep", "60"])
+    clock = Clock()
+    ui = UiProject(root, clock)
+    try:
+        record_as_the_instance(root, other, free_ports(3))
+        tried = no_launch(monkeypatch)
+        with pytest.raises(RuntimeError) as failed:
+            ui.record()  # the first start
+        clock.now += 2
+        with pytest.raises(RuntimeError):
+            ui.record()  # and the start after it
+        assert tried == []
+        assert other.poll() is None and pid_of(root) == other.pid
+        assert "left running" in str(failed.value) and "cyoda.log" in str(failed.value)
+        assert ui.status()["instance"] == "unavailable"
+    finally:
+        ui.close()
+        assert other.poll() is None  # closing does not stop it either
+        other.kill()
+        other.wait()
+
+
+@needs_cyoda
+def test_a_recorded_process_that_is_not_ready_in_time_is_left_alive(tmp_path, monkeypatch):
+    monkeypatch.setattr(instance_module, "READY_TIMEOUT_S", 1.0)
+    root = cyoda_project(tmp_path)
+    other = subprocess.Popen(["sleep", "60"])
+    ui = UiProject(root)
+    try:
+        record_as_the_instance(root, other, kept_ports(root))
+        tried = no_launch(monkeypatch)
+        with pytest.raises(RuntimeError, match="left running"):
+            ui.record()
+        assert tried == []
+        assert other.poll() is None and pid_of(root) == other.pid
+        assert ui.status()["instance"] == "unavailable"
+    finally:
+        ui.close()
+        other.kill()
+        other.wait()
+
+
+@needs_cyoda
+def test_it_attaches_to_an_instance_a_session_started_on_other_ports(tmp_path):
+    root = cyoda_project(tmp_path)
+    clock = Clock()
+    ui = UiProject(root, clock)
+    session = None
+    try:
+        n = ui.record().last_seq
+        ui._instance.stop()  # the UI's instance is gone, and its ports are taken
+        ports = free_ports(3)
+        (root / ".arf" / "cyoda" / "ports.json").write_text(json.dumps(ports) + "\n")
+        session = CyodaInstance(root / ".arf", shutil.which("cyoda"), *ports)
+        session.start()
+        pid = pid_of(root)
+        clock.now += 2
+        assert ui.record().last_seq == n and ui.status()["instance"] == "running"
+        assert pid_of(root) == pid and session.running()
+        ui.close()
+        assert session.running()
+    finally:
+        ui.close()
+        if session is not None:
+            session.stop()
+
+
+@needs_cyoda
+def test_a_failed_restart_is_raised_and_the_next_read_tries_again(tmp_path, monkeypatch):
+    root = cyoda_project(tmp_path)
+    ui = UiProject(root)
+
+    def refuse(self, **kwargs):
+        raise RuntimeError("port 1 on 127.0.0.1 is already in use")
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(CyodaInstance, "start", refuse)
+            with pytest.raises(RuntimeError) as failed:
+                ui.record()
+            message = str(failed.value)
+            assert "port 1 on 127.0.0.1 is already in use" in message
+            assert str(root / ".arf" / "cyoda" / "cyoda.log") in message
+            assert ui.status()["instance"] == "unavailable"
+        assert ui.record().ledger.query("Run")
+        assert ui.status()["instance"] == "running"
+    finally:
+        ui.close()
+
+
 @needs_cyoda
 def test_it_sends_cyoda_no_write(tmp_path, monkeypatch):
     root = cyoda_project(tmp_path)
     calls = []
+    watching = [False]
     real = cyoda_client.http
 
     def recording(method, url, *args, **kwargs):
-        calls.append((method, url))
+        if watching[0]:
+            calls.append((method, url))
         return real(method, url, *args, **kwargs)
 
+    def read(ui):
+        """What the UI reads, with every request it sends recorded."""
+        watching[0] = True
+        try:
+            return ui.record()
+        finally:
+            watching[0] = False
+
     monkeypatch.setattr(cyoda_client, "http", recording)
-    ui = UiProject(root)
+    clock = Clock()
+    ui = UiProject(root, clock)
+    session = Project(root)
     try:
-        assert ui.record().ledger.query("Run")
+        first = read(ui)  # starts the instance and lists the events
+        assert first.ledger.query("Run")
+        svc = session.open()  # a session adopts the instance and writes
+        svc.log_message(first.ledger.query("Run")[0]["id"], "owner", "main-session", b"One.")
+        clock.now += 2
+        second = read(ui)  # searches for the events after the last one read
+        assert second.last_seq > first.last_seq
+        svc.log_message(first.ledger.query("Run")[0]["id"], "owner", "main-session", b"Two.")
+        session.close()  # the session ends and stops the instance
+        clock.now += 2
+        third = read(ui)  # starts the instance again, and searches
+        assert third.last_seq > second.last_seq
     finally:
+        session.close()
         ui.close()
-    assert calls
+    assert sum("/search/direct/" in u for _, u in calls) >= 2
     assert all(m == "GET" or "/oauth/token" in u or "/search/direct/" in u for m, u in calls)
 
 

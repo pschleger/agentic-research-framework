@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import signal
 import sys
 import threading
 import webbrowser
@@ -31,6 +32,7 @@ JSON = "application/json; charset=utf-8"
 EVENTS_LIMIT = 200
 HEAD_LIMIT = 100000
 NUMBER = re.compile(r"[0-9]{1,18}")
+CLOSE_WAIT_S = 5.0  # how long ending waits for a request that is using the project
 
 
 class Refused(Exception):
@@ -99,13 +101,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, JSON, _encode(data))
 
     def _handle(self) -> None:
+        # A refused request's body is not read, so its connection is not used again.
         if not _host_ok(self.headers.get("Host")):
-            return self._json(403, {"error": "this server answers only requests addressed to "
-                                             "127.0.0.1, localhost or [::1]"})
+            self.close_connection = True
+            return self._send(403, JSON, _encode(
+                {"error": "this server answers only requests addressed to 127.0.0.1, "
+                          "localhost or [::1]"}), {"Connection": "close"})
         if self.command != "GET":
+            self.close_connection = True
             return self._send(405, JSON, _encode(
                 {"error": f"{self.command} is not allowed: this server only reads"}),
-                {"Allow": "GET"})
+                {"Allow": "GET", "Connection": "close"})
         url = urlsplit(self.path)
         path, query = unquote(url.path), parse_qs(url.query, keep_blank_values=True)
         try:
@@ -147,7 +153,8 @@ class Handler(BaseHTTPRequestHandler):
         project = self.server.project
         with self.server.lock:
             if path == "/api/project":
-                return _json(views.project(project.status(), self._record(project)))
+                record = self._record(project)  # the status tells how this read went
+                return _json(views.project(project.status(), record))
             if path == "/api/cases":
                 return _json(views.cases(self._record(project), project.pack))
             if path.startswith("/api/cases/"):
@@ -204,6 +211,21 @@ def serve(project: UiProject, port: int = 0) -> ThreadingHTTPServer:
     return CaseServer(("127.0.0.1", port), project)
 
 
+def _interrupt(signum, frame) -> None:
+    """End the serving as Ctrl-C does, so that the project is closed."""
+    raise KeyboardInterrupt
+
+
+def _close(project: UiProject, lock: threading.Lock | None) -> None:
+    """Close the project once no request is using it, so that an instance a
+    request is starting at this moment is stopped too. A request that does not
+    finish in `CLOSE_WAIT_S` is not waited for. The lock is kept: no request
+    uses the project after it is closed."""
+    if lock is not None:
+        lock.acquire(timeout=CLOSE_WAIT_S)
+    project.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="arf-ui", description="Show a project's cases in the browser, read-only.")
@@ -211,7 +233,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=0, help="the port (default: a free one)")
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
     args = parser.parse_args(argv)
+    if not 0 <= args.port <= 65535:
+        print(f"{args.port} is not a port: pick one from 1 to 65535 with --port, or leave "
+              "--port out to take a free one.", file=sys.stderr)
+        return 2
     project = UiProject(Path(args.project))
+    httpd = None
+    ending = (signal.SIGTERM, signal.SIGHUP)
+    before = [signal.signal(sig, _interrupt) for sig in ending]
     try:
         try:
             httpd = serve(project, args.port)
@@ -230,5 +259,11 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             httpd.server_close()
         return 0
+    except KeyboardInterrupt:  # a signal to end before or after the serving
+        return 0
     finally:
-        project.close()
+        try:
+            _close(project, httpd.lock if httpd is not None else None)
+        finally:
+            for sig, handler in zip(ending, before):
+                signal.signal(sig, handler)

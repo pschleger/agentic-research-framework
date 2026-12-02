@@ -62,7 +62,7 @@ export function cost(view) {
   // An ended case took from its start to its end, as its header says; an open
   // one is measured to the last event recorded, which the record holds.
   const took = open
-    ? `${duration(c.cost.wall_clock_s)} from the case's first event to its last so far.`
+    ? `${duration(c.cost.wall_clock_s)} from the case's start to its last event so far.`
     : `${duration(seconds(c.summary.started_at, c.summary.ended_at))} from start to end.`;
   const times = el("p", { class: "about" },
     roles.length ? `Agent time ${duration(c.cost.agent_time_s)}, summed over ` +

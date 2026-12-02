@@ -3,7 +3,9 @@ instance that store needs, the record read from it, and the files in `.arf/`.
 
 Nothing here writes to the record or takes the ledger lock. The Cyoda instance
 is only started, never provisioned, and is stopped on close only when this
-object started it and no session serves the project.
+object started it and no session serves the project. A process recorded as the
+project's instance is never signalled here, and while one lives nothing is
+launched beside it: two processes must not run on one data directory.
 """
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ class UiProject:
         self._record = Record.from_events([])
         self._read_at: float | None = None
         self._read_problem: str | None = None
-        self._unavailable = False
+        self._reading: str | None = None  # how the last read from Cyoda went
         self._instance: CyodaInstance | None = None
         self._client: CyodaClient | None = None
 
@@ -66,10 +68,7 @@ class UiProject:
         problem = self._missing(store)
         instance = None
         if store == "cyoda":
-            if problem is not None or self._unavailable:
-                instance = "unavailable"
-            elif self._instance is not None and self._instance.running():
-                instance = "running"
+            instance = "unavailable" if problem is not None else self._reading
         return {"name": self.root.name, "path": str(self.root),
                 "record": (self.arf / "store").exists(), "store": store,
                 "instance": instance, "problem": problem, "read_problem": self._read_problem}
@@ -85,7 +84,8 @@ class UiProject:
 
     def _cyoda_client(self) -> CyodaClient:
         if self._instance is None:
-            self._instance = CyodaInstance(self.arf, shutil.which("cyoda"), *self._ports())
+            self._instance = CyodaInstance(self.arf, shutil.which("cyoda"), *self._ports(),
+                                           detached=True)
         if self._client is None:
             self._client = self._instance.client()
         return self._client
@@ -93,25 +93,47 @@ class UiProject:
     def _fetch(self, store: str, after: int) -> list[dict]:
         if store == "file":
             return file_events(self.arf, after)
+        self._reading = None
         try:
-            return cyoda_events(self._cyoda_client(), after)
+            events = cyoda_events(self._cyoda_client(), after)
         except CyodaError as exc:
             if exc.status != 0:
                 raise
-        # The instance does not answer: start it, and read once more.
-        self._client = None
-        try:
-            self._cyoda_client()
-            self._instance.start()
-            events = cyoda_events(self._cyoda_client(), after)
-        except (CyodaError, RuntimeError, OSError):
-            self._unavailable = True
-            return []
-        self._unavailable = False
+            events = self._fetch_after_start(after)
+        self._reading = "running"
         return events
 
+    def _fetch_after_start(self, after: int) -> list[dict]:
+        """The instance does not answer: start it on the ports kept now, or
+        attach to the process recorded for the project, and read once more.
+        Raise RuntimeError with the reason if that fails."""
+        try:
+            held = self._instance
+            if not (held.running() and self._ports() == [held.http_port, held.grpc_port,
+                                                         held.admin_port]):
+                # A process this object launched and still runs stays its own.
+                # Anything else is forgotten, unsignalled: the ports may have
+                # been chosen anew, and the process may be a session's by now.
+                held.release()
+                self._instance = None
+            self._client = None
+            self._cyoda_client()
+            self._instance.start(replace=False)
+            return cyoda_events(self._cyoda_client(), after)
+        except (CyodaError, RuntimeError, OSError) as exc:
+            self._reading = "unavailable"
+            if isinstance(exc, CyodaError):  # Cyoda's own text may hold a token
+                cause = ("it could not be reached" if exc.status == 0
+                         else f"it answered with HTTP status {exc.status}")
+            else:
+                cause = str(exc) or type(exc).__name__
+            raise RuntimeError(
+                f"The project's Cyoda instance cannot be read: {cause}. Cyoda's log is "
+                f"{self.arf / 'cyoda' / 'cyoda.log'}.") from exc
+
     def record(self) -> Record:
-        """The record as of at most a second ago."""
+        """The record as of at most a second ago. Raise if the project's Cyoda
+        instance cannot be read; the next call tries again."""
         now = self.clock()
         if self._read_at is not None and now - self._read_at < REFRESH_S:
             return self._record

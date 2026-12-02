@@ -69,8 +69,11 @@ def _in_use(port: int) -> bool:
 
 class CyodaInstance:
     def __init__(self, data_dir: pathlib.Path | str, binary: str, http_port: int,
-                 grpc_port: int, admin_port: int, tenant: str = "arf") -> None:
-        """`binary` is the `cyoda` executable to run."""
+                 grpc_port: int, admin_port: int, tenant: str = "arf",
+                 detached: bool = False) -> None:
+        """`binary` is the `cyoda` executable to run. A `detached` instance is
+        launched in a session of its own, so that a signal sent to the
+        caller's process group (Ctrl-C in its terminal) does not reach it."""
         self.cyoda_dir = pathlib.Path(data_dir) / "cyoda"
         self.signing_key_path = self.cyoda_dir / "signing.pem"
         self.client_path = self.cyoda_dir / "client.json"
@@ -83,6 +86,7 @@ class CyodaInstance:
         self.tenant = tenant
         self.base_url = f"http://127.0.0.1:{http_port}/api"
         self.binary = os.path.abspath(binary)
+        self.detached = detached
         self._process: subprocess.Popen[bytes] | None = None
         self._log: IO[bytes] | None = None
         self._adopted: dict[str, Any] | None = None  # a recorded process this object uses
@@ -180,24 +184,35 @@ class CyodaInstance:
             time.sleep(0.05)
         return False
 
-    def start(self) -> None:
+    def start(self, replace: bool = True) -> None:
         """Start the instance and wait until it is ready. Its output goes to
         `log_path`, which the caller names to the person. Does nothing if this
         object already runs it. A recorded process that is still this
         instance's, on this instance's ports, is used as it is; one on other
         ports, or that does not become ready, is stopped and a new one started.
-        Ports held by anything else are refused."""
+        Ports held by anything else are refused.
+
+        With `replace` false, a recorded process is never signalled and, while
+        it lives, nothing is launched beside it on the same data directory:
+        one that cannot be used is left running and RuntimeError says why."""
         if self.running():
             return
         self._prepare_dir()
         recorded = self._recorded()
         if recorded is not None:
-            if recorded["ports"] == self._ports() and self._wait_ready(
-                    lambda: self._is_alive(recorded)):
+            on_ports = recorded["ports"] == self._ports()
+            if on_ports and self._wait_ready(lambda: self._is_alive(recorded)):
                 self._adopted = recorded
                 return
-            self._stop_recorded(recorded)
-            self.pid_path.unlink(missing_ok=True)
+            if replace:
+                self._stop_recorded(recorded)
+                self.pid_path.unlink(missing_ok=True)
+            elif self._is_alive(recorded):
+                found = (f"did not become ready on ports {self._ports()} within "
+                         f"{READY_TIMEOUT_S:.0f} s" if on_ports else
+                         f"runs on ports {recorded['ports']}, not on {self._ports()}")
+                raise RuntimeError(f"the cyoda process recorded in {self.pid_path} (pid "
+                                   f"{recorded['pid']}) {found}. It was left running")
         busy = [p for p in self._ports() if _in_use(p)]
         if busy:
             raise RuntimeError(f"port {busy[0]} on 127.0.0.1 is already in use")
@@ -206,7 +221,7 @@ class CyodaInstance:
         self._process = subprocess.Popen([self.binary], env=self._environment(),
                                          cwd=self.cyoda_dir, stdin=subprocess.DEVNULL,
                                          stdout=self._log, stderr=subprocess.STDOUT,
-                                         start_new_session=True)
+                                         start_new_session=self.detached)
         try:
             self._record(self._process.pid)
             if not self._wait_ready(self.running):

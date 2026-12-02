@@ -4,9 +4,11 @@ import copy
 
 import pytest
 
+from arf.ledger import FileLedger
+from arf.service import LedgerService
 from arf.ui import case
 from arf.ui.record import Record
-from helpers import (COORD, OWNER, W1, claimed, decided, even_drafts, frozen_run, open_branch,
+from helpers import (COORD, OWNER, W1, Clock, claimed, decided, even_drafts, frozen_run, open_branch,
                      review_run, submitted, toy_run)
 from make_demo import verified_run
 
@@ -272,6 +274,25 @@ def test_a_decision_names_the_event_that_recorded_it(svc):
         assert (event["kind"], event["op"], event["id"]) == ("Decision", "create", d["id"])
 
 
+def test_the_wall_clock_runs_from_the_cases_own_start(tmp_path, registry, packs_root):
+    """The scoring target the case shares was made by an earlier case, and
+    that does not lengthen it."""
+    clock = Clock()
+    svc = LedgerService(FileLedger(tmp_path / "timed", clock=clock), registry,
+                        project_dir=packs_root.parent)
+    first = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", decided("start the run"))
+    clock.now += 1000
+    second = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", decided("start another"))
+    assert second["target_id"] == first["target_id"]
+    clock.now += 5
+    svc.log_message(second["run_id"], "owner", "main-session", b"Find a small integer.")
+    clock.now += 60
+    svc.log_message(first["run_id"], "owner", "main-session", b"And here.")
+    c, _ = case_of(svc, second["run_id"])
+    assert c["cost"]["wall_clock_s"] == 5
+    assert case_of(svc, first["run_id"])[0]["cost"]["wall_clock_s"] == 1065
+
+
 def test_decisions_come_in_order_and_belong_to_the_run(svc):
     first = review_run(svc)
     other = svc.start_run(OWNER, "toy-pack", "smoke", "checkpoint", decided("start another"))
@@ -416,6 +437,7 @@ def test_events_of_one_run_only(svc):
 def test_run_ids_follow_the_record_an_event_changed(svc):
     first = review_run(svc)
     second, attempt = verified_run(svc)
+    svc.record_usage(second, "worker-1", "worker", {"input": 10, "output": 2}, 1.0, attempt)
     rec = record_of(svc)
     ledger = rec.ledger
     target = ledger.get("Run", first)["scoring_target_id"]
@@ -429,8 +451,8 @@ def test_run_ids_follow_the_record_an_event_changed(svc):
     assert case.run_ids(ledger, draft) == {first, second}
     freeze = next(e for e in rec.events if e["op"] == "freeze_checker")
     assert case.run_ids(ledger, freeze) == {first, second}
-    usage = next(e for e in rec.events if e["kind"] == "Usage") if ledger.query("Usage") else None
-    assert usage is None  # neither run recorded usage
+    usage = next(e for e in rec.events if e["kind"] == "Usage")
+    assert case.run_ids(ledger, usage) == {second}
     for kind in ("Artifact", "CheckRun", "Review", "Message", "Decision"):
         event = next(e for e in reversed(rec.events) if e["kind"] == kind)
         owner = ledger.get(kind, event["id"])

@@ -1,8 +1,12 @@
 """(UI) The HTTP server: its routes, its refusals and the `arf-ui` command."""
 import http.client
 import json
+import os
 import re
+import signal
 import socket
+import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 
@@ -33,6 +37,7 @@ def running(project):
         finally:
             conn.close()
 
+    get.project_port = port
     try:
         yield get
     finally:
@@ -129,8 +134,10 @@ def test_paths_outside_static_are_refused(ui):
         assert ui(p)[0] == 404
 
 
-def test_static_files_have_a_type_by_suffix(ui):
-    from arf.ui.server import STATIC
+def test_static_files_have_a_type_by_suffix(ui, tmp_path, monkeypatch):
+    STATIC = tmp_path / "static"
+    STATIC.mkdir()
+    monkeypatch.setattr(server, "STATIC", STATIC)
     for name, kind in (("a.css", "text/css"), ("a.js", "text/javascript"),
                        ("a.woff2", "font/woff2"), ("a.txt", "text/plain"),
                        ("a.html", "text/html")):
@@ -169,6 +176,24 @@ def test_a_foreign_host_is_refused(ui):
 def test_other_methods_are_refused(ui):
     for method in ("POST", "PUT", "DELETE", "PATCH", "HEAD"):
         assert ui("/api/cases", method=method)[0] == 405
+
+
+def test_a_refusal_closes_the_connection(ui):
+    """A refused request's body is never read, so nothing after it is taken
+    for a request."""
+    port = ui.project_port
+    for request in (b"POST /api/cases HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 34\r\n\r\n"
+                    b"GET /api/cases HTTP/1.1\r\nHost: x\r\n\r\n",
+                    b"GET /api/cases HTTP/1.1\r\nHost: evil.example\r\n\r\n"):
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+            s.sendall(request)
+            answer = b""
+            while chunk := s.recv(65536):  # ends when the server closes
+                answer += chunk
+        assert answer.count(b"HTTP/1.1 ") == 1
+        assert b"\r\nConnection: close\r\n" in answer
+    status, headers, _ = ui("/api/cases")
+    assert status == 200 and headers.get("Connection") is None
 
 
 def test_every_response_says_not_to_store_or_sniff(ui):
@@ -260,6 +285,15 @@ def test_no_response_holds_the_client_secret(tmp_path):
     assert all(secret.encode() not in body for body in bodies)
 
 
+@needs_cyoda
+def test_the_first_answer_about_the_project_says_its_instance_runs(tmp_path):
+    root = tmp_path / "demo"
+    make_demo(root, store="cyoda")
+    with running(UiProject(root)) as get:
+        first = as_json(get("/api/project")[2])
+    assert first["instance"] == "running" and first["last_seq"] > 0
+
+
 def test_a_project_without_a_record_answers(tmp_path):
     root = tmp_path / "empty"
     root.mkdir()
@@ -323,3 +357,87 @@ def test_main_names_a_port_that_is_taken(demo, capsys, monkeypatch):
     captured = capsys.readouterr()
     assert str(port) in captured.err and captured.err.count("\n") == 1
     assert captured.out == "" and len(watch.closed) == 1 and watch.opened == []
+
+
+@pytest.mark.parametrize("port", ["70000", "-1", "65536"])
+def test_main_names_a_port_that_is_no_port(demo, capsys, monkeypatch, port):
+    root, _ = demo
+    watch = Watch(monkeypatch)
+    assert server.main(["--project", str(root), "--port", port, "--no-open"]) == 2
+    captured = capsys.readouterr()
+    assert port in captured.err and "65535" in captured.err and captured.err.count("\n") == 1
+    assert captured.out == "" and watch.opened == []
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_to_end_closes_the_project(demo, monkeypatch, sig):
+    root, _ = demo
+    watch = Watch(monkeypatch)
+    before = signal.getsignal(sig)
+
+    def signalled(self, *a, **k):
+        signal.getsignal(sig)(sig, None)  # what the signal's arrival runs
+        raise AssertionError("the signal did not end the serving")
+    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", signalled)
+    assert server.main(["--project", str(root), "--no-open"]) == 0
+    assert len(watch.closed) == 1
+    assert signal.getsignal(sig) is before
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_the_command_exits_cleanly_on_a_signal_to_end(demo, sig):
+    root, _ = demo
+    command = [sys.executable, "-c", "import sys; from arf.ui.server import main; sys.exit(main())",
+               "--project", str(root), "--no-open"]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        url = process.stdout.readline().split()[-1]
+        port = int(url.rstrip("/").rsplit(":", 1)[1])
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/api/cases")
+        response = conn.getresponse()
+        assert response.status == 200 and response.read()
+        conn.close()
+        process.send_signal(sig)
+        out, err = process.communicate(timeout=20)
+    finally:
+        process.kill()
+        process.wait()
+    assert process.returncode == 0 and err == ""
+
+
+class Served:
+    """Keeps the server `main` makes, so a test can look at its lock."""
+    def __init__(self, monkeypatch):
+        self.httpd = None
+        serve = server.serve
+
+        def keeping(*args, **kwargs):
+            self.httpd = serve(*args, **kwargs)
+            return self.httpd
+        monkeypatch.setattr(server, "serve", keeping)
+
+
+def test_main_closes_the_project_under_the_servers_lock(demo, monkeypatch):
+    root, _ = demo
+    served = Served(monkeypatch)
+    held = []
+    monkeypatch.setattr(UiProject, "close", lambda p: held.append(served.httpd.lock.locked()))
+    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever",
+                        lambda self, *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert server.main(["--project", str(root), "--no-open"]) == 0
+    assert held == [True]
+
+
+def test_main_closes_the_project_anyway_when_the_lock_is_not_freed(demo, monkeypatch):
+    root, _ = demo
+    served = Served(monkeypatch)
+    watch = Watch(monkeypatch)
+    monkeypatch.setattr(server, "CLOSE_WAIT_S", 0.05)
+
+    def interrupt(self, *a, **k):
+        self.lock.acquire()  # a request is using the project and does not finish
+        raise KeyboardInterrupt
+    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", interrupt)
+    assert server.main(["--project", str(root), "--no-open"]) == 0
+    assert len(watch.closed) == 1 and served.httpd.lock.locked()

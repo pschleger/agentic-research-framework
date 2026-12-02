@@ -169,13 +169,15 @@ def _cost(record: Record, run: dict, facts: "_Facts") -> dict:
         for kind, count in u["tokens"].items():
             agent["tokens"][kind] = agent["tokens"].get(kind, 0) + count
         agent["wall_clock_s"] += u.get("wall_clock_s", 0.0)
+    # From the run's own start: a scoring target it shares was created before.
     belongs = _belonging(record.ledger)
-    times = [_seconds(e["at"]) for e in record.events if run["id"] in belongs(e)]
+    started = _seconds(facts.at(run["id"]))
+    last = max(_seconds(e["at"]) for e in record.events if run["id"] in belongs(e))
     return {"by_role": {role: {**by_type, "wall_clock_s": figs["wall_clock_s"][role]}
                         for role, by_type in figs["tokens"].items()},
             "by_agent": list(agents.values()),
             "agent_time_s": sum(figs["wall_clock_s"].values()),
-            "wall_clock_s": round(max(times) - min(times)) if times else 0}
+            "wall_clock_s": round(last - started)}
 
 
 def _seconds(at: str) -> float:

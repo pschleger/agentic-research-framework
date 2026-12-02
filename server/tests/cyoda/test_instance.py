@@ -499,9 +499,20 @@ def test_a_released_instance_keeps_running_and_can_be_adopted(tmp_path):
             os.kill(pid, signal.SIGKILL)
 
 
-def test_the_process_it_launches_is_outside_the_callers_process_group(tmp_path):
-    """A SIGINT sent to the terminal's foreground group does not reach it."""
+def test_the_process_it_launches_is_in_the_callers_process_group(tmp_path):
     instance = fresh_instance(tmp_path)
+    try:
+        instance.provision()
+        assert instance.launched
+        pid = json.loads(instance.pid_path.read_text())["pid"]
+        assert os.getpgid(pid) == os.getpgrp()
+    finally:
+        instance.stop()
+
+
+def test_a_detached_instance_is_outside_the_callers_process_group(tmp_path):
+    """A SIGINT sent to the terminal's foreground group does not reach it."""
+    instance = CyodaInstance(tmp_path, shutil.which("cyoda"), *free_ports(3), detached=True)
     try:
         instance.provision()
         assert instance.launched
@@ -509,3 +520,21 @@ def test_the_process_it_launches_is_outside_the_callers_process_group(tmp_path):
         assert os.getpgid(pid) != os.getpgrp()
     finally:
         instance.stop()
+
+
+def test_a_start_that_replaces_nothing_leaves_the_recorded_process_and_launches_none(
+        tmp_path, monkeypatch):
+    instance = fresh_instance(tmp_path)
+    other = subprocess.Popen(["sleep", "60"])
+    try:
+        record_process(instance, other.pid, ports=free_ports(3))
+        launched = []
+        monkeypatch.setattr(instance_module.subprocess, "Popen",
+                            lambda *a, **k: launched.append(a))
+        with pytest.raises(RuntimeError, match="left running"):
+            instance.start(replace=False)
+        assert launched == [] and other.poll() is None and not instance.running()
+        assert json.loads(instance.pid_path.read_text())["pid"] == other.pid
+    finally:
+        other.kill()
+        other.wait()
