@@ -56,6 +56,14 @@ def _agents_at_work(ledger, attempts: list[dict]) -> int:
     return len(agents)
 
 
+def best_of(ledger, run: dict, pack: Pack | None) -> dict[str, dict]:
+    """The best verified result per instance: as fixed at the end for an ended
+    run, as the ledger stands for an open one, none without the pack."""
+    if run["state"] == "ended":
+        return run["final_best"]
+    return figures.best(ledger, run, pack) if pack else {}
+
+
 def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
     """One case as the overview shows it."""
     ledger = record.ledger
@@ -70,7 +78,7 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
             ended_at = event["at"]
     attempts = ledger.query("Attempt", run_id=run["id"])
     counts = {s: sum(1 for a in attempts if a["state"] == s) for s in ATTEMPT_STATES}
-    best = run["final_best"] if ended else (figures.best(ledger, run, pack) if pack else {})
+    best = best_of(ledger, run, pack)
     if ended:
         score, covered, instances = run["final_score"], run["covered"], run["instances"]
     elif pack:
