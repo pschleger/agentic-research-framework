@@ -12,7 +12,7 @@ export function render(root, cases, project) {
   const { running, completed } = cases;
   root.append(el("header", { class: "page-head" },
     el("h1", {}, project.name),
-    el("p", { class: "path mono" }, project.path)));
+    el("p", { class: "project-path mono" }, project.path)));
   if (!project.record) {
     root.append(empty("This project has no record yet.",
                       "Start a run with ", el("code", {}, "/arf:run"),

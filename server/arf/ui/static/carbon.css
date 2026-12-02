@@ -29,13 +29,13 @@
   --dead-fill: #525252; --dead-ink: #ffffff;
   --known-fill: #e8daff; --known-ink: #6929c4;
   --error-fill: #fff1f1; --error-line: #da1e28;
-  /* the attempts strip: each at 3:1 or more on a layer */
-  --strip-accepted: #0e6027; --strip-verified: #24a148;
-  --strip-in-review: #0043ce; --strip-candidate: #4589ff;
-  --strip-open: #8d8d8d; --strip-refuted: #da1e28; --strip-known: #8a3ffc; --strip-dead: #525252;
+  /* the attempts strip: each at 3:1 or more on a layer and on its hover */
+  --strip-accepted: #044317; --strip-verified: #198038;
+  --strip-in-review: #002d9c; --strip-candidate: #0f62fe;
+  --strip-open: #6f6f6f; --strip-refuted: #da1e28; --strip-known: #8a3ffc; --strip-dead: #393939;
   /* the chain's mark for what holds, and the kinds of token (Carbon's categorical colours) */
   --chain-ok: #198038;
-  --kind-input: #6929c4; --kind-cache-read: #1192e8; --kind-cache-creation: #005d5d; --kind-output: #9f1853;
+  --kind-input: #6929c4; --kind-cache-read: #0072c3; --kind-cache-creation: #005d5d; --kind-output: #9f1853;
   /* the header bar */
   --shell: #161616; --shell-text: #c6c6c6; --shell-current: #ffffff; --shell-hover: #2c2c2c;
   --shell-line: #4589ff; --shell-ok: #42be65; --shell-bad: #ff8389; --shell-idle: #a8a8a8;
@@ -73,10 +73,10 @@ main:focus { outline: none; }
 .shell :focus-visible { outline-color: var(--shell-current); }
 .shell a { display: flex; align-items: center; color: var(--shell-text); text-decoration: none;
   transition: background-color var(--quick), color var(--quick); }
-.shell .product { font-weight: 600; color: var(--background); padding-right: 32px; }
+.shell .product { font-weight: 600; color: var(--shell-current); padding-right: 32px; }
 .shell nav { display: flex; }
 .shell nav a { padding: 0 16px; }
-.shell nav a:hover { background: var(--shell-hover); color: var(--background); }
+.shell nav a:hover { background: var(--shell-hover); color: var(--shell-current); }
 .shell nav a[aria-current] { color: var(--shell-current); box-shadow: inset 0 -3px 0 var(--shell-line); }
 .status { margin-left: auto; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; }
@@ -100,7 +100,7 @@ main:focus { outline: none; }
 /* ---- page headings ---- */
 .page-head { padding-top: 32px; }
 h1 { font: 300 32px/40px var(--sans); letter-spacing: 0; overflow-wrap: anywhere; }
-.path { margin-top: 4px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.project-path { margin-top: 4px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .lede { margin-top: 16px; max-width: 72ch; font-size: 16px; line-height: 24px; letter-spacing: 0; }
 main > .lede:first-child { padding-top: 32px; }
 h2 { font: 400 20px/28px var(--sans); letter-spacing: 0; margin: 40px 0 16px; }
@@ -219,7 +219,7 @@ tr.opens:has(.row-link:focus-visible) { outline: 2px solid var(--focus); outline
 .row-link:hover, tr.opens:hover .row-link { color: var(--text-primary); text-decoration: underline; }
 /* Where the card or the row shows the focus of its link, the link does not. */
 @supports selector(:has(a)) {
-  .card-link, .row-link:focus-visible { outline: none; }
+  .card-link:focus-visible, .row-link:focus-visible { outline: none; }
 }
 
 /* ---- the case page: header, sections and the row of links to them ---- */
