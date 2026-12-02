@@ -57,7 +57,7 @@ export function cost(view) {
       `${c.cost.by_agent.length} ${c.cost.by_agent.length === 1 ? "agent" : "agents"} · ` : null,
     `wall-clock time ${duration(c.cost.wall_clock_s)}.`, open ? ` ${NOT_YET}` : null);
   if (!roles.length) {
-    return [head, el("p", { class: "none" }, "No usage is recorded for this case yet."), times];
+    return [head, times, el("p", { class: "none" }, "No usage is recorded for this case yet.")];
   }
   const kinds = kindsOf(c);
   const most = Math.max(...roles.map(([, by]) => total(by, kinds)));
@@ -68,13 +68,13 @@ export function cost(view) {
     roles.map(([role, by]) => [plain(role), bar(by, kinds, most),
                                ...kinds.map((k) => number(by[k] ?? 0)),
                                number(total(by, kinds)), duration(by.wall_clock_s)]),
-    "Tokens by role");
+    "Tokens by role", "cost-by-role");
   const byAgent = table(
     [{ label: "Agent" }, { label: "Role" }, ...kinds.map((k) => ({ label: plain(k), num: true })),
      { label: "Total", num: true }, { label: "Agent time", num: true }],
     c.cost.by_agent.map((a) => [a.agent_id, plain(a.role),
                                 ...kinds.map((k) => number(a.tokens[k] ?? 0)),
                                 number(total(a.tokens, kinds)), duration(a.wall_clock_s)]),
-    "Tokens by agent");
+    "Tokens by agent", "cost-by-agent");
   return [head, times, el("h3", {}, "By role"), byRole, el("h3", {}, "By agent"), byAgent];
 }

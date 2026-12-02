@@ -4,7 +4,8 @@
 // has chosen on the page (the attempt in Evidence, the grouping of Path, what
 // is opened, the older events loaded) is kept here across renders.
 
-import { DASH, add, el, figure, icon, number, seconds, since, strip, tag, tokens, duration } from "./dom.js";
+import { DASH, add, el, figure, icon, number, rescroll, scrollsOf, seconds, since, strip, tag, tokens,
+         duration } from "./dom.js";
 import { result } from "./case-result.js";
 import { evidence } from "./case-evidence.js";
 import { path } from "./case-path.js";
@@ -21,14 +22,26 @@ const MISSING_PACK = "This case's pack copy is missing, so instance parameters a
 
 // ---- what is kept across renders ------------------------------------------------
 
-const kept = { id: null };
+// The choices on the case last shown. Each case has its own, so what is still
+// being loaded for a case left behind never reaches the next one. `view` is
+// the case's last render.
+let kept = { id: null };
 
 function choices(id) {
   if (kept.id !== id) {
-    Object.assign(kept, { id, selected: null, grouping: "instance", timelines: new Set(),
-                          opened: new Set(), events: new Map(), more: false, arrived: true });
+    kept = { id, selected: null, grouping: "instance", timelines: new Set(), opened: new Set(),
+             events: new Map(), more: false, arrived: true, view: null };
   }
   return kept;
+}
+
+// The place a hash names; nothing when it is not valid percent-encoding.
+function named(hash) {
+  try {
+    return decodeURIComponent(hash.slice(1));
+  } catch {
+    return "";
+  }
 }
 
 // Take a page of the run's events into the events known. A page that does not
@@ -85,7 +98,11 @@ export function render(root, c) {
   const at = places(c, ui);
   const sections = {};
   const view = {
-    c, ui,
+    c, ui, sections,
+    // Whether this case is still the one on the page.
+    shown() {
+      return kept === ui && ui.view.sections.record.isConnected;
+    },
     // A record's ID as a link to where the page shows it, or as text when the
     // page does not show it or `here` is that place.
     ref(id, here) {
@@ -98,13 +115,17 @@ export function render(root, c) {
     seq(seq) {
       return el("a", { class: "mono", href: `#event-${seq}` }, seq);
     },
-    // Build the named sections again in place, keeping the focus.
+    // Build the named sections of the case's last render again in place,
+    // keeping the focus and the scroll of what scrolls inside them.
     draw(...names) {
+      const live = ui.view;
       const focused = document.activeElement?.id;
       for (const name of names) {
         const [, , build] = SECTIONS.find(([id]) => id === name);
-        sections[name].replaceChildren();
-        add(sections[name], build(view));
+        const scrolls = scrollsOf(live.sections[name]);
+        live.sections[name].replaceChildren();
+        add(live.sections[name], build(live));
+        rescroll(scrolls);
       }
       if (focused && document.activeElement?.id !== focused) {
         document.getElementById(focused)?.focus({ preventScroll: true });
@@ -116,8 +137,9 @@ export function render(root, c) {
       ui.selected = attemptId;
       view.draw("result", "evidence", "path");
       if (move) {
-        sections.evidence.scrollIntoView();
-        sections.evidence.querySelector("h2").focus({ preventScroll: true });
+        const shown = ui.view.sections.evidence;
+        shown.scrollIntoView();
+        shown.querySelector("h2").focus({ preventScroll: true });
       }
     },
   };
@@ -137,6 +159,7 @@ export function render(root, c) {
     reveal(view, link.hash);
   });
   root.append(page);
+  ui.view = view;
   const arrived = ui.arrived;
   ui.arrived = false;
   requestAnimationFrame(() => {
@@ -177,27 +200,31 @@ function tabs(c) {
 
 // ---- following the page --------------------------------------------------------------
 
-// Go to the place `hash` names. An event older than those loaded is loaded
-// first, page by page.
+// Go to the place `hash` names, with the focus on the toggle of a row gone
+// to. An event older than those loaded is loaded first, page by page, for as
+// long as the case stays on the page.
 async function reveal(view, hash) {
-  const id = decodeURIComponent(hash.slice(1));
+  const id = named(hash);
+  if (!id) return;
   const wanted = /^event-(\d+)$/.exec(id);
   if (wanted && !document.getElementById(id)) {
     const before = view.ui.events.size;
-    while (view.ui.more && Math.min(...view.ui.events.keys()) > Number(wanted[1])) {
+    while (view.shown() && view.ui.more &&
+           Math.min(...view.ui.events.keys()) > Number(wanted[1])) {
       try {
         await older(view);
       } catch {
         break;  // the shell's poll says that the server does not answer
       }
     }
-    if (view.ui.id !== view.c.summary.id) return;  // another case is shown by now
+    if (!view.shown()) return;  // another page is shown by now
     if (view.ui.events.size !== before) view.draw("record");
   }
   const place = document.getElementById(id);
   if (!place) return;
   if (location.hash !== hash) history.pushState(null, "", hash);
   place.scrollIntoView();
+  if (place.matches("tr")) place.querySelector("button.toggle")?.focus({ preventScroll: true });
   mark();
 }
 
@@ -220,11 +247,12 @@ function mark() {
     if (a.hash === `#${current}`) a.setAttribute("aria-current", "location");
     else a.removeAttribute("aria-current");
   }
-  const named = location.hash ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
+  const id = named(location.hash);
+  const place = id ? document.getElementById(id) : null;
   for (const node of document.querySelectorAll(".case .at")) {
-    if (node !== named) node.classList.remove("at");
+    if (node !== place) node.classList.remove("at");
   }
-  if (named?.closest(".case") && named.matches("tr")) named.classList.add("at");
+  if (place?.closest(".case") && place.matches("tr")) place.classList.add("at");
 }
 
 let waiting = false;

@@ -2,44 +2,14 @@
 // router over the page's paths, the banners, and the poll that re-renders the
 // view when the record grows.
 
-import { el, add, ago, duration, icon, seconds } from "./dom.js";
+import { api, RequestFailed } from "./api.js";
+import { el, add, ago, duration, icon, rescroll, scrollsOf, seconds } from "./dom.js";
 import * as overview from "./overview.js";
 import * as casePage from "./case.js";
 
 const POLL_MS = 2000;
 const RECONNECTING = "Reconnecting to the project's record…";
 const NOT_SHOWN = "This page could not be shown.";
-
-// ---- requests ------------------------------------------------------------------
-
-export class RequestFailed extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-// The JSON at `path`. A request the server refuses or does not answer throws
-// RequestFailed with the server's own message when it gave one.
-export async function api(path) {
-  let response;
-  try {
-    response = await fetch(path, { headers: { Accept: "application/json" } });
-  } catch {
-    throw new RequestFailed(0, "The server does not answer. Start it again with arf-ui.");
-  }
-  let body = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
-  }
-  if (!response.ok) {
-    throw new RequestFailed(response.status,
-      body?.error ?? `The server answered with HTTP status ${response.status}.`);
-  }
-  return body;
-}
 
 // ---- views -----------------------------------------------------------------------
 
@@ -278,6 +248,7 @@ async function show({ arrived = false } = {}) {
     }
     const focused = focusOf(main);
     const place = state.arrived ? null : placeOf(main);
+    const scrolls = state.arrived ? [] : scrollsOf(main);
     main.removeAttribute("aria-busy");
     main.replaceChildren(view);
     state.broken = false;
@@ -288,6 +259,7 @@ async function show({ arrived = false } = {}) {
       main.focus({ preventScroll: true });
     } else {
       refocus(main, focused);
+      rescroll(scrolls);
       replace(place);
     }
   } catch (error) {

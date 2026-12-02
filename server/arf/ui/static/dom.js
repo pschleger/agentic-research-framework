@@ -165,8 +165,9 @@ const SORTS = { ascending: "arrow-up", descending: "arrow-down", other: "arrow-d
 // `cls` are the row's own, and a row with `href` or `button` acts when
 // clicked anywhere, as the link to `href` in its cells or the `button` does:
 // those are the way in for the keyboard and for screen readers. `caption`
-// names the table to assistive technology.
-export function table(columns, rows, caption) {
+// names the table to assistive technology; `id` names the box the table
+// scrolls in, so a render keeps its scroll.
+export function table(columns, rows, caption, id) {
   const head = el("tr", {}, columns.map((c) => {
     const th = el("th", { scope: "col", class: c.num ? "num" : null,
                           "aria-sort": c.onSort ? c.sort ?? "none" : null });
@@ -188,7 +189,7 @@ export function table(columns, rows, caption) {
     }
     body.append(tr);
   }
-  return el("div", { class: "table-wrap" },
+  return el("div", { class: "table-wrap", id },
             el("table", {}, caption ? el("caption", {}, caption) : null,
                el("thead", {}, head), body));
 }
@@ -202,6 +203,27 @@ export function whenRowClicked(tr, act) {
     if (event.target.closest("a, button") || String(window.getSelection())) return;
     act();
   });
+}
+
+// How far each named box in `root` that scrolls on its own (a `pre`, a
+// table's box) is scrolled: what `rescroll` gives back to the boxes of the
+// same names after a render.
+export function scrollsOf(root) {
+  const scrolls = [];
+  for (const node of root.querySelectorAll("pre[id], .table-wrap[id]")) {
+    if (node.scrollTop || node.scrollLeft) scrolls.push([node.id, node.scrollTop, node.scrollLeft]);
+  }
+  return scrolls;
+}
+
+export function rescroll(scrolls) {
+  for (const [id, top, left] of scrolls) {
+    const node = document.getElementById(id);
+    if (node) {
+      node.scrollTop = top;
+      node.scrollLeft = left;
+    }
+  }
 }
 
 // ---- formatters ----------------------------------------------------------------

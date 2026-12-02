@@ -30,5 +30,5 @@ export function decisions(view) {
   }
   const columns = [{ label: "Time" }, { label: "Question" }, { label: "Answer" },
                    { label: "Action" }, { label: "Subject" }, { label: "Decision" }];
-  return [head, table(columns, rows, "Decisions of the case")];
+  return [head, table(columns, rows, "Decisions of the case", "decisions-table")];
 }

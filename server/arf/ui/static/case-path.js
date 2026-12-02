@@ -68,8 +68,9 @@ function attemptRows(view, a, columns) {
     detail.hidden = !now;
     if (now && !detail.firstChild.firstChild) detail.firstChild.append(timeline(view, a));
   });
-  const spent = a.ended_at ? duration(seconds(a.started_at, a.ended_at))
-                           : [since(a.started_at), " so far"];
+  // An attempt that did not end before its case did took until the case ended.
+  const end = a.ended_at ?? (c.summary.state === "ended" ? c.summary.ended_at : null);
+  const spent = end ? duration(seconds(a.started_at, end)) : [since(a.started_at), " so far"];
   const cells = {
     toggle,
     state: tag(a.state),
@@ -104,7 +105,7 @@ function attemptsTable(view, target, attempts) {
          el("span", { class: grouping === "instance" ? "mono" : null }, label),
          el("span", { class: "meta" }, counts(group)))),
     group.map((a) => attemptRows(view, a, columns))));
-  return el("div", { class: "table-wrap" },
+  return el("div", { class: "table-wrap", id: `attempts-${target.id}` },
     el("table", { class: "path" }, el("caption", {}, `Attempts on ${target.id}`),
        el("thead", {}, head), bodies));
 }

@@ -244,8 +244,8 @@ pre.candidate { white-space: pre; }
 .ghost { height: 32px; padding: 0 16px; border: 0; background: transparent; color: var(--link);
   font: 400 14px/18px var(--sans); letter-spacing: .16px; white-space: nowrap; cursor: pointer;
   transition: background-color var(--quick), color var(--quick); }
-.ghost:hover { background: var(--layer-hover); color: var(--link-hover); }
-.ghost:disabled { color: var(--text-secondary); cursor: default; }
+.ghost:not([aria-disabled="true"]):hover { background: var(--layer-hover); color: var(--link-hover); }
+.ghost:disabled, .ghost[aria-disabled="true"] { color: var(--text-secondary); cursor: default; }
 .ghost[aria-current] { color: var(--text-primary); font-weight: 600; }
 td .ghost { margin: -6px -16px; }
 tr.opens:hover .ghost:hover { background: var(--layer-accent-hover); }

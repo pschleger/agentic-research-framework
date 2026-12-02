@@ -69,5 +69,5 @@ export function result(view) {
   const columns = [{ label: "Instance" }, { label: "Parameters" },
                    { label: r.score_name ?? "Score", num: true }, { label: "State" },
                    { label: "Attempt" }, { label: "Route" }, { label: "Evidence" }];
-  return [...head, table(columns, rows, "The best verified result of each instance")];
+  return [...head, table(columns, rows, "The best verified result of each instance", "result-table")];
 }
