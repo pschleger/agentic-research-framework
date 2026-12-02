@@ -110,6 +110,7 @@ class Pack:
         review = manifest.get("review", {})
         self.required_reviews: int = review.get("required", 0)
         self.reproduce: list[str] | None = review.get("reproduce")
+        self.per_instance: str = manifest["score"]["per_instance"]
         self.aggregate: str = manifest["score"]["aggregate"]
         self.better: str = manifest["score"]["better"]
         self.baseline_rev: str = str(manifest.get("baseline", {}).get("revision", ""))

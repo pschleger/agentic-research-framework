@@ -20,11 +20,12 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from . import figures
 from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
 from .ledger import guards
-from .pack import (Branch, Pack, PackError, aggregate, load_branch, load_pack, placeholders,
+from .pack import (Branch, Pack, PackError, load_branch, load_pack, placeholders,
                    tree_hash)
 from .report import write as write_report
 from .selftest import run_fixtures
@@ -475,22 +476,13 @@ class LedgerService:
         }
 
     def _score(self, run: dict[str, Any], best: dict[str, dict]) -> float | None:
-        """The pack's aggregate over the best score per instance; None when
-        no instance has one."""
-        scores = [held["score"] for held in best.values()]
-        if not scores:
-            return None
-        return aggregate(self._run_pack(run).aggregate, scores)
+        return figures.score(self._run_pack(run), best)
 
     def _coverage(self, run: dict[str, Any], best: dict[str, dict]) -> dict[str, int]:
-        """How much of the run's tier a score covers: the instances with a
-        verified result, and the instances in the tier."""
-        return {"covered": len(best),
-                "instances": len(self._run_pack(run).instances(run["tier"]))}
+        return figures.coverage(self._run_pack(run), run, best)
 
     def _best(self, run: dict[str, Any]) -> dict[str, dict]:
-        """The best verified score per instance on the run's scoring target."""
-        return guards.best_verified(self.ledger, run, self._run_pack(run).better == "lower")
+        return figures.best(self.ledger, run, self._run_pack(run))
 
     @tool("coordinator", "referee")
     def query(self, actor: Actor, kind: str, fields: list[str],
@@ -655,14 +647,7 @@ class LedgerService:
     @tool("coordinator", "human_owner")
     def usage(self, actor: Actor, run_id: str) -> dict:
         self._get("Run", run_id)
-        tokens: dict[str, dict[str, int]] = {}
-        wall: dict[str, float] = {}
-        for u in self.ledger.query("Usage", run_id=run_id):
-            by_type = tokens.setdefault(u["role"], {})
-            for kind, count in u["tokens"].items():
-                by_type[kind] = by_type.get(kind, 0) + count
-            wall[u["role"]] = wall.get(u["role"], 0.0) + u.get("wall_clock_s", 0.0)
-        return {"tokens": tokens, "wall_clock_s": wall}
+        return figures.usage(self.ledger, run_id)
 
     # ---- worker -------------------------------------------------------
     @tool("worker", changes="attempt_id")
