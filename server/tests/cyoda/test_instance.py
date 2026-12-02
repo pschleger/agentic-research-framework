@@ -491,6 +491,12 @@ def test_a_released_instance_keeps_running_and_can_be_adopted(tmp_path):
         b.start()
         assert not b.launched and json.loads(b.pid_path.read_text())["pid"] == pid
         b.stop()
+        # The process was this test's child through `a`, which let go of it
+        # without waiting: collect it, as its starter's exit would.
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
         assert process_info(pid) is None
     finally:
         for instance in (a, b):
