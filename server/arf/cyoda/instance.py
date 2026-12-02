@@ -205,7 +205,8 @@ class CyodaInstance:
         self._log = self.log_path.open("ab")
         self._process = subprocess.Popen([self.binary], env=self._environment(),
                                          cwd=self.cyoda_dir, stdin=subprocess.DEVNULL,
-                                         stdout=self._log, stderr=subprocess.STDOUT)
+                                         stdout=self._log, stderr=subprocess.STDOUT,
+                                         start_new_session=True)
         try:
             self._record(self._process.pid)
             if not self._wait_ready(self.running):

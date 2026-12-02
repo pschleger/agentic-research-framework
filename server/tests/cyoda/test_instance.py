@@ -497,3 +497,15 @@ def test_a_released_instance_keeps_running_and_can_be_adopted(tmp_path):
                 instance.stop()
         if pid is not None and process_info(pid) is not None:
             os.kill(pid, signal.SIGKILL)
+
+
+def test_the_process_it_launches_is_outside_the_callers_process_group(tmp_path):
+    """A SIGINT sent to the terminal's foreground group does not reach it."""
+    instance = fresh_instance(tmp_path)
+    try:
+        instance.provision()
+        assert instance.launched
+        pid = json.loads(instance.pid_path.read_text())["pid"]
+        assert os.getpgid(pid) != os.getpgrp()
+    finally:
+        instance.stop()

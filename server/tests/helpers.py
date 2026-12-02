@@ -222,6 +222,10 @@ W3 = Actor("worker-3", "worker")
 
 
 def author_and_freeze(svc, run):
+    """Freeze the run's checker through the service, unless an earlier run on
+    the same target has."""
+    if run["checker_frozen"]:
+        return
     target = run["target_id"]
     assert svc.target_spec(CA1, target)["statement"]
     a = svc.submit_checker(CA1, target, toy_checker(svc), TOY_COMMAND)
