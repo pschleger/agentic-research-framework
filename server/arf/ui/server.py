@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from arf.cyoda.client import CyodaError
 from arf.ui import case, views
 from arf.ui.source import UiProject
 
@@ -29,7 +30,7 @@ LOOPBACK = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?", re.I)
 JSON = "application/json; charset=utf-8"
 EVENTS_LIMIT = 200
 HEAD_LIMIT = 100000
-NUMBER = re.compile(r"[0-9]+")
+NUMBER = re.compile(r"[0-9]{1,18}")
 
 
 class Refused(Exception):
@@ -50,8 +51,18 @@ def _number(query: dict, name: str, default: int | None = None) -> int | None:
     if not values:
         return default
     if not NUMBER.fullmatch(values[-1]):
-        raise Refused(400, f"{name} must be a whole number, not {values[-1]!r}")
+        raise Refused(400, f"{name} must be a whole number of at most 18 digits, not {values[-1]!r}")
     return int(values[-1])
+
+
+def _said(exc: Exception) -> str:
+    """What a response says of `exc`. Cyoda's own text is left out, since nothing
+    guarantees it holds no token or secret."""
+    if isinstance(exc, CyodaError):
+        reached = ("could not be reached" if exc.status == 0
+                   else f"answered with HTTP status {exc.status}")
+        return f"The project's Cyoda instance could not be read: it {reached}."
+    return str(exc) or type(exc).__name__
 
 
 def _encode(data: dict) -> bytes:
@@ -108,6 +119,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(404, f"there is nothing at {path}")
         except Refused as exc:
             self._json(exc.status, {"error": exc.message})
+        except ConnectionError:
+            pass  # the client has gone
+        except Exception as exc:
+            self._json(500, {"error": _said(exc)})
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _handle
 
@@ -157,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return project.record()
         except Exception as exc:
-            raise Refused(503, str(exc) or type(exc).__name__) from None
+            raise Refused(503, _said(exc)) from None
 
     @staticmethod
     def _artifact(project: UiProject, sha256: str, query: dict) -> tuple[int, str, bytes, dict]:

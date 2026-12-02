@@ -8,6 +8,7 @@ from contextlib import contextmanager
 
 import pytest
 
+from arf.cyoda.client import CyodaError
 from arf.ui import server
 from arf.ui.source import UiProject
 from helpers import needs_cyoda
@@ -186,6 +187,36 @@ def test_a_record_that_cannot_be_read_answers_503_and_serving_goes_on(ui):
     assert ui("/api/events")[0] == 503
     del ui.project.record
     assert ui("/api/cases")[0] == 200
+
+
+def test_cyodas_own_error_text_is_kept_out_of_a_response(ui):
+    def broken():
+        raise CyodaError(401, '{"detail": "secret-abc"}')
+    ui.project.record = broken
+    status, _, body = ui("/api/cases")
+    assert status == 503 and b"secret-abc" not in body
+    assert "401" in as_json(body)["error"] and "Cyoda" in as_json(body)["error"]
+    ui.project.record = lambda: (_ for _ in ()).throw(CyodaError(0, "refused"))
+    assert "could not be reached" in as_json(ui("/api/cases")[2])["error"]
+
+
+def test_a_number_of_thousands_of_digits_is_refused(ui):
+    assert ui("/api/events?after=" + "9" * 5000)[0] == 400
+    assert ui("/api/events?limit=" + "1" * 19)[0] == 400
+
+
+def test_an_unexpected_failure_answers_500_and_serving_goes_on(ui, capfd, monkeypatch):
+    def raising(*a, **k):
+        raise CyodaError(500, "secret-xyz")
+    monkeypatch.setattr(server.views, "cases", raising)
+    status, _, body = ui("/api/cases")
+    assert status == 500 and "error" in as_json(body) and b"secret-xyz" not in body
+    monkeypatch.setattr(server.case, "events", lambda *a, **k: 1 / 0)
+    status, _, body = ui("/api/events")
+    assert status == 500 and "error" in as_json(body)
+    monkeypatch.undo()
+    assert ui("/api/cases")[0] == 200
+    assert capfd.readouterr().err == ""
 
 
 def test_requests_are_answered_at_the_same_time(ui):
