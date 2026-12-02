@@ -15,8 +15,11 @@ VERDICTS = ("accepted", "unmet", "rejected_with_counterexample", "malformed", "a
 
 MODES = ("hands_on", "checkpoint", "autonomous")
 
+# A run is open until the owner ends it.
+RUN_STATES = ("open", "ended")
+
 KINDS = ("Run", "Target", "Attempt", "Artifact", "CheckRun", "Review", "Defect",
-         "Checker", "CheckerDraft", "Message", "Usage")
+         "Checker", "CheckerDraft", "Message", "Usage", "Decision")
 
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "Run": ("scoring_target_id", "scoring_target_version", "baseline_rev", "fixture_rev",
@@ -34,12 +37,17 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "Checker": ("pack", "target_id", "target_version", "sha256", "command", "authors"),
     "Message": ("run_id", "sender", "recipient", "content_sha256"),
     "Usage": ("run_id", "agent_id", "role", "tokens"),
+    # A decision of the owner's: the question put to them, their answer in
+    # their own words, and the action taken on it.
+    "Decision": ("run_id", "action", "question", "answer"),
 }
 
 ATTEMPT_STATES = ("open", "candidate", "in_review", "verified", "accepted",
                   "refuted", "known", "closed", "expired")
 
-TARGET_STATES = ("proposed", "specified", "checker_frozen", "active", "retired")
+# A target is proposed until its checker is frozen. A branch target is active
+# once its checker is frozen and the human owner has approved it.
+TARGET_STATES = ("proposed", "checker_frozen", "active")
 
 
 @dataclass(frozen=True)
@@ -72,8 +80,8 @@ class Ledger(Protocol):
 
     def update(self, kind: str, entity_id: str, changes: dict[str, Any], actor: Actor) -> None:
         """Change fields that are not part of the acceptance evidence: a Run's
-        mode, an Attempt's review slots, and the claim text of a revision that
-        has no candidate yet."""
+        mode, and its state and final score when it ends; an Attempt's review
+        slots; and the claim text of a revision that has no candidate yet."""
 
     def get(self, kind: str, entity_id: str, revision: int | None = None) -> dict[str, Any]:
         """Return an entity. For Attempts, revision None means the current one."""
@@ -90,17 +98,15 @@ class Ledger(Protocol):
         """Freeze a CheckerDraft as the target's checker (human owner, once per
         target version) and return the Checker ID."""
 
-    def set_target_state(self, target_id: str, state: str, actor: Actor) -> None:
-        """Move a Target forward through its states."""
+    def check_freeze(self, target_id: str, authors: Iterable[str], actor: Actor) -> None:
+        """Raise GuardError unless `actor` may freeze, for the target, a
+        checker whose drafts are written by `authors`. Writes nothing."""
 
     def approve_target(self, target_id: str, actor: Actor) -> None:
         """Record the human owner's approval of a branch target."""
 
     def mark_reproduced(self, defect_id: str, actor: Actor) -> None:
         """Mark a Defect reproduced (service only)."""
-
-    def history(self, kind: str, entity_id: str) -> list[dict[str, Any]]:
-        """Return every event that touched an entity, oldest first."""
 
     def export(self) -> Iterable[dict[str, Any]]:
         """Yield every event in order. Replaying them must rebuild the same state."""

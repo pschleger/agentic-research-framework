@@ -1,0 +1,45 @@
+{
+  "version": "1.5",
+  "name": "target",
+  "desc": "Target states; a target moves forward only",
+  "initialState": "proposed",
+  "active": true,
+  "criterion": null,
+  "states": {
+    "proposed": {
+      "transitions": [
+        {
+          "name": "to_checker_frozen",
+          "next": "checker_frozen",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        },
+        {
+          "name": "to_active",
+          "next": "active",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        }
+      ]
+    },
+    "checker_frozen": {
+      "transitions": [
+        {
+          "name": "to_active",
+          "next": "active",
+          "manual": true,
+          "disabled": false,
+          "criterion": null,
+          "processors": []
+        }
+      ]
+    },
+    "active": {
+      "transitions": []
+    }
+  }
+}

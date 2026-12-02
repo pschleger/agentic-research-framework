@@ -1,0 +1,41 @@
+"""A run's figures from the ledger's records: the best verified result per
+instance, the score over them, how much of the tier they cover, and the
+usage. The ledger service and the browser UI both compute them here."""
+from __future__ import annotations
+
+from typing import Any
+
+from .ledger import guards
+from .pack import Pack, aggregate
+
+
+def best(view, run: dict[str, Any], pack: Pack) -> dict[str, dict]:
+    """The best verified score per instance on the run's scoring target."""
+    return guards.best_verified(view, run, pack.better == "lower")
+
+
+def score(pack: Pack, best: dict[str, dict]) -> float | None:
+    """The pack's aggregate over the best score per instance; None when no
+    instance has one."""
+    scores = [held["score"] for held in best.values()]
+    if not scores:
+        return None
+    return aggregate(pack.aggregate, scores)
+
+
+def coverage(pack: Pack, run: dict[str, Any], best: dict[str, dict]) -> dict[str, int]:
+    """How much of the run's tier a score covers: the instances with a
+    verified result, and the instances in the tier."""
+    return {"covered": len(best), "instances": len(pack.instances(run["tier"]))}
+
+
+def usage(view, run_id: str) -> dict:
+    """Tokens by role and type, and wall-clock seconds by role."""
+    tokens: dict[str, dict[str, int]] = {}
+    wall: dict[str, float] = {}
+    for u in view.query("Usage", run_id=run_id):
+        by_type = tokens.setdefault(u["role"], {})
+        for kind, count in u["tokens"].items():
+            by_type[kind] = by_type.get(kind, 0) + count
+        wall[u["role"]] = wall.get(u["role"], 0.0) + u.get("wall_clock_s", 0.0)
+    return {"tokens": tokens, "wall_clock_s": wall}

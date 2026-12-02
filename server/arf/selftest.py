@@ -26,6 +26,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .verifier import program_environment
+
 
 @dataclass(frozen=True)
 class CaseResult:
@@ -45,18 +47,17 @@ def run_program(case_dir: Path, command: list[str], timeout: float,
                 isolated: bool = False) -> tuple[int | None, dict | None, list[str]]:
     """Run `command` with the case's arguments. Return the exit code, the parsed
     output object, and any problems that kept either from being obtained.
-    `isolated` runs the program in an empty temporary directory with a minimal
-    environment, as the verifier runs a frozen checker; the command must then
-    name its program by absolute path."""
+    `isolated` runs the program in an empty temporary directory with the
+    environment the verifier gives a frozen checker."""
     case_dir = case_dir.resolve()
     spec = tomllib.loads((case_dir / "case.toml").read_text(encoding="utf-8"))
     args = [a.replace("{dir}", str(case_dir)) for a in spec["args"]]
     try:
         if isolated:
-            from .verifier import minimal_environment
             with tempfile.TemporaryDirectory(prefix="arf-selftest-") as tmp:
+                workdir = Path(tmp).resolve()
                 proc = subprocess.run(command + args, capture_output=True, timeout=timeout,
-                                      cwd=tmp, env=minimal_environment(),
+                                      cwd=workdir, env=program_environment(workdir),
                                       stdin=subprocess.DEVNULL)
         else:
             proc = subprocess.run(command + args, capture_output=True, timeout=timeout)
@@ -92,8 +93,7 @@ def run_case(case_dir: Path, command: list[str], timeout: float,
 
 def run_fixtures(fixtures_dir: Path, command: list[str], timeout: float = 60.0,
                  only: set[str] | None = None, isolated: bool = False) -> list[CaseResult]:
-    return [run_case(case, command, timeout, isolated)
-            for case in case_dirs(fixtures_dir, only)]
+    return [run_case(case, command, timeout, isolated) for case in case_dirs(fixtures_dir, only)]
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,0 +1,187 @@
+"""A project as the UI holds it: which store its record is in, the Cyoda
+instance that store needs, the record read from it, and the files in `.arf/`.
+
+Nothing here writes to the record or takes the ledger lock. The Cyoda instance
+is only started, never provisioned, and is stopped on close only when this
+object started it and no session serves the project. A process recorded as the
+project's instance is never signalled here, and while one lives nothing is
+launched beside it: two processes must not run on one data directory.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Callable
+
+from arf.cyoda.client import CyodaClient, CyodaError
+from arf.cyoda.instance import CyodaInstance
+from arf.inbox import served
+from arf.ledger import ChainError
+from arf.pack import Pack, PackError
+from arf.registry import PackRegistry
+from arf.ui.record import Record, cyoda_events, file_events
+
+REFRESH_S = 1.0
+HASH = re.compile(r"[0-9a-f]{64}")
+
+
+class UiProject:
+    def __init__(self, root: Path, clock: Callable[[], float] = time.time) -> None:
+        self.root = Path(root)
+        self.arf = self.root / ".arf"
+        self.clock = clock
+        self._record = Record.from_events([])
+        self._read_at: float | None = None
+        self._read_problem: str | None = None
+        self._reading: str | None = None  # how the last read from Cyoda went
+        self._instance: CyodaInstance | None = None
+        self._client: CyodaClient | None = None
+
+    # ---- what the project is -----------------------------------------------
+    def _store(self) -> str | None:
+        try:
+            return (self.arf / "store").read_text(encoding="utf-8").strip() or None
+        except OSError:
+            return None
+
+    def _missing(self, store: str | None) -> str | None:
+        """What a record in Cyoda needs and does not have, and what to do."""
+        if store != "cyoda":
+            return None
+        if shutil.which("cyoda") is None:
+            return ("this project's record is kept in Cyoda and the cyoda binary is not on "
+                    "PATH: install cyoda or put it on PATH, then reload")
+        if not (self.arf / "cyoda" / "client.json").is_file():
+            return (f"there is no client secret in {self.arf / 'cyoda' / 'client.json'}: "
+                    "open the project in a Claude Code session once, so that its Cyoda "
+                    "instance is set up, then reload")
+        if self._ports() is None:
+            return (f"{self.arf / 'cyoda' / 'ports.json'} does not name the instance's ports: "
+                    "open the project in a Claude Code session once, then reload")
+        return None
+
+    def status(self) -> dict:
+        store = self._store()
+        problem = self._missing(store)
+        instance = None
+        if store == "cyoda":
+            instance = "unavailable" if problem is not None else self._reading
+        return {"name": self.root.name, "path": str(self.root),
+                "record": (self.arf / "store").exists(), "store": store,
+                "instance": instance, "problem": problem, "read_problem": self._read_problem}
+
+    # ---- the record ----------------------------------------------------------
+    def _ports(self) -> list[int] | None:
+        try:
+            ports = json.loads((self.arf / "cyoda" / "ports.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        ok = isinstance(ports, list) and len(ports) == 3 and all(type(p) is int for p in ports)
+        return ports if ok else None
+
+    def _cyoda_client(self) -> CyodaClient:
+        if self._instance is None:
+            self._instance = CyodaInstance(self.arf, shutil.which("cyoda"), *self._ports(),
+                                           detached=True)
+        if self._client is None:
+            self._client = self._instance.client()
+        return self._client
+
+    def _fetch(self, store: str, after: int) -> list[dict]:
+        if store == "file":
+            return file_events(self.arf, after)
+        self._reading = None
+        try:
+            events = cyoda_events(self._cyoda_client(), after)
+        except ChainError:
+            self._reading = "running"  # it answered; what it holds is damaged
+            raise
+        except CyodaError as exc:
+            if exc.status != 0:
+                raise
+            events = self._fetch_after_start(after)
+        self._reading = "running"
+        return events
+
+    def _fetch_after_start(self, after: int) -> list[dict]:
+        """The instance does not answer: start it on the ports kept now, or
+        attach to the process recorded for the project, and read once more.
+        Raise RuntimeError with the reason if that fails."""
+        try:
+            held = self._instance
+            ours = held.running() and (held.launched or self._ports() == [
+                held.http_port, held.grpc_port, held.admin_port])
+            if not ours:
+                # A process this object launched and still runs stays its own,
+                # so that closing stops it. Anything else is forgotten,
+                # unsignalled: the ports may have been chosen anew, and the
+                # process may be a session's by now.
+                held.release()
+                self._instance = None
+            self._client = None
+            self._cyoda_client()
+            self._instance.start(replace=False)
+            return cyoda_events(self._cyoda_client(), after)
+        except (CyodaError, RuntimeError, OSError) as exc:
+            self._reading = "unavailable"
+            if isinstance(exc, CyodaError):  # Cyoda's own text may hold a token
+                cause = ("it could not be reached" if exc.status == 0
+                         else f"it answered with HTTP status {exc.status}")
+            else:
+                cause = str(exc) or type(exc).__name__
+            raise RuntimeError(
+                f"The project's Cyoda instance cannot be read: {cause}. Cyoda's log is "
+                f"{self.arf / 'cyoda' / 'cyoda.log'}.") from exc
+
+    def record(self) -> Record:
+        """The record as of at most a second ago. Raise if the project's Cyoda
+        instance cannot be read; the next call tries again."""
+        now = self.clock()
+        if self._read_at is not None and now - self._read_at < REFRESH_S:
+            return self._record
+        store = self._store()
+        if store not in ("file", "cyoda") or self._missing(store) is not None:
+            return self._record
+        try:
+            new = self._fetch(store, self._record.last_seq)
+            self._record = self._record.extended(new)
+            self._read_problem = None
+        except ChainError as exc:
+            self._read_problem = str(exc)
+        self._read_at = now
+        return self._record
+
+    # ---- files ---------------------------------------------------------------
+    def pack(self, run: dict) -> Pack | None:
+        """The copy of the pack the run started with, or None if it is missing
+        or cannot be loaded."""
+        try:
+            return PackRegistry(self.arf, sources=self.root / "packs").at(
+                run["pack"], run["pack_hash"])
+        except (KeyError, PackError, OSError, ValueError):
+            return None
+
+    def artifact(self, sha256: str) -> bytes:
+        """The bytes held under `sha256`. Raise KeyError if there are none or
+        the string is not a hash."""
+        if not (isinstance(sha256, str) and HASH.fullmatch(sha256)):
+            raise KeyError(f"{sha256!r} is not a SHA-256 hash")
+        try:
+            return (self.arf / "artifacts" / sha256[:2] / sha256).read_bytes()
+        except OSError:
+            raise KeyError(f"no artifact has hash {sha256}") from None
+
+    # ---- ending --------------------------------------------------------------
+    def close(self) -> None:
+        """Stop the instance if this object started it and no session serves
+        the project; otherwise leave it running."""
+        instance, self._instance, self._client = self._instance, None, None
+        if instance is None:
+            return
+        if instance.launched and not served(self.arf):
+            instance.stop()
+        else:
+            instance.release()

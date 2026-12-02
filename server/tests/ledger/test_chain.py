@@ -1,6 +1,7 @@
 """The event log is hash-chained, and a damaged log is reported, never repaired silently."""
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -43,9 +44,49 @@ def test_removed_event_fails_replay(tmp_path):
         FileLedger(tmp_path / "audit").replay(events)
 
 
-def test_truncated_last_line_is_reported(tmp_path):
+def test_unterminated_last_line_is_set_aside(tmp_path, caplog):
+    """An append whose call never returned leaves an unterminated last line.
+    The ledger opens with the events before it and keeps the bytes beside the log."""
+    led = three_targets(tmp_path / "l")
+    before = led.export()
+    with led.events_path.open("a", encoding="utf-8") as f:
+        f.write('{"seq": 4, "op": "cre')
+    again = FileLedger(tmp_path / "l")
+    assert again.export() == before
+    assert (tmp_path / "l" / "events.jsonl.partial-1").read_text() == '{"seq": 4, "op": "cre'
+    assert "events.jsonl.partial-1" in caplog.text
+    # The log takes new events after the cut, and a second cut is kept apart.
+    again.create("Target", {"pack": "toy", "version": 4, "role": "scoring",
+                            "statement": "s", "baseline_rev": "b1"}, OWNER)
+    with again.events_path.open("a", encoding="utf-8") as f:
+        f.write('{"seq": 5')
+    assert len(FileLedger(tmp_path / "l").export()) == 4
+    assert (tmp_path / "l" / "events.jsonl.partial-2").read_text() == '{"seq": 5'
+
+
+def test_complete_line_that_is_not_json_is_reported(tmp_path):
     led = three_targets(tmp_path / "l")
     with led.events_path.open("a", encoding="utf-8") as f:
-        f.write('{"seq": 9, "op": "cre')
-    with pytest.raises(ChainError, match=r"line \d+"):
+        f.write('{"seq": 9, "op": "cre\n')
+    with pytest.raises(ChainError, match=r"line 4"):
         FileLedger(tmp_path / "l")
+
+
+def test_failed_append_leaves_no_partial_bytes(tmp_path, monkeypatch):
+    """An append that fails part way is cut back, so the next append starts a
+    line of its own."""
+    led = three_targets(tmp_path / "l")
+    size = led.events_path.stat().st_size
+    real_fsync = os.fsync
+
+    def failing(fd):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(os, "fsync", failing)
+    with pytest.raises(OSError):
+        led.create("Target", {"pack": "toy", "version": 4, "role": "scoring",
+                              "statement": "s", "baseline_rev": "b1"}, OWNER)
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    assert led.events_path.stat().st_size == size
+    led.create("Target", {"pack": "toy", "version": 5, "role": "scoring",
+                          "statement": "s", "baseline_rev": "b1"}, OWNER)
+    assert [e["data"]["version"] for e in FileLedger(tmp_path / "l").export()] == [1, 2, 3, 5]

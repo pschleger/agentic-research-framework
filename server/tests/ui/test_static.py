@@ -1,0 +1,82 @@
+"""(UI) The page's static files: no network, text only as text, the fonts with
+their licence, every named file present, and no pack's wording."""
+import re
+from pathlib import Path
+
+import arf.ui
+
+STATIC = Path(arf.ui.__file__).parent / "static"
+# The SVG namespace is a name, not an address the page fetches.
+SVG_NAMESPACE = "http://www.w3.org/"
+
+
+def test_the_page_needs_no_network():
+    for f in STATIC.rglob("*"):
+        if f.suffix in (".html", ".css", ".js"):
+            assert not re.search(r"https?://", f.read_text().replace(SVG_NAMESPACE, "")), f
+
+
+def test_text_never_reaches_the_dom_as_html():
+    files = list(STATIC.glob("*.js"))
+    assert files
+    for f in files:
+        assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write",
+                             f.read_text()), f
+
+
+def test_the_page_has_no_inline_script_style_or_handler():
+    """The server's Content-Security-Policy refuses all three."""
+    page = (STATIC / "index.html").read_text()
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", page)
+    assert not re.search(r"<style|\sstyle=|\son[a-z]+=", page, re.I)
+    for f in STATIC.glob("*.js"):
+        assert not re.search(r"""setAttribute\(\s*["'](style|on[a-z]+)["']""", f.read_text()), f
+
+
+def test_the_fonts_ship_with_their_licence():
+    fonts = STATIC / "fonts"
+    assert len(list(fonts.glob("*.woff2"))) == 4 and (fonts / "LICENSE.txt").is_file()
+    assert all(f.read_bytes()[:4] == b"wOF2" for f in fonts.glob("*.woff2"))
+    assert "SIL Open Font License" in (fonts / "LICENSE.txt").read_text()
+
+
+def _resolve(name: str, base: Path) -> Path:
+    """The file `name` stands for: a `/static/` path under STATIC, any other
+    path relative to `base`."""
+    if name.startswith("/static/"):
+        return STATIC / name[len("/static/"):]
+    return (base / name).resolve()
+
+
+def test_every_file_the_page_names_exists():
+    named = []
+    page = (STATIC / "index.html").read_text()
+    named += [(n, STATIC) for n in re.findall(r"""\b(?:src|href)=["']([^"']+)["']""", page)]
+    for f in STATIC.glob("*.js"):
+        text = f.read_text()
+        named += [(n, f.parent) for n in
+                  re.findall(r"""(?:\bfrom|\bimport)\s*\(?\s*["']([^"']+)["']""", text)]
+    for f in STATIC.glob("*.css"):
+        named += [(n, f.parent) for n in re.findall(r"""url\(\s*["']?([^"')]+)["']?\s*\)""",
+                                                     f.read_text())]
+    assert any(n == "/static/app.js" for n, _ in named)
+    assert any(n.endswith(".woff2") for n, _ in named)
+    for name, base in named:
+        target = _resolve(name, base)
+        assert target.is_file() and target.resolve().is_relative_to(STATIC.resolve()), name
+
+
+def test_the_page_declares_its_icon():
+    page = (STATIC / "index.html").read_text()
+    assert re.search(r"""<link rel="icon" href="/static/favicon\.svg" type="image/svg\+xml">""", page)
+
+
+def test_the_case_page_names_its_six_sections():
+    text = (STATIC / "case.js").read_text()
+    for name in ("Result", "Evidence", "Path", "Decisions", "Cost", "Record"):
+        assert name in text
+
+
+def test_no_pack_wording_in_the_page():
+    for f in [*STATIC.rglob("*.js"), STATIC / "index.html", STATIC / "carbon.css"]:
+        assert not re.search(r"blocks|covering", f.read_text(), re.I), f

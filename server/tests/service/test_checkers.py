@@ -6,13 +6,13 @@ import pytest
 from arf.crosscheck import cross_check
 from arf.ledger import GuardError
 
-from helpers import (CA1, CA2, COORD, OWNER, R1, TOY_COMMAND, W1, claimed, frozen_run, state,
-                     submitted, toy_checker)
+from helpers import (CA1, CA2, COORD, EVEN_CHECKER, OWNER, R1, TOY_COMMAND, W1, decided,
+                     even_drafts, frozen_run, open_branch, state, submitted, toy_checker)
 
 
 @pytest.fixture
 def unfrozen(svc):
-    return svc.start_run(OWNER, "toy-pack", "smoke", "autonomous")
+    return svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"))
 
 
 def two_drafts(svc, target, second="copy"):
@@ -21,13 +21,14 @@ def two_drafts(svc, target, second="copy"):
     return a, b
 
 
-def test_checker_author_reads_only_target_spec(svc, unfrozen):
+def test_checker_author_reads_only_target_spec(svc, unfrozen, packs_root):
     attempt = svc.open_attempt(COORD, unfrozen["run_id"], "i1", "direct", "brief")
     spec = svc.target_spec(CA1, unfrozen["target_id"])
     pack = svc.pack("toy-pack")
     assert spec == {"target_id": unfrozen["target_id"], "statement": pack.statement,
-                    "claim_format": pack.claim_format, "spec_path": str(pack.spec_path),
-                    "fixtures_path": str(pack.fixtures_path),
+                    "claim_format": pack.claim_format,
+                    "spec_path": str(packs_root / "toy-pack" / "SPEC.md"),
+                    "fixtures_path": str(packs_root / "toy-pack" / "fixtures"),
                     "exit_codes": {"0": "accepted", "1": "unmet",
                                    "2": "rejected_with_counterexample", "3": "malformed",
                                    "4": "alarm"}}
@@ -92,7 +93,8 @@ def test_cross_check_uses_extra_cases(svc, tmp_path):
     good, subtle = tmp_path / "good.py", tmp_path / "subtle.py"
     good.write_bytes(toy_checker(svc))
     subtle.write_bytes(toy_checker(svc, "subtle"))
-    assert cross_check(pack, good, subtle) == []  # the fixtures do not tell them apart
+    # The fixtures do not tell them apart.
+    assert cross_check(pack, good, subtle) == []
     extra = tmp_path / "G01"
     extra.mkdir()
     (extra / "case.toml").write_text(
@@ -123,32 +125,35 @@ def test_freeze_needs_two_authors(svc, unfrozen):
     first = svc.submit_checker(CA1, target, toy_checker(svc), TOY_COMMAND)
     svc.submit_checker(CA1, target, toy_checker(svc, "copy"), TOY_COMMAND)
     with pytest.raises(GuardError, match="two"):
-        svc.freeze_checker(OWNER, target, first["draft_id"])
+        svc.freeze_checker(OWNER, target, first["draft_id"], decided("freeze the draft"))
     svc.submit_checker(CA2, target, toy_checker(svc, "copy"), TOY_COMMAND)
-    out = svc.freeze_checker(OWNER, target, first["draft_id"])
+    out = svc.freeze_checker(OWNER, target, first["draft_id"], decided("freeze the draft"))
     assert out["sha256"] == first["sha256"]
     checker = svc.ledger.get("Checker", out["checker_id"])
     assert checker["authors"] == ["author-1", "author-2"]
     assert svc.ledger.get("Target", target)["state"] == "checker_frozen"
 
 
-def test_freeze_writes_the_checker_and_checks_use_it(svc, unfrozen):
+def test_freeze_keeps_the_checker_in_the_store_and_checks_use_it(svc, unfrozen):
     target = unfrozen["target_id"]
     a, b = two_drafts(svc, target)
-    svc.freeze_checker(OWNER, target, b["draft_id"])  # the copy, not the shipped file
-    pack = svc.pack("toy-pack")
-    assert hashlib.sha256(pack.checker_path.read_bytes()).hexdigest() == b["sha256"]
+    shipped = svc.pack("toy-pack").checker_path.read_bytes()
+    # The copy, not the shipped file.
+    svc.freeze_checker(OWNER, target, b["draft_id"], decided("freeze the draft"))
+    assert svc.pack("toy-pack").checker_path.read_bytes() == shipped
     attempt = submitted(svc, unfrozen, b"7")
     out = svc.request_check(COORD, attempt)
     assert out["state"] == "verified"
-    assert svc.ledger.get("CheckRun", out["checkrun_id"])["checker_hash"] == b["sha256"]
+    checkrun = svc.ledger.get("CheckRun", out["checkrun_id"])
+    assert checkrun["checker_hash"] == b["sha256"]
+    assert checkrun["command"][1] == str(svc.ledger.artifact_path(b["sha256"]))
 
 
 def test_freeze_refused_when_self_test_fails(svc, unfrozen):
     target = unfrozen["target_id"]
     _, wrong = two_drafts(svc, target, second="wrong")
     with pytest.raises(GuardError, match="self-test"):
-        svc.freeze_checker(OWNER, target, wrong["draft_id"])
+        svc.freeze_checker(OWNER, target, wrong["draft_id"], decided("freeze the draft"))
     assert svc.ledger.get("Target", target)["checker_hash"] == ""
 
 
@@ -157,7 +162,7 @@ def test_freeze_only_by_owner(svc, unfrozen):
     a, _ = two_drafts(svc, target)
     for actor in (COORD, W1, R1, CA1):
         with pytest.raises(GuardError):
-            svc.freeze_checker(actor, target, a["draft_id"])
+            svc.freeze_checker(actor, target, a["draft_id"], decided("freeze the draft"))
     assert svc.ledger.get("Target", target)["checker_hash"] == ""
 
 
@@ -167,16 +172,16 @@ def test_freeze_refused_after_candidate_exists(svc, unfrozen):
     shipped = svc.pack("toy-pack").checker_path.read_bytes()
     submitted(svc, unfrozen, b"7")
     with pytest.raises(GuardError, match="candidate"):
-        svc.freeze_checker(OWNER, target, b["draft_id"])
+        svc.freeze_checker(OWNER, target, b["draft_id"], decided("freeze the draft"))
     assert svc.pack("toy-pack").checker_path.read_bytes() == shipped
 
 
 def test_freeze_twice_refused(svc, unfrozen):
     target = unfrozen["target_id"]
     a, b = two_drafts(svc, target)
-    svc.freeze_checker(OWNER, target, a["draft_id"])
+    svc.freeze_checker(OWNER, target, a["draft_id"], decided("freeze the draft"))
     with pytest.raises(GuardError, match="already"):
-        svc.freeze_checker(OWNER, target, b["draft_id"])
+        svc.freeze_checker(OWNER, target, b["draft_id"], decided("freeze the draft"))
     with pytest.raises(GuardError, match="already"):
         svc.submit_checker(CA1, target, toy_checker(svc), TOY_COMMAND)
 
@@ -184,11 +189,10 @@ def test_freeze_twice_refused(svc, unfrozen):
 def test_branch_target_lineage_recorded(svc):
     run = frozen_run(svc)
     with pytest.raises(GuardError):
-        svc.open_branch_target(COORD, run["run_id"], "s", "sideways", "why")
+        svc.open_branch_target(COORD, run["run_id"], "s", "sideways", "why", "branches/even")
     with pytest.raises(GuardError):
-        svc.open_branch_target(W1, run["run_id"], "s", "special_case", "why")
-    branch = svc.open_branch_target(COORD, run["run_id"], "An even integer below ten.",
-                                    "special_case", "Parity may make the search easier.")
+        svc.open_branch_target(W1, run["run_id"], "s", "special_case", "why", "branches/even")
+    branch = open_branch(svc, run)
     target = svc.ledger.get("Target", branch)
     assert target["role"] == "branch" and target["state"] == "proposed"
     assert (target["parent_id"], target["parent_version"]) == (run["target_id"], 1)
@@ -202,8 +206,7 @@ def test_branch_target_lineage_recorded(svc):
 
 def branch_with_candidate(svc):
     run = frozen_run(svc)
-    branch = svc.open_branch_target(COORD, run["run_id"], "An even integer below ten.",
-                                    "special_case", "why")
+    branch = open_branch(svc, run)
     attempt = submitted(svc, run, b"8", target_id=branch)
     return run, branch, attempt
 
@@ -213,10 +216,10 @@ def test_branch_attempt_stops_at_candidate_until_frozen(svc):
     with pytest.raises(GuardError, match=f"no checker is frozen for target {branch}"):
         svc.request_check(COORD, attempt)
     assert state(svc, attempt) == "candidate"
-    a, _ = two_drafts(svc, branch)  # candidates may exist when a branch checker is frozen
-    out = svc.freeze_checker(OWNER, branch, a["draft_id"])
+    a, _ = even_drafts(svc, branch)  # candidates may exist when a branch checker is frozen
+    out = svc.freeze_checker(OWNER, branch, a["draft_id"], decided("freeze the draft"))
     shipped = svc.pack("toy-pack").checker_path
-    assert svc.ledger.get_artifact(out["sha256"]) == toy_checker(svc)
+    assert svc.ledger.get_artifact(out["sha256"]) == EVEN_CHECKER
     check = svc.request_check(COORD, attempt)
     assert check["state"] == "verified"
     command = svc.ledger.get("CheckRun", check["checkrun_id"])["command"]
@@ -227,16 +230,16 @@ def test_branch_attempt_stops_at_candidate_until_frozen(svc):
 
 def test_branch_result_needs_owner_approval(svc):
     run, branch, attempt = branch_with_candidate(svc)
-    a, _ = two_drafts(svc, branch)
-    svc.freeze_checker(OWNER, branch, a["draft_id"])
+    a, _ = even_drafts(svc, branch)
+    svc.freeze_checker(OWNER, branch, a["draft_id"], decided("freeze the draft"))
     svc.request_check(COORD, attempt)
     with pytest.raises(GuardError, match="approved"):
-        svc.accept_result(OWNER, attempt)
+        svc.accept_result(OWNER, attempt, decided("accept it"))
     with pytest.raises(GuardError):
-        svc.approve_branch(COORD, branch)
-    svc.approve_branch(OWNER, branch)
+        svc.approve_branch(COORD, branch, decided("approve the branch"))
+    svc.approve_branch(OWNER, branch, decided("approve the branch"))
     target = svc.ledger.get("Target", branch)
     assert (target["approved_by"], target["state"]) == ("owner", "active")
-    assert svc.accept_result(OWNER, attempt) == "accepted"
+    assert svc.accept_result(OWNER, attempt, decided("accept it"))["state"] == "accepted"
     with pytest.raises(GuardError):
-        svc.approve_branch(OWNER, run["target_id"])  # not a branch target
+        svc.approve_branch(OWNER, run["target_id"], decided("approve it"))  # not a branch

@@ -1,0 +1,378 @@
+"""`arf-mcp`, the stdio MCP server a session starts, talked to through the
+SDK's stdio client as Claude Code talks to it, with calls stamped as the
+plugin's hook stamps them."""
+import json
+import os
+import signal
+import subprocess
+import sys
+
+import pytest
+
+from pathlib import Path
+
+from arf.cyoda.process import process_info
+from arf.project import Project
+from arf.tools import TOOLS
+
+from helpers import (MAIN, StdioServer, arf_mcp, decided, needs_cyoda, path_without_cyoda,
+                     stamp)
+
+pytestmark = pytest.mark.anyio
+
+WORKER = stamp("arf:worker", "agent-w1")
+AUTHOR_A = stamp("arf:checker-author", "agent-ca1")
+AUTHOR_B = stamp("arf:checker-author", "agent-ca2")
+TOY_COMMAND = ["python3", "{checker}", "--beat", "{beat}", "--floor", "{floor}",
+               "--candidate", "{candidate}"]
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def project(packs_root):
+    return packs_root.parent
+
+
+@pytest.fixture
+def path(tmp_path):
+    return path_without_cyoda(tmp_path)
+
+
+async def started(ledger):
+    return await ledger.ok("start_run", pack="toy-pack", tier="smoke", mode="autonomous",
+                           decision=decided("start the run"))
+
+
+async def test_tool_list_matches_the_service(project, path):
+    async with arf_mcp(project, path) as ledger:
+        listed = {tool.name: tool for tool in (await ledger.session.list_tools()).tools}
+    assert set(listed) == set(TOOLS)
+    for name, tool in listed.items():
+        schema = tool.input_schema
+        assert tool.description == TOOLS[name].description
+        assert schema["properties"]["_actor"]["type"] == "object"
+        assert "_actor" not in schema["required"]
+        assert {k: v for k, v in schema["properties"].items() if k != "_actor"} == (
+            TOOLS[name].input_schema["properties"])
+
+
+def tree(directory):
+    """Every path under `directory`, with the bytes of each file."""
+    return {str(p.relative_to(directory)): p.read_bytes() if p.is_file() else None
+            for p in sorted(directory.rglob("*"))}
+
+
+async def test_status_before_any_run_creates_nothing(project, path):
+    """status in a project that has never had a run answers from the
+    project's packs, and the first start_run creates the record."""
+    before = tree(project)
+    async with arf_mcp(project, path) as ledger:
+        await ledger.session.list_tools()
+        status = await ledger.ok("status")
+        assert "not a tool for role 'worker'" in await ledger.refused("status", actor=WORKER)
+        assert tree(project) == before
+        run = await started(ledger)
+        assert (project / ".arf" / "store").read_text().strip() == "file"
+        again = await ledger.ok("status")
+    assert status == {"project": str(project), "store": None, "store_if_started": "file",
+                      "attached_run": None, "last_run": None, "open_runs": [],
+                      "packs": [{"name": "toy-pack"}]}
+    assert again == {"project": str(project), "store": "file",
+                     "attached_run": {"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                      "mode": "autonomous", "state": "open"},
+                     "last_run": {"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                  "mode": "autonomous", "state": "open"},
+                     "open_runs": [{"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                    "mode": "autonomous"}],
+                     "packs": [{"name": "toy-pack"}]}
+
+
+async def test_status_names_a_pack_with_problems(project, path):
+    broken = project / "packs" / "broken"
+    broken.mkdir()
+    (broken / "pack.toml").write_text('[pack]\nname = "broken"\n')
+    async with arf_mcp(project, path) as ledger:
+        packs = (await ledger.ok("status"))["packs"]
+    assert packs[1] == {"name": "toy-pack"}
+    assert packs[0]["name"] == "broken" and packs[0]["problems"]
+    assert all(isinstance(problem, str) for problem in packs[0]["problems"])
+
+
+async def test_call_without_a_stamp_is_a_tool_error(project, path):
+    async with arf_mcp(project, path) as ledger:
+        text = await ledger.refused("status", actor=None)
+        assert "PreToolUse hook" in text and "/hooks" in text
+        text = await ledger.refused("status", actor={"agent_id": None, "agent_type": None})
+        assert "session_id" in text and "/hooks" in text
+    assert not (project / ".arf").exists()
+
+
+async def test_unknown_agent_type_is_a_tool_error(project, path):
+    async with arf_mcp(project, path) as ledger:
+        for actor in (stamp("general-purpose", "agent-x"), stamp("arf:worker", None),
+                      stamp(None, "agent-x")):
+            text = await ledger.refused("my_brief", actor=actor, attempt_id="attempt-000001")
+            assert text.startswith("Only the main session and the plugin's agents (arf:worker, "
+                                   "arf:referee, arf:checker-author) can call the ledger")
+            assert "dispatch one of those" in text
+
+
+async def test_roles_come_from_the_stamp(project, path):
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+        attempt = await ledger.ok("open_attempt", run_id=run["run_id"], instance="i1",
+                                  route="direct", brief="Try small numbers.")
+        text = await ledger.refused("request_check", actor=WORKER, attempt_id=attempt)
+        assert "not a tool for role 'worker'" in text
+        # The main session is the coordinator; the refusal is the ledger's own.
+        text = await ledger.refused("request_check", attempt_id=attempt)
+        assert "not a tool for role" not in text
+
+
+async def test_main_session_carries_out_an_owner_decision(project, path):
+    async with arf_mcp(project, path) as ledger:
+        text = await ledger.refused("start_run", actor=WORKER, pack="toy-pack", tier="smoke",
+                                    mode="autonomous", decision=decided())
+        assert "not a tool for role 'worker'" in text
+        run = await started(ledger)
+        (decision,) = await ledger.ok("query", kind="Decision", fields=["action", "created_by"])
+    assert decision["action"] == "start_run"
+    assert decision["created_by"] == {"id": "owner", "role": "human_owner"}
+    assert run["run_id"]
+
+
+async def full_run(ledger, project):
+    run = await started(ledger)
+    target = run["target_id"]
+    checker = (project / "packs" / "toy-pack" / "checker.py").read_text()
+    assert (await ledger.ok("target_spec", actor=AUTHOR_A, target_id=target))["statement"]
+    draft = await ledger.ok("submit_checker", actor=AUTHOR_A, target_id=target, text=checker,
+                            command=TOY_COMMAND)
+    await ledger.ok("submit_checker", actor=AUTHOR_B, target_id=target,
+                    text=checker + "# an independent copy\n", command=TOY_COMMAND)
+    await ledger.ok("freeze_checker", target_id=target, draft_id=draft["draft_id"],
+                    decision=decided("freeze draft A"))
+    attempt = await ledger.ok("open_attempt", run_id=run["run_id"], instance="i1",
+                              route="direct", brief="Try small numbers.")
+    await ledger.ok("my_brief", actor=WORKER, attempt_id=attempt)
+    (project / "work").mkdir()
+    (project / "work" / "candidate.txt").write_text("7")
+    await ledger.ok("submit_candidate", actor=WORKER, attempt_id=attempt,
+                    path="work/candidate.txt", claim="seven", replay_command="cat candidate")
+    return run, attempt
+
+
+async def test_full_run_over_stdio(project, path):
+    async with arf_mcp(project, path) as ledger:
+        run, attempt = await full_run(ledger, project)
+        check = await ledger.ok("request_check", attempt_id=attempt)
+        assert (check["verdict"], check["state"]) == ("accepted", "verified")
+        accepted = await ledger.ok("accept_result", attempt_id=attempt,
+                                   decision=decided("accept it"))
+        assert accepted["state"] == "accepted"
+        ended = await ledger.ok("end_run", run_id=run["run_id"], decision=decided("end it"))
+        assert ended["final_score"] == 7
+        status = await ledger.ok("status")
+    assert status["attached_run"] == {"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                      "mode": "autonomous", "state": "ended"}
+    assert status["open_runs"] == []
+
+
+async def test_a_new_server_resumes_the_run(project, path):
+    """A new session is attached to no run. It is told the last run worked
+    on, and run_state attaches it."""
+    async with arf_mcp(project, path) as ledger:
+        run, attempt = await full_run(ledger, project)
+    later = stamp(None, None, session_id="session-2")
+    async with arf_mcp(project, path) as ledger:
+        status = await ledger.ok("status", actor=later)
+        assert status["attached_run"] is None
+        assert status["last_run"] == {"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
+                                      "mode": "autonomous", "state": "open"}
+        assert status["open_runs"] == [{"id": run["run_id"], "pack": "toy-pack",
+                                        "tier": "smoke", "mode": "autonomous"}]
+        state = await ledger.ok("run_state", actor=later, run_id=run["run_id"])
+        assert (await ledger.ok("status", actor=later))["attached_run"]["id"] == run["run_id"]
+    assert [(a["id"], a["state"]) for a in state["attempts"]] == [(attempt, "candidate")]
+
+
+def inbox_line(project, record):
+    with (project / ".arf" / "inbox.jsonl").open("a") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+async def test_a_later_session_is_recorded_into_a_run_once_it_resumes_it(project, path):
+    """status attaches no run, and resuming the run with run_state records
+    the owner's messages from then on, not what they wrote before."""
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+    later = stamp(None, None, session_id="session-2")
+    async with arf_mcp(project, path) as ledger:
+        inbox_line(project, {"kind": "prompt", "session_id": "session-2",
+                             "prompt": "Where did the run get to?"})
+        await ledger.ok("status", actor=later)
+        assert await ledger.ok("query", actor=later, kind="Message", fields=["id"]) == []
+        await ledger.ok("run_state", actor=later, run_id=run["run_id"])
+        inbox_line(project, {"kind": "prompt", "session_id": "session-2",
+                             "prompt": "Carry on with the run."})
+        messages = await ledger.ok("query", actor=later, kind="Message",
+                                   fields=["run_id", "sender"])
+    assert [(m["run_id"], m["sender"]) for m in messages] == [(run["run_id"], "owner")]
+
+
+async def test_a_call_naming_an_attempt_attaches_the_session_to_its_run(project, path):
+    """A worker dispatched before the server restarted carries on with its
+    attempt; that call attaches the session to the attempt's run. An ended
+    run attaches nothing."""
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+        attempt = await ledger.ok("open_attempt", run_id=run["run_id"], instance="i1",
+                                  route="direct", brief="Try small numbers.")
+        ended = await started(ledger)
+        await ledger.ok("end_run", run_id=ended["run_id"], decision=decided("end it"))
+    later = stamp(None, None, session_id="session-2")
+    worker = stamp("arf:worker", "agent-w1", session_id="session-2")
+    async with arf_mcp(project, path) as ledger:
+        # Reads attach nothing, and an ended run attaches nothing.
+        for tool in ("usage", "export"):
+            await ledger.ok(tool, actor=later, run_id=run["run_id"])
+        await ledger.ok("usage", actor=later, run_id=ended["run_id"])
+        assert (await ledger.ok("status", actor=later))["attached_run"] is None
+        await ledger.ok("my_brief", actor=worker, attempt_id=attempt)
+        assert (await ledger.ok("status", actor=later))["attached_run"]["id"] == run["run_id"]
+
+
+async def test_the_main_sessions_work_on_another_run_moves_the_session_there(project, path):
+    """With two runs open, the first changing call attaches the session; a
+    changing call of the main session on the other run moves it there, and
+    neither reads nor an agent's calls move it."""
+    async with arf_mcp(project, path) as ledger:
+        a, b = (await started(ledger))["run_id"], (await started(ledger))["run_id"]
+    later = stamp(None, None, session_id="session-2")
+    worker = stamp("arf:worker", "agent-w1", session_id="session-2")
+
+    async def attached():
+        return (await ledger.ok("status", actor=later))["attached_run"]["id"]
+
+    async with arf_mcp(project, path) as ledger:
+        on_a = await ledger.ok("open_attempt", actor=later, run_id=a, instance="i1",
+                               route="direct", brief="Try small numbers.")
+        assert await attached() == a
+        await ledger.ok("usage", actor=later, run_id=b)
+        await ledger.ok("query", actor=later, kind="Run", fields=["id"], filters={"id": b})
+        assert await attached() == a
+        await ledger.ok("open_attempt", actor=later, run_id=b, instance="i1",
+                        route="direct", brief="Try small numbers.")
+        assert await attached() == b
+        await ledger.ok("my_brief", actor=worker, attempt_id=on_a)
+        assert await attached() == b
+
+
+async def test_the_last_turns_usage_is_recorded_as_the_server_ends(project, path, tmp_path):
+    transcript = tmp_path / "main.jsonl"
+    transcript.write_text((Path(__file__).parent / "fixtures" / "transcripts" /
+                           "main.jsonl").read_text())
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+        inbox_line(project, {"kind": "usage", "session_id": MAIN["session_id"],
+                             "agent_id": None, "agent_type": None,
+                             "transcript": str(transcript)})
+    p = Project(project)
+    try:
+        (usage,) = p.open().ledger.query("Usage")
+    finally:
+        p.close()
+    assert (usage["run_id"], usage["role"]) == (run["run_id"], "coordinator")
+
+
+def run_started(server):
+    error, text = server.call_tool("start_run", {
+        "pack": "toy-pack", "tier": "smoke", "mode": "autonomous", "decision": decided(),
+        "_actor": MAIN})
+    assert not error, text
+    return json.loads(text)["run_id"]
+
+
+async def test_a_server_that_ended_abruptly_is_recovered_from(project, path):
+    """A server killed mid-session leaves its lock file and record behind;
+    the next one opens the project with no action from the person."""
+    killed = StdioServer(project, path)
+    try:
+        run_id = run_started(killed)
+    finally:
+        killed.kill()
+    async with arf_mcp(project, path) as ledger:
+        status = await ledger.ok("status")
+    assert status["last_run"]["id"] == run_id
+
+
+async def test_a_server_asked_to_terminate_closes_the_project(project, path):
+    """Asked to terminate while its input is still open, the server closes
+    the project and exits."""
+    server = StdioServer(project, path)
+    try:
+        run_started(server)
+        server.process.send_signal(signal.SIGTERM)
+        assert server.process.wait(timeout=30) == 0
+    finally:
+        server.kill()
+    p = Project(project)
+    try:
+        p.open()  # not busy
+    finally:
+        p.close()
+
+
+async def test_second_server_on_the_project_reports_it_busy(project, path):
+    async with arf_mcp(project, path) as first:
+        await started(first)
+        async with arf_mcp(project, path) as second:
+            text = await second.refused("status")
+            assert "another session" in text
+        await first.ok("status")
+
+
+async def test_export_writes_into_the_run_folder(project, path):
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+        out = await ledger.ok("export", run_id=run["run_id"])
+        assert "no Run" in await ledger.refused("export", run_id="run-999999")
+    directory = project / "runs" / run["run_id"] / "export"
+    events = [json.loads(line) for line in
+              (directory / "events.jsonl").read_text().splitlines()]
+    assert out == {"path": str(directory), "events": len(events), "artifacts": 0}
+    assert json.loads((directory / "export.json").read_text())["run_id"] == run["run_id"]
+    assert events[0]["seq"] == 1
+    assert any(e["op"] == "create" and e["kind"] == "Run" for e in events)
+    events_in_record = (project / ".arf" / "ledger" / "events.jsonl").read_text().splitlines()
+    assert [json.loads(line) for line in events_in_record] == events
+
+
+def test_help_starts_no_server(project):
+    out = subprocess.run([sys.executable, "-m", "arf.mcp_server", "--help"], text=True,
+                         capture_output=True, timeout=30)
+    assert out.returncode == 0 and "arf-mcp" in out.stdout
+
+
+@needs_cyoda
+async def test_a_store_that_stops_is_reopened_by_the_next_call(project):
+    """Cyoda stops mid-session. The call that meets it says so and what to
+    check; the next call reopens the ledger, with the run."""
+    async with arf_mcp(project, os.environ["PATH"]) as ledger:
+        run = await started(ledger)
+        pid = json.loads((project / ".arf" / "cyoda" / "cyoda.pid").read_text())["pid"]
+        os.kill(pid, signal.SIGKILL)
+        text = await ledger.refused("open_attempt", run_id=run["run_id"], instance="i1",
+                                    route="direct", brief="Try small numbers.")
+        assert "next call reopens" in text and "run_state" in text
+        state = await ledger.ok("run_state", run_id=run["run_id"])
+        assert state["state"] == "open"
+        attempt = await ledger.ok("open_attempt", run_id=run["run_id"], instance="i1",
+                                  route="direct", brief="Try small numbers.")
+        assert attempt
+        again = json.loads((project / ".arf" / "cyoda" / "cyoda.pid").read_text())["pid"]
+    assert again != pid and process_info(again) is None

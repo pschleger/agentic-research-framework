@@ -3,14 +3,22 @@ name = "arf-ledger"
 version = "0.1.0"
 description = "Ledger service core for the agentic research framework"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "mcp>=2.3.0",
+]
 
 [project.scripts]
 arf-pack-validate = "arf.pack:main"
 arf-selftest = "arf.selftest:main"
+arf-mcp = "arf.mcp_server:main"
+arf-replay = "arf.replay:main"
+arf-report = "arf.report:main"
+arf-ui = "arf.ui.server:main"
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -18,6 +26,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["arf"]
+# The cyoda-go entity models and workflows that CyodaInstance imports, and the case UI's page.
+artifacts = ["arf/cyoda/definitions/**/*.json", "arf/ui/static/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

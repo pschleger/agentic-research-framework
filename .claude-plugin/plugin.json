@@ -1,0 +1,12 @@
+{
+  "name": "arf",
+  "version": "0.1.0",
+  "description": "Agentic research framework: runs research against a ledger service that records and verifies every result.",
+  "mcpServers": {
+    "ledger": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--project", "${CLAUDE_PLUGIN_ROOT}/server", "arf-mcp"],
+      "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv"}
+    }
+  }
+}

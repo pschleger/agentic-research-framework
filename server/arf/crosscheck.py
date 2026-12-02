@@ -35,9 +35,9 @@ def cross_check(pack: Pack, draft_a: Path, draft_b: Path, extra_cases: Sequence[
                 command_a: list[str] | None = None, command_b: list[str] | None = None,
                 timeout: float = 60.0) -> list[Disagreement]:
     """Run both drafts on every fixture case and every extra case directory,
-    each in an empty directory with a minimal environment. `command_a` and
-    `command_b` are the drafts' own command templates; the pack's template is
-    used when they are omitted."""
+    each in an empty directory with the environment the verifier gives a
+    frozen checker. `command_a` and `command_b` are the drafts' own command
+    templates; the pack's template is used when they are omitted."""
     argv_a = pack.selftest_argv(command_a, checker=Path(draft_a).resolve())
     argv_b = pack.selftest_argv(command_b, checker=Path(draft_b).resolve())
     found = []

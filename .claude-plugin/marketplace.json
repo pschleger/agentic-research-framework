@@ -1,0 +1,5 @@
+{
+  "name": "arf",
+  "owner": {"name": "Paul Schleger"},
+  "plugins": [{"name": "arf", "source": "./"}]
+}

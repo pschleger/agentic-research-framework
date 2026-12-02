@@ -1,78 +1,72 @@
 # agentic-research-framework
 
-A Claude Code plugin for agentic research with independent verification. Your session becomes a coordinator that runs competing lines of inquiry through worker subagents and keeps a ledger of every attempt. A claim is accepted only after a checker that was written blind and frozen before the claim existed has passed the exact revision. Each research problem plugs in as a self-contained **problem pack**. The question may drift during a run, but the score may not.
+A Claude Code plugin for agentic research with independent verification. In a project that holds a problem pack, your session becomes the coordinator of a research run: it pursues competing lines of inquiry through subagents, talks the work through with you in plain language, and keeps a record of every attempt. A claim is verified only when the ledger service's own check passes the exact revision, using a checker written independently and frozen before the claim existed; it becomes final once you accept it. Each run leaves a record from which its results can be explained and every check run again. Each research problem plugs in as a self-contained problem pack. The framework is modelled on Anthropic's August 2026 zeta experiment; [`docs/BRIEF.md`](docs/BRIEF.md) gives the case, the rules and the evaluation, and the [design](docs/superpowers/specs/2026-11-28-plugin-core-design.md) describes the plugin.
 
-The framework is modelled on Anthropic's August 2026 zeta experiment. The brief gives the case, the rules and the evaluation. The design describes the plugin.
+## Install
 
-**Status:** the ledger service core is built and tested on the file-based ledger, with the server layer of the conformance suite running in CI. The brief, the plugin design, and the pack specs and fixtures exist. The plugin around the core (MCP server, Cyoda store, hooks, role instructions, setup) is not built yet. See [Next steps](#next-steps).
+Requires Claude Code, [uv](https://docs.astral.sh/uv/) and `python3`. Add the repository as a plugin marketplace once, then install the plugin from each research project's directory:
+
+```
+claude plugin marketplace add <repository>
+claude plugin install arf@arf --scope local
+```
+
+`--scope project` instead shares the setting with collaborators through the project's repository.
+
+Then open Claude Code in the project and run `/arf:run <pack>`. [`docs/USING.md`](docs/USING.md) covers a first run, the decisions you will be asked to make, reports, replaying a result and writing a pack.
 
 ## Layout
 
 ```
+.claude-plugin/         plugin.json (with the ledger's MCP server) and marketplace.json
+.github/workflows/      ci.yml: the test suite on Linux and macOS
+agents/                 worker, referee and checker-author: the plugin's subagents
+skills/                 run (the coordinator), status, pack and report
+hooks/                  hooks.json; stamp.py, which names the caller of each ledger call,
+                        and inbox.py, which hands the owner's messages and agents' usage over
 docs/
-  BRIEF.md              The framework: case study, roles, acceptance rules, packs, drift, ledger, evaluation
-  superpowers/specs/    The plugin design
+  USING.md              How to install, run, report, replay and write a pack
+  BRIEF.md              The framework: case study, roles, acceptance rules, packs, ledger,
+                        evaluation
+  superpowers/          The plugin's design and implementation plans
   ledger-cyoda.md       How the ledger uses cyoda-go
+  research/             Prior art and platform notes
+  spikes/               Spike records: hook-identity and usage-capture bear on the plugin as
+                        built (the role stamp, and usage read from transcripts); the others
+                        record experiments with mechanisms the plugin does not use
 packs/
   covering-designs/     Pilot B: tests whether coordination improves a search
-    SPEC.md             Problem, tiers, and the checker spec
-    pack.toml           Pack manifest
-    fixtures/           17 checker test cases
   event-totals/         Pilot A: a candidate second pack, where candidates are programs
-    SPEC.md             Problem, recovery contract, and the reference-oracle spec
-    pack.toml           Pack manifest
-    fixtures/           20 oracle test cases
-server/                 The ledger service core, a Python package run with uv
-  arf/ledger/           Entity model, attempt workflow and binding rule, and the file-based
-                        ledger with a hash-chained, replayable export
-  arf/pack.py           Pack manifests and the manifest validator
-  arf/selftest.py       Runs a pack's fixtures against any oracle or checker
+server/                 The Python package, run with uv
+  arf/mcp_server.py     arf-mcp: the ledger service as the session's stdio MCP server
+  arf/project.py        The project's run record in .arf/, and its store
+  arf/tools.py          The ledger's tools, with their arguments
+  arf/service.py        The service: one method per tool, the workflow rules and checks
+  arf/ledger/           Entity model, attempt workflow and binding rule, and the file store
+                        with its hash-chained, replayable event log
+  arf/cyoda/            The ledger kept in a local cyoda-go instance
+  arf/inbox.py          Reads what the hooks hand over
+  arf/usage.py          Token usage from transcripts
+  arf/pack.py           Pack manifests and arf-pack-validate
+  arf/registry.py       The service's copies of packs
   arf/verifier.py       Runs a frozen checker on the exact bytes of a candidate
-  arf/crosscheck.py     Compares two independently written checkers case by case
-  arf/service.py        The role-facing service: one method per ledger tool
-  tests/                Unit tests, the server-layer conformance suite and a toy pack
+  arf/selftest.py       arf-selftest: runs a pack's fixtures against a checker
+  arf/crosscheck.py     Compares two checker drafts case by case
+  arf/replay.py         arf-replay: runs every check of an export again
+  arf/report.py         arf-report: writes a run's report from its export
+  arf/figures.py        Best results, score and coverage, for the service and the UI
+  arf/ui/               arf-ui: a project's cases in the browser, read-only
+  tests/                The test suite, with the toy pack in fixtures/toy-pack
+LICENSE                 MIT
 ```
 
-## Getting started
+## Working on the framework
 
-Requires Python 3.11 or later and [uv](https://docs.astral.sh/uv/). Run every command from the repository root. The tests are deterministic and involve no model.
+The tests are deterministic and involve no model; those that need `cyoda` are skipped when it is not on `PATH`. From the repository root:
 
 ```
 uv run --project server pytest -q
 ```
-
-Check that a pack's manifest conforms to the schema:
-
-```
-uv run --project server arf-pack-validate packs/covering-designs
-```
-
-Run a pack's fixtures against an oracle or a checker written from its spec:
-
-```
-uv run --project server arf-selftest packs/covering-designs -- path/to/checker
-uv run --project server arf-selftest packs/event-totals -- python3 path/to/oracle.py
-```
-
-The runner prints PASS or FAIL for each case with the differences, and exits non-zero if any case fails.
-
-## Ground rules
-
-These come from the acceptance rules in the brief, section 2.
-
-- **Checkers are written blind and frozen first.** A checker is written from its spec alone by agents that have seen no candidate work, and frozen before any candidate exists for its target. Two authors write it independently and the versions are cross-checked.
-- **Read and run, never write.** Agents may read and run checkers and fixtures. They never get write access to them, to the acceptance rules or to held-out data.
-- **Only the ledger service verifies.** It runs the frozen checker on the exact revision. Accepting a result needs the owner's own confirmation.
-- **Keep held-out data elsewhere.** Store reserve designs and held-out traces outside anything agents can read.
-- **The rest is open.** How the research is conducted is the coordinator's judgement under the owner's steering.
-
-## Next steps
-
-1. **Run the four spikes** in the design, section 11, starting with a local cyoda-go under JWT auth.
-2. **Build the plugin around the ledger service core:** the MCP server, the Cyoda store with replay parity, hooks, role instructions and setup, and freeze a checker for the smoke tier of the covering-designs pack.
-3. **Pass the hook, setup and session layers of the conformance suite.**
-4. **Pilot B calibration:** pin the baseline (the Zenodo version DOI and the Covering Repository snapshot date), choose the no-model solver and the three calibration cells, and write the preregistration before tier 2.
-5. **Choose and run a second pack** of a different shape on the unchanged core.
 
 ## License
 

@@ -1,0 +1,33 @@
+[
+  {
+    "ledger_id": "defect-000001",
+    "kind": "Defect",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"defect-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 23,
+    "sha256": "996bb3883ca9082a7687553e4908da098637688b62b911e5e09d223ef0a4af83"
+  },
+  {
+    "ledger_id": "defect-000001",
+    "kind": "Defect",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "996bb3883ca9082a7687553e4908da098637688b62b911e5e09d223ef0a4af83"
+  }
+]

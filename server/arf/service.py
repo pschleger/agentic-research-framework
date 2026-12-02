@@ -9,16 +9,25 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
+import inspect
 import json
+import math
+import shutil
 import tempfile
 import threading
+import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, Sequence
 
+from . import figures
+from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
 from .ledger import guards
-from .pack import Pack, PackError, load_pack
+from .pack import (Branch, Pack, PackError, load_branch, load_pack, placeholders,
+                   tree_hash)
+from .report import write as write_report
 from .selftest import run_fixtures
 from .verifier import CheckerTampered, CheckOutcome, run_check, run_reproduce
 
@@ -38,13 +47,25 @@ RELATIONS = ("special_case", "weaker_claim", "generalization", "related_question
 
 # Tool name -> roles it is for.
 ENTITLED: dict[str, tuple[str, ...]] = {}
+# Tool name -> the argument naming what it changes, for a tool that changes
+# a run's record.
+CHANGES: dict[str, str] = {}
+
+# The argument that names what a changing tool works on, and its kind.
+CONCERNS = {"run_id": "Run", "attempt_id": "Attempt", "target_id": "Target"}
 
 
-def tool(*roles: str) -> Callable:
+def tool(*roles: str, changes: str | None = None) -> Callable:
     """Mark a method as a tool for `roles`. The call is refused for any other
-    role, and runs under the service lock so guards and writes are atomic."""
+    role, and runs under the service lock so guards and writes are atomic.
+    `changes` names the argument (`run_id`, `attempt_id` or `target_id`) of
+    a tool that changes a run's record: the call is refused once that run
+    has ended."""
     def decorate(method: Callable) -> Callable:
         ENTITLED[method.__name__] = roles
+        if changes is not None:
+            CHANGES[method.__name__] = changes
+        signature = inspect.signature(method)
 
         @functools.wraps(method)
         def guarded(self: "LedgerService", actor: Actor, *args: Any, **kwargs: Any) -> Any:
@@ -52,6 +73,14 @@ def tool(*roles: str) -> Callable:
                 role = getattr(actor, "role", None)
                 raise GuardError(f"{method.__name__} is not a tool for role {role!r}")
             with self._lock:
+                if changes is not None:
+                    try:
+                        named = signature.bind_partial(self, actor, *args, **kwargs).arguments
+                    except TypeError:
+                        named = {}
+                    run = self._run_concerned(changes, named.get(changes))
+                    if run is not None:
+                        _still_open(run)
                 return method(self, actor, *args, **kwargs)
         return guarded
     return decorate
@@ -62,21 +91,89 @@ def _require(condition: bool, message: str) -> None:
         raise GuardError(message)
 
 
+def ask_the_owner(action: str) -> str:
+    """Why an owner action without the owner's decision is refused, and what
+    to do instead."""
+    return (f"{action} is the owner's to decide: ask the owner first. Put the question to "
+            "them in plain language, with what they need to decide it, and pass it as "
+            "decision: question, answer (their reply exactly as given: the option they "
+            "chose, or their own words), shown (what they were shown) and, when you offered "
+            "choices, options (each choice as a string, in the order offered)")
+
+
+def _decision_given(action: str, decision: Any) -> None:
+    """Refuse an owner action that does not carry the owner's decision: the
+    question put to them and their reply, with the options offered, if any,
+    as a list of strings."""
+    _require(isinstance(decision, Mapping)
+             and all(isinstance(decision.get(key), str) and decision[key]
+                     for key in ("question", "answer")),
+             ask_the_owner(action))
+    _require(isinstance(decision.get("shown", ""), str),
+             "a decision's shown is the text the owner was shown")
+    options = decision.get("options", [])
+    _require(isinstance(options, list) and all(isinstance(o, str) for o in options),
+             ask_the_owner(action))
+
+
+def _still_open(run: dict[str, Any]) -> None:
+    _require(run["state"] == "open",
+             f"run {run['id']} has ended; its record can still be read, and further work "
+             "belongs to a new run")
+
+
 class LedgerService:
-    def __init__(self, ledger, packs_root: str | Path) -> None:
+    """`packs` is the service's PackRegistry. `project_dir` is the directory a
+    relative branch definition path is taken from."""
+
+    def __init__(self, ledger, packs, clock: Callable[[], float] = time.time,
+                 project_dir: Path | None = None) -> None:
         self.ledger = ledger
-        self.packs_root = Path(packs_root)
+        self.clock = clock
+        self.packs = packs
+        self.project_dir = project_dir
         self.check_timeout = 600.0
         self._lock = threading.RLock()
 
     # ---- lookups ------------------------------------------------------
     def pack(self, name: str) -> Pack:
+        """The current registered copy of a pack."""
         _require(isinstance(name, str) and name not in ("", ".", "..")
                  and Path(name).name == name, f"{name!r} is not a pack name")
         try:
-            return load_pack(self.packs_root / name)
+            return self.packs.current(name)
+        except KeyError as exc:
+            raise GuardError(f"no pack named {name!r} is registered") from exc
         except PackError as exc:
             raise GuardError(f"pack {name!r} cannot be used: {exc}") from exc
+
+    def _in_project(self, name: str, pack: Pack, path: Path) -> Path:
+        """Where a file of the pack copy lies in the project the pack was
+        registered from. Agents read the specification and fixtures there."""
+        return self.packs.source(name) / path.relative_to(pack.root)
+
+    def _run_concerned(self, argument: str, entity_id: Any) -> dict[str, Any] | None:
+        """The run whose record a call changes, from the ID it is given: the
+        run, an attempt's run, or a branch target's run. None for a scoring
+        target, which belongs to no run, and for an ID that names nothing."""
+        try:
+            record = self.ledger.get(CONCERNS[argument], entity_id)
+            run_id = record["id"] if argument == "run_id" else record.get("run_id")
+            return self.ledger.get("Run", run_id) if run_id is not None else None
+        except (KeyError, TypeError):
+            return None
+
+    def open_run_changed(self, tool: str, args: Mapping[str, Any]) -> str | None:
+        """The open run whose record a call of `tool` with `args` would
+        change: the run it names, or the run of the attempt or branch target
+        it names. None for a tool that changes no run's record, and when the
+        arguments name no open run."""
+        argument = CHANGES.get(tool)
+        if argument is None or not isinstance(args.get(argument), str):
+            return None
+        with self._lock:
+            run = self._run_concerned(argument, args[argument])
+        return run["id"] if run is not None and run["state"] == "open" else None
 
     def _get(self, kind: str, entity_id: str) -> dict[str, Any]:
         try:
@@ -85,17 +182,23 @@ class LedgerService:
             raise GuardError(str(exc.args[0])) from exc
 
     def _run_pack(self, run: dict[str, Any]) -> Pack:
-        return self.pack(run["pack"])
+        """The pack copy the run started with."""
+        try:
+            return self.packs.at(run["pack"], run["pack_hash"])
+        except (KeyError, PackError) as exc:
+            raise GuardError(f"the pack copy {run['pack_hash']} that run {run['id']} started "
+                             f"with cannot be used: {exc}") from exc
 
     def _frozen_pack(self, run: dict[str, Any]) -> Pack:
-        """The run's pack, for executing anything that decides a verdict. The
-        manifest and specification must be those recorded when the run started:
-        the exit-code map, instance parameters and commands are part of the
-        check as much as the checker file is."""
+        """The run's pack copy, for executing anything that decides a verdict.
+        Every file of it must be as it was when the run started: the exit-code
+        map, instance parameters and commands are part of the check as much as
+        the checker file is."""
         pack = self._run_pack(run)
-        _require(pack.content_hash() == run["pack_hash"],
-                 f"the pack has changed since run {run['id']} started: its manifest or "
-                 "specification no longer matches the hash the run recorded")
+        actual = pack.tree_hash()
+        _require(actual == run["pack_hash"],
+                 f"the pack copy for run {run['id']} has changed since the run started: "
+                 f"its tree hash is {actual}, not the recorded {run['pack_hash']}")
         return pack
 
     def _held_attempt(self, actor: Actor, attempt_id: str) -> dict[str, Any]:
@@ -111,34 +214,100 @@ class LedgerService:
         return arts[-1] if arts else None
 
     # ---- human owner --------------------------------------------------
+    def _record_decision(self, actor: Actor, action: str, decision: Mapping[str, Any],
+                         run_id: str | None, subject: str, **taken: Any) -> str:
+        """Record the owner's decision on which `action` was taken on `subject`,
+        with anything else the action did (`taken`). It is written once the
+        action has succeeded, in the same call, so a refused action leaves no
+        decision behind."""
+        return self.ledger.create("Decision", {
+            "run_id": run_id, "action": action, "question": decision["question"],
+            "answer": decision["answer"], "shown": decision.get("shown", ""),
+            **({"options": list(decision["options"])} if "options" in decision else {}),
+            "subject": subject, **taken}, actor)
+
+    def _run_of(self, target: dict[str, Any]) -> str | None:
+        """The run a decision on `target` is taken in: a branch target's own
+        run, or the latest open run on a scoring target."""
+        if target["role"] == "branch":
+            return target["run_id"]
+        runs = self.ledger.query("Run", scoring_target_id=target["id"])
+        open_runs = [r for r in runs if r["state"] == "open"]
+        return (open_runs or runs or [{"id": None}])[-1]["id"]
+
     @tool("human_owner")
-    def start_run(self, actor: Actor, pack: str, tier: str, mode: str,
+    def start_run(self, actor: Actor, pack: str, tier: str, mode: str, decision: dict,
                   budget: dict | None = None, mode_locked: bool = False) -> dict:
-        p = self.pack(pack)
+        """Start a run on the pack as it now is in the project. Its current copy
+        is registered and the run checks against that copy. A checker the pack
+        ships is adopted when its fixtures pass."""
+        _decision_given("start_run", decision)
+        p = self._project_pack(pack)
         _require(tier in p.tiers(), f"pack {pack} has no tier {tier!r}")
         _require(mode in MODES, f"unknown mode {mode!r}; one of {', '.join(MODES)}")
-        targets = self.ledger.query("Target", pack=p.name, version=p.target_version,
-                                    role="scoring")
-        if targets:
-            target = targets[0]
-        else:
-            target_id = self.ledger.create("Target", {
-                "pack": p.name, "version": p.target_version, "role": "scoring",
-                "statement": p.statement, "claim_format": p.claim_format,
-                "baseline_rev": p.baseline_rev}, actor)
-            target = self.ledger.get("Target", target_id)
+        changed = self._frozen_meaning_changes(p)
+        _require(changed is None, str(changed))
+        p = self._register(p)
+        target = self._scoring_target(p, actor)
+        adopted, problem = self._adopt_shipped(p, target, actor)
+        target = self.ledger.get("Target", target["id"])
         run_id = self.ledger.create("Run", {
             "scoring_target_id": target["id"], "scoring_target_version": target["version"],
             "baseline_rev": target["baseline_rev"], "fixture_rev": p.fixture_rev(),
             "required_reviews": p.required_reviews_for(tier), "pack": p.name,
-            "pack_hash": p.content_hash(), "tier": tier, "mode": mode,
+            "pack_hash": p.tree_hash(), "tier": tier, "mode": mode, "state": "open",
             "mode_locked": bool(mode_locked), "budget": budget,
             "mode_history": [{"mode": mode, "by": actor.id}]}, actor)
-        return {"run_id": run_id, "target_id": target["id"],
-                "checker_frozen": bool(target["checker_hash"])}
+        out = {"run_id": run_id, "target_id": target["id"],
+               "checker_frozen": bool(target["checker_hash"]),
+               "shipped_checker_adopted": adopted is not None}
+        if problem:
+            out["shipped_checker_problem"] = problem
+        # The record names the checker this decision froze, when it froze one.
+        froze = {"shipped_checker_adopted": adopted} if adopted is not None else {}
+        out["decision_id"] = self._record_decision(actor, "start_run", decision, run_id, run_id,
+                                                   **froze)
+        return out
 
-    @tool("human_owner")
-    def freeze_checker(self, actor: Actor, target_id: str, draft_id: str) -> dict:
+    def _project_pack(self, name: str) -> Pack:
+        """The pack as it now is in the project: the registry's source for it."""
+        _require(isinstance(name, str) and name not in ("", ".", "..")
+                 and Path(name).name == name, f"{name!r} is not a pack name")
+        try:
+            source = self.packs.source(name)
+            if not (source / "pack.toml").is_file():
+                raise GuardError(self._no_such_pack(name))
+            return load_pack(source)
+        except KeyError as exc:
+            raise GuardError(f"no pack named {name!r} is registered") from exc
+        except PackError as exc:
+            raise GuardError(f"pack {name!r} cannot be used: {exc}") from exc
+
+    def _no_such_pack(self, name: str) -> str:
+        """Why `name` names no pack in the project's packs directory, with
+        the packs it holds."""
+        sources = self.packs.sources
+        try:
+            where = f"{sources.relative_to(self.project_dir)}/"
+        except (TypeError, ValueError):
+            where = f"{sources}/"
+        found = sorted(p.name for p in sources.iterdir()
+                       if (p / "pack.toml").is_file()) if sources.is_dir() else []
+        if not found:
+            return f"no pack named {name!r} under {where}, which holds none"
+        return f"no pack named {name!r} under {where}; the packs there are: {', '.join(found)}"
+
+    def _register(self, pack: Pack) -> Pack:
+        """The service's copy of `pack`, registered as the current one."""
+        try:
+            return self.packs.register(pack.root)
+        except PackError as exc:
+            raise GuardError(f"pack {pack.name!r} cannot be used: {exc}") from exc
+
+    @tool("human_owner", changes="target_id")
+    def freeze_checker(self, actor: Actor, target_id: str, draft_id: str,
+                       decision: dict) -> dict:
+        _decision_given("freeze_checker", decision)
         target = self._get("Target", target_id)
         draft = self._get("CheckerDraft", draft_id)
         _require(draft["target_id"] == target_id, "the draft was written for a different target")
@@ -149,64 +318,182 @@ class LedgerService:
         _require(len(authors) >= 2, "freezing needs drafts by two distinct checker authors; "
                                     f"this target has {len(authors)}")
         checker_id = self.ledger.freeze_checker(target_id, draft_id, actor)
-        if target["role"] == "scoring":
-            path = self.pack(target["pack"]).checker_path
-            path.write_bytes(self.ledger.get_artifact(draft["sha256"]))
-        else:
-            path = self.ledger.artifact_path(draft["sha256"])
-        path.chmod(0o755)
-        return {"checker_id": checker_id, "sha256": draft["sha256"]}
+        self.ledger.artifact_path(draft["sha256"]).chmod(0o755)
+        return {"checker_id": checker_id, "sha256": draft["sha256"],
+                "decision_id": self._record_decision(actor, "freeze_checker", decision,
+                                                     self._run_of(target), target_id)}
 
-    @tool("human_owner")
-    def approve_branch(self, actor: Actor, target_id: str) -> None:
-        self._get("Target", target_id)
+    def _scoring_target(self, pack: Pack, actor: Actor) -> dict[str, Any]:
+        """The pack's scoring target at its current version, created if absent."""
+        targets = self.ledger.query("Target", pack=pack.name, version=pack.target_version,
+                                    role="scoring")
+        if targets:
+            return targets[0]
+        target_id = self.ledger.create("Target", {
+            "pack": pack.name, "version": pack.target_version, "role": "scoring",
+            "statement": pack.statement, "claim_format": pack.claim_format,
+            "baseline_rev": pack.baseline_rev}, actor)
+        return self.ledger.get("Target", target_id)
+
+    def _frozen_meaning_changes(self, new: Pack) -> str | None:
+        """Why a run cannot start on `new`: the scoring target of its version
+        has a frozen checker, and `new` alters what that checker decides. The
+        Checker record binds the checker's bytes, not the manifest's command,
+        exit-code map, score field, target, scoring or instance parameters, so
+        a change to any of them needs a new target version. The copy compared
+        with is the one the target's latest run used. Fixtures, the
+        specification, new instances and new tiers change freely."""
+        targets = self.ledger.query("Target", pack=new.name, version=new.target_version,
+                                    role="scoring")
+        if not (targets and targets[0]["checker_hash"]):
+            return None
+        runs = self.ledger.query("Run", scoring_target_id=targets[0]["id"])
+        old = self._run_pack(runs[-1]) if runs else self.pack(new.name)
+        changed = [f"[checker] {key}" for key in ("command", "exit_codes", "score_field", "path")
+                   if old.manifest["checker"].get(key) != new.manifest["checker"].get(key)]
+        changed += [f"[{table}]" for table in ("target", "score")
+                    if old.manifest[table] != new.manifest[table]]
+        before = {i.id: i.params for tier in old.tiers() for i in old.instances(tier)}
+        after = {i.id: i.params for tier in new.tiers() for i in new.instances(tier)}
+        changed += [f"the parameters of instance {name}" for name in before
+                    if name in after and after[name] != before[name]]
+        if not changed:
+            return None
+        return (f"version {new.target_version} of pack {new.name}'s target has a frozen "
+                f"checker, and the pack in the project alters what it decides "
+                f"({', '.join(changed)}); raise the target version ([target] version) to start "
+                "a run on it, and a checker is then frozen for the new version")
+
+    def _shipped(self, pack: Pack) -> tuple[bytes | None, str | None]:
+        """The bytes of the checker the pack ships, or why they cannot be adopted."""
+        try:
+            data = pack.checker_path.read_bytes()
+        except OSError as exc:
+            return None, f"the checker pack {pack.name} ships cannot be read: {exc.strerror}"
+        if hashlib.sha256(data).hexdigest() != pack.checker_sha256:
+            return None, (f"the checker file of pack {pack.name} does not have the hash its "
+                          f"manifest records, {pack.checker_sha256}")
+        return data, None
+
+    def _adopt_shipped(self, pack: Pack, target: dict[str, Any],
+                       actor: Actor) -> tuple[str | None, str | None]:
+        """Freeze the checker `pack` ships for its scoring target, with the
+        authors its manifest names, when the target has none frozen. The
+        checker must pass the pack's fixtures, and the freeze guards are
+        checked before any draft is written. Return the Checker's ID when it
+        was adopted, and why not when the pack ships one that was not."""
+        if target["checker_hash"] or not pack.checker_sha256:
+            return None, None
+        data, problem = self._shipped(pack)
+        if data is None:
+            return None, problem
+        with self._checker_file(data) as path:
+            results = run_fixtures(pack.fixtures_path, pack.selftest_argv(checker=path),
+                                   timeout=self.check_timeout, isolated=True)
+        failed = [f"{r.name} ({r.detail})" for r in results if not r.passed]
+        if failed:
+            return None, (f"the checker pack {pack.name} ships fails the pack's fixtures: "
+                           f"{'; '.join(failed)}")
+        try:
+            self.ledger.check_freeze(target["id"], pack.checker_authors, actor)
+        except GuardError as exc:
+            return None, f"the checker pack {pack.name} ships cannot be frozen: {exc}"
+        digest = self.ledger.put_artifact(data)
+        self_test = {"passed": len(results), "failed": []}
+        drafts = [self.ledger.create("CheckerDraft", {
+            "target_id": target["id"], "sha256": digest, "command": pack.command,
+            "self_test": self_test}, Actor(author, "checker_author"))
+            for author in pack.checker_authors]
+        checker_id = self.ledger.freeze_checker(target["id"], drafts[0], actor)
+        self.ledger.artifact_path(digest).chmod(0o755)
+        return checker_id, None
+
+    @tool("human_owner", changes="target_id")
+    def approve_branch(self, actor: Actor, target_id: str, decision: dict) -> dict:
+        _decision_given("approve_branch", decision)
+        target = self._get("Target", target_id)
         self.ledger.approve_target(target_id, actor)
+        return {"target_id": target_id, "state": self.ledger.get("Target", target_id)["state"],
+                "decision_id": self._record_decision(actor, "approve_branch", decision,
+                                                     self._run_of(target), target_id)}
 
-    @tool("human_owner")
-    def set_mode(self, actor: Actor, run_id: str, mode: str) -> None:
+    @tool("human_owner", changes="run_id")
+    def set_mode(self, actor: Actor, run_id: str, mode: str, decision: dict) -> dict:
+        _decision_given("set_mode", decision)
         run = self._get("Run", run_id)
         _require(mode in MODES, f"unknown mode {mode!r}; one of {', '.join(MODES)}")
         history = run["mode_history"] + [{"mode": mode, "by": actor.id}]
         self.ledger.update("Run", run_id, {"mode": mode, "mode_history": history}, actor)
+        return {"run_id": run_id, "mode": mode,
+                "decision_id": self._record_decision(actor, "set_mode", decision, run_id, run_id)}
+
+    @tool("human_owner", changes="run_id")
+    def end_run(self, actor: Actor, run_id: str, decision: dict) -> dict:
+        """End a run. Its best verified score per instance, and the pack's
+        aggregate over them, are fixed from this point."""
+        _decision_given("end_run", decision)
+        run = self._get("Run", run_id)
+        best = self._best(run)
+        score, coverage = self._score(run, best), self._coverage(run, best)
+        self.ledger.update("Run", run_id, {"state": "ended", "final_best": best,
+                                           "final_score": score, **coverage}, actor)
+        return {"run_id": run_id, "final_score": score, **coverage, "final_best": best,
+                "decision_id": self._record_decision(actor, "end_run", decision, run_id, run_id)}
+
+    def open_runs(self) -> list[dict]:
+        """The runs the owner has not ended. Not a tool."""
+        with self._lock:
+            return [{"id": r["id"], "pack": r["pack"], "tier": r["tier"], "mode": r["mode"]}
+                    for r in self.ledger.query("Run") if r["state"] == "open"]
 
     # ---- coordinator --------------------------------------------------
     @tool("coordinator")
     def run_state(self, actor: Actor, run_id: str) -> dict:
+        """The run's targets and attempts, its best verified score per
+        instance, the pack's aggregate over them, and how many of the tier's
+        instances that covers: as fixed at its end, for a run that has ended."""
         run = self._get("Run", run_id)
         targets = [self.ledger.get("Target", run["scoring_target_id"])]
         targets += self.ledger.query("Target", run_id=run_id)
         attempts = self.ledger.query("Attempt", run_id=run_id)
+        state = run["state"]
+        if state == "ended":
+            best, score = run["final_best"], run["final_score"]
+            coverage = {"covered": run["covered"], "instances": run["instances"]}
+        else:
+            best = self._best(run)
+            score, coverage = self._score(run, best), self._coverage(run, best)
         return {
-            "run": run_id, "mode": run["mode"], "budget": run.get("budget"),
+            "run": run_id, "state": state, "mode": run["mode"], "budget": run["budget"],
             "targets": [{"id": t["id"], "role": t["role"], "version": t["version"],
                          "state": t["state"], "statement": t["statement"],
                          "checker_frozen": bool(t["checker_hash"])} for t in targets],
             "attempts": [{"id": a["id"], "instance": a["instance"], "route": a["route"],
                           "state": a["state"], "revision": a["revision"]} for a in attempts],
-            "best": self._best(run, attempts),
+            "best": best,
+            "score": score,
+            **coverage,
         }
 
-    def _best(self, run: dict[str, Any], attempts: list[dict[str, Any]]) -> dict[str, dict]:
-        """The best verified score per instance on the run's scoring target."""
-        lower = self._run_pack(run).better == "lower"
-        best: dict[str, dict] = {}
-        for att in attempts:
-            if (att["state"] not in ("verified", "accepted")
-                    or att["target_id"] != run["scoring_target_id"]):
-                continue
-            scores = [c["score"] for c in self.ledger.query("CheckRun", attempt_id=att["id"])
-                      if c["verdict"] == "accepted" and c.get("score") is not None
-                      and guards.bound_to_current(self.ledger, att, c)]
-            if not scores:
-                continue
-            score = min(scores) if lower else max(scores)
-            held = best.get(att["instance"])
-            if held is None or (score < held["score"] if lower else score > held["score"]):
-                best[att["instance"]] = {"attempt_id": att["id"], "score": score}
-        return best
+    def _score(self, run: dict[str, Any], best: dict[str, dict]) -> float | None:
+        return figures.score(self._run_pack(run), best)
+
+    def _coverage(self, run: dict[str, Any], best: dict[str, dict]) -> dict[str, int]:
+        return figures.coverage(self._run_pack(run), run, best)
+
+    def _best(self, run: dict[str, Any]) -> dict[str, dict]:
+        return figures.best(self.ledger, run, self._run_pack(run))
 
     @tool("coordinator", "referee")
-    def query(self, actor: Actor, kind: str, fields: list[str], **filters: Any) -> list[dict]:
+    def query(self, actor: Actor, kind: str, fields: list[str],
+              filters: Mapping[str, Any] | None = None) -> list[dict]:
+        """The named fields of the records of `kind` whose fields equal every
+        value in `filters`. A filter may name any field of the records, one
+        called `kind` or `fields` included."""
+        filters = {} if filters is None else filters
+        _require(isinstance(filters, Mapping)
+                 and all(isinstance(name, str) for name in filters),
+                 "query takes its filters as an object of field names and values")
         _require(kind in KINDS, f"unknown kind {kind!r}; one of {', '.join(KINDS)}")
         hidden: set[str] = set()
         if actor.role == "referee":
@@ -220,9 +507,10 @@ class LedgerService:
         return [{"id": row["id"],
                  **{f: None if f in hidden else row.get(f) for f in fields}} for row in rows]
 
-    @tool("coordinator")
+    @tool("coordinator", changes="run_id")
     def open_attempt(self, actor: Actor, run_id: str, instance: str, route: str, brief: str,
-                     target_id: str | None = None) -> str:
+                     target_id: str | None = None,
+                     timebox_minutes: float | None = None) -> str:
         run = self._get("Run", run_id)
         pack = self._run_pack(run)
         _require(instance in {i.id for i in pack.instances(run["tier"])},
@@ -230,89 +518,167 @@ class LedgerService:
         target = self._get("Target", target_id or run["scoring_target_id"])
         _require(target["id"] == run["scoring_target_id"] or target.get("run_id") == run_id,
                  f"target {target['id']} does not belong to run {run_id}")
+        _require(timebox_minutes is None
+                 or (isinstance(timebox_minutes, (int, float))
+                     and not isinstance(timebox_minutes, bool)
+                     and timebox_minutes > 0 and math.isfinite(timebox_minutes)),
+                 "timebox_minutes is a positive number")
         attempt_id = self.ledger.create("Attempt", {
             "run_id": run_id, "target_id": target["id"], "target_version": target["version"],
-            "instance": instance, "route": route, "claim": "", "brief": brief}, actor)
+            "instance": instance, "route": route, "claim": "", "brief": brief,
+            "timebox_minutes": timebox_minutes,
+            "expires_at": (self.clock() + timebox_minutes * 60
+                           if timebox_minutes is not None else None)}, actor)
         self.log_message(run_id, actor.id, attempt_id, brief.encode("utf-8"))
         return attempt_id
 
-    @tool("coordinator")
+    @tool("coordinator", changes="run_id")
     def open_branch_target(self, actor: Actor, run_id: str, statement: str, relation: str,
-                           reason: str) -> str:
+                           reason: str, definition: str) -> str:
+        """Open a branch target with its definition: the directory
+        `definition` (relative paths are taken from the project) holding
+        `branch.toml` and `fixtures/`. Its files are kept in the artifact
+        store, so the branch's checks need nothing from the project."""
         run = self._get("Run", run_id)
         _require(relation in RELATIONS, f"relation is one of {', '.join(RELATIONS)}")
         _require(bool(statement), "a branch target needs a statement")
+        _require(isinstance(definition, str) and bool(definition),
+                 "a branch target needs its definition: a directory holding branch.toml "
+                 "and fixtures/")
+        source = Path(self.project_dir or ".") / definition
+        _require(source.is_dir(), f"the branch definition {definition!r} is not a directory")
+        try:
+            files = {path.relative_to(source).as_posix(): path.read_bytes()
+                     for path in sorted(source.rglob("*")) if path.is_file()}
+        except OSError as exc:
+            raise GuardError(f"the branch definition {definition!r} cannot be read: "
+                             f"{exc}") from exc
+        with self._definition_dir(files) as root:
+            try:
+                branch = load_branch(root, self._run_pack(run))
+            except PackError as exc:
+                raise GuardError(f"the branch definition {definition!r} cannot be used: "
+                                 + "; ".join(exc.problems)) from exc
+            digest = tree_hash(root)
+        stored = {name: self.ledger.put_artifact(data) for name, data in files.items()}
         parent = self.ledger.get("Target", run["scoring_target_id"])
         return self.ledger.create("Target", {
             "pack": run["pack"], "version": 1, "role": "branch", "statement": statement,
-            "claim_format": parent.get("claim_format", ""), "baseline_rev": run["baseline_rev"],
+            "claim_format": branch.claim_format, "baseline_rev": run["baseline_rev"],
             "run_id": run_id, "parent_id": parent["id"], "parent_version": parent["version"],
-            "relation": relation, "reason": reason}, actor)
+            "relation": relation, "reason": reason,
+            "definition_path": str(source.resolve()), "definition_hash": digest,
+            "definition_files": stored, "command": branch.command,
+            "exit_codes": branch.exit_codes, "score_field": branch.score_field}, actor)
+
+    @contextlib.contextmanager
+    def _definition_dir(self, files: Mapping[str, bytes]):
+        """A branch definition's files in a directory of their own."""
+        with tempfile.TemporaryDirectory(prefix="arf-branch-") as tmp:
+            root = Path(tmp).resolve() / "definition"
+            for name, data in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            root.mkdir(exist_ok=True)
+            yield root
+
+    def _branch(self, target: dict[str, Any]) -> Branch | None:
+        """What a branch target's definition changes about its pack; None for
+        a scoring target."""
+        if target["role"] != "branch":
+            return None
+        return Branch(target["claim_format"], target["command"], target["exit_codes"],
+                      target.get("score_field"))
+
+    @contextlib.contextmanager
+    def _with_fixtures(self, target: dict[str, Any], pack: Pack):
+        """`pack` as drafts for `target` are tested against: for a branch
+        target, with the branch's definition applied and its stored fixtures
+        on disk."""
+        branch = self._branch(target)
+        if branch is None:
+            yield pack
+            return
+        files = {name: self.ledger.get_artifact(sha)
+                 for name, sha in target["definition_files"].items()}
+        with self._definition_dir(files) as root:
+            yield branch.applied_to(pack, root / "fixtures")
 
     @tool("coordinator")
     def compare_checkers(self, actor: Actor, target_id: str) -> dict:
         """Each draft's self-test, and the cases where the latest drafts of two
         different authors disagree."""
         target = self._get("Target", target_id)
-        pack = self.pack(target["pack"])
         drafts = self.ledger.query("CheckerDraft", target_id=target_id)
         latest = list({d["author"]: d for d in drafts}.values())
         disagreements = []
-        for i, a in enumerate(latest):
-            for b in latest[i + 1:]:
-                with self._draft_file(a["sha256"]) as path_a, \
-                        self._draft_file(b["sha256"]) as path_b:
-                    found = cross_check(pack, path_a, path_b, command_a=a["command"],
-                                        command_b=b["command"], timeout=self.check_timeout)
-                disagreements += [{"case": d.case, "a": {"draft_id": a["id"], **d.a},
-                                   "b": {"draft_id": b["id"], **d.b}} for d in found]
+        with self._with_fixtures(target, self.pack(target["pack"])) as pack:
+            for i, a in enumerate(latest):
+                for b in latest[i + 1:]:
+                    with self._draft_file(a["sha256"]) as path_a, \
+                            self._draft_file(b["sha256"]) as path_b:
+                        found = cross_check(pack, path_a, path_b, command_a=a["command"],
+                                            command_b=b["command"], timeout=self.check_timeout)
+                    disagreements += [{"case": d.case, "a": {"draft_id": a["id"], **d.a},
+                                       "b": {"draft_id": b["id"], **d.b}} for d in found]
         return {"drafts": [{"draft_id": d["id"], "author": d["author"], "sha256": d["sha256"],
                             "command": d["command"], "self_test": d.get("self_test")}
                            for d in drafts],
                 "disagreements": disagreements}
 
-    @tool("coordinator")
+    @tool("coordinator", changes="attempt_id")
     def close_attempt(self, actor: Actor, attempt_id: str, to: str, evidence: dict) -> str:
         _require(to in ("closed", "known", "refuted"),
                  "close_attempt moves an attempt to closed, known or refuted")
         self._get("Attempt", attempt_id)
         return self.ledger.transition(attempt_id, to, evidence, actor)
 
-    @tool("coordinator")
+    @tool("coordinator", changes="attempt_id")
     def assign_revision(self, actor: Actor, attempt_id: str) -> None:
-        """Free an attempt for a new worker to revise. An attempt in review is
-        reopened first, which needs a reproduced defect or a failed check."""
+        """Free an attempt for a new worker to revise. An attempt in review or
+        verified is reopened first, which needs a reproduced defect or a
+        failed check."""
         att = self._get("Attempt", attempt_id)
-        if att["state"] == "in_review":
+        if att["state"] in ("in_review", "verified"):
             self.ledger.transition(attempt_id, "open", {}, SERVICE)
         self.ledger.release_attempt(attempt_id, actor)
 
     @tool("coordinator", "human_owner")
     def usage(self, actor: Actor, run_id: str) -> dict:
         self._get("Run", run_id)
-        tokens: dict[str, dict[str, int]] = {}
-        wall: dict[str, float] = {}
-        for u in self.ledger.query("Usage", run_id=run_id):
-            by_type = tokens.setdefault(u["role"], {})
-            for kind, count in u["tokens"].items():
-                by_type[kind] = by_type.get(kind, 0) + count
-            wall[u["role"]] = wall.get(u["role"], 0.0) + u.get("wall_clock_s", 0.0)
-        return {"tokens": tokens, "wall_clock_s": wall}
+        return figures.usage(self.ledger, run_id)
 
     # ---- worker -------------------------------------------------------
-    @tool("worker")
+    @tool("worker", changes="attempt_id")
     def my_brief(self, actor: Actor, attempt_id: str) -> dict:
         att = self._get("Attempt", attempt_id)
         if att["claimed_by"] != actor.id:
             self.ledger.claim_attempt(attempt_id, actor)
             att = self.ledger.get("Attempt", attempt_id)
-        inst = self._run_pack(self.ledger.get("Run", att["run_id"])).instance(att["instance"])
+        run = self.ledger.get("Run", att["run_id"])
+        pack = self._run_pack(run)
+        inst = pack.instance(att["instance"])
+        starting = self._in_project(run["pack"], pack, inst.starting) if inst.starting else None
         return {"attempt_id": attempt_id, "instance": att["instance"], "params": inst.params,
-                "starting": str(inst.starting) if inst.starting else None,
+                "starting": str(starting) if starting else None,
                 "route": att["route"], "brief": att.get("brief", ""), "claim": att["claim"],
-                "revision": att["revision"]}
+                "revision": att["revision"], "timebox_minutes": att.get("timebox_minutes"),
+                "expires_at": att.get("expires_at")}
 
-    @tool("worker")
+    def expire_due(self) -> list[str]:
+        """Expire every open attempt whose time has passed; return their IDs.
+        An expired attempt takes no candidate. Not a tool: the entry point that
+        serves the tools calls it."""
+        with self._lock:
+            now = self.clock()
+            due = [a["id"] for a in self.ledger.query("Attempt", state="open")
+                   if a.get("expires_at") is not None and a["expires_at"] <= now]
+            for attempt_id in due:
+                self.ledger.transition(attempt_id, "expired", {}, SERVICE)
+            return due
+
+    @tool("worker", changes="attempt_id")
     def submit_candidate(self, actor: Actor, attempt_id: str, data: bytes, claim: str,
                          replay_command: str, notes: str = "") -> dict:
         att = self._held_attempt(actor, attempt_id)
@@ -333,7 +699,7 @@ class LedgerService:
         self.ledger.transition(attempt_id, "candidate", {}, actor)
         return {"revision": revision, "sha256": digest}
 
-    @tool("worker")
+    @tool("worker", changes="attempt_id")
     def close_route(self, actor: Actor, attempt_id: str, blocker: str,
                     artifact: bytes | None = None) -> str:
         att = self._held_attempt(actor, attempt_id)
@@ -348,35 +714,50 @@ class LedgerService:
         return self.ledger.transition(
             attempt_id, "closed", {"blocker": blocker, "blocker_artifact": digest}, actor)
 
-    @tool("worker")
+    @tool("worker", changes="attempt_id")
     def self_check(self, actor: Actor, attempt_id: str, data: bytes) -> dict:
         att = self._held_attempt(actor, attempt_id)
         _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
-        outcome = self._run_checker(att, bytes(data))
-        digest = self._store_output(att, outcome, "self_check_output")
+        outcome, _, _ = self._run_checker(att, bytes(data))
+        candidate_sha = self.ledger.put_artifact(bytes(data))
+        digest = self._store_output(att, outcome, "self_check_output",
+                                    candidate_sha256=candidate_sha)
         return {"verdict": outcome.verdict, "score": outcome.score,
-                "summary": _summary(outcome.output), "output_sha256": digest}
+                "summary": outcome.summary, "candidate_sha256": candidate_sha,
+                "output_sha256": digest}
 
     # ---- checker author -----------------------------------------------
     @contextlib.contextmanager
-    def _draft_file(self, sha256: str):
-        """A stored checker draft as an executable file in a directory of its own."""
+    def _checker_file(self, data: bytes):
+        """A checker's bytes as an executable file in a directory of its own."""
         with tempfile.TemporaryDirectory(prefix="arf-draft-") as tmp:
             path = Path(tmp).resolve() / "checker"
-            path.write_bytes(self.ledger.get_artifact(sha256))
+            path.write_bytes(data)
             path.chmod(0o755)
             yield path
+
+    def _draft_file(self, sha256: str):
+        """A stored checker draft as an executable file in a directory of its own."""
+        return self._checker_file(self.ledger.get_artifact(sha256))
 
     @tool("checker_author")
     def target_spec(self, actor: Actor, target_id: str) -> dict:
         target = self._get("Target", target_id)
+        if target["role"] == "branch":
+            definition = Path(target["definition_path"])
+            return {"target_id": target_id, "statement": target["statement"],
+                    "claim_format": target["claim_format"],
+                    "spec_path": str(definition / "branch.toml"),
+                    "fixtures_path": str(definition / "fixtures"),
+                    "exit_codes": dict(target["exit_codes"])}
         pack = self.pack(target["pack"])
         return {"target_id": target_id, "statement": target["statement"],
                 "claim_format": target.get("claim_format") or pack.claim_format,
-                "spec_path": str(pack.spec_path), "fixtures_path": str(pack.fixtures_path),
+                "spec_path": str(self._in_project(pack.name, pack, pack.spec_path)),
+                "fixtures_path": str(self._in_project(pack.name, pack, pack.fixtures_path)),
                 "exit_codes": dict(pack.exit_codes)}
 
-    @tool("checker_author")
+    @tool("checker_author", changes="target_id")
     def submit_checker(self, actor: Actor, target_id: str, data: bytes,
                        command: list[str]) -> dict:
         target = self._get("Target", target_id)
@@ -387,14 +768,21 @@ class LedgerService:
         pack = self.pack(target["pack"])
         problems = pack.command_problems(command)
         _require(not problems, "the checker command cannot be used: " + "; ".join(problems))
-        # A scoring target's checker runs under the command the pack declares, so
-        # the frozen hash covers everything the check executes.
-        _require(target["role"] != "scoring" or list(command) == pack.command,
-                 "a scoring target's checker runs under the manifest's [checker] command: "
-                 f"{pack.command}")
+        # A target's checker runs under the command its pack or branch declares,
+        # so the frozen hash covers everything the check executes.
+        branch = self._branch(target)
+        if branch is None:
+            _require(list(command) == pack.command,
+                     "a scoring target's checker runs under the manifest's [checker] command: "
+                     f"{pack.command}")
+        else:
+            _require(list(command) == branch.command,
+                     "a branch target's checker runs under the branch's [checker] command: "
+                     f"{branch.command}")
         digest = self.ledger.put_artifact(bytes(data))
-        with self._draft_file(digest) as path:
-            results = run_fixtures(pack.fixtures_path, pack.selftest_argv(command, checker=path),
+        with self._with_fixtures(target, pack) as tested, self._draft_file(digest) as path:
+            results = run_fixtures(tested.fixtures_path,
+                                   tested.selftest_argv(command, checker=path),
                                    timeout=self.check_timeout, isolated=True)
         self_test = {"passed": sum(r.passed for r in results),
                      "failed": [r.name for r in results if not r.passed]}
@@ -417,7 +805,7 @@ class LedgerService:
         raise GuardError(f"{actor.id} holds no review slot on revision {att['revision']} "
                          f"of attempt {att['id']}; call my_assignment first")
 
-    @tool("coordinator")
+    @tool("coordinator", changes="attempt_id")
     def assign_review(self, actor: Actor, attempt_id: str, checks: list[str]) -> list[str]:
         att = self._get("Attempt", attempt_id)
         _require(att["state"] in ("candidate", "in_review"),
@@ -434,7 +822,7 @@ class LedgerService:
             self.ledger.transition(attempt_id, "in_review", {"review_slots": ids}, actor)
         return ids
 
-    @tool("referee")
+    @tool("referee", changes="attempt_id")
     def my_assignment(self, actor: Actor, attempt_id: str) -> dict:
         att = self._get("Attempt", attempt_id)
         _require(actor.id not in guards.attempt_authors(self.ledger, att),
@@ -454,7 +842,7 @@ class LedgerService:
                 "candidate_sha256": candidate["sha256"], "assigned_check": mine["check"],
                 "claim": att["claim"], "instance": att["instance"], "params": inst.params}
 
-    @tool("referee")
+    @tool("referee", changes="attempt_id")
     def submit_review(self, actor: Actor, attempt_id: str, result: str,
                       evidence: bytes | None = None) -> str:
         att = self._get("Attempt", attempt_id)
@@ -476,7 +864,7 @@ class LedgerService:
             self._try_verify(attempt_id)
         return review_id
 
-    @tool("referee")
+    @tool("referee", changes="attempt_id")
     def file_defect(self, actor: Actor, attempt_id: str, root_cause: str,
                     minimal_trace: bytes, stage: str = "review") -> dict:
         att = self._get("Attempt", attempt_id)
@@ -485,8 +873,12 @@ class LedgerService:
                  "a defect needs a minimal trace")
         candidate = self._candidate(att)
         pack = self._frozen_pack(self.ledger.get("Run", att["run_id"]))
+        target = self.ledger.get("Target", att["target_id"])
+        checker = (self.ledger.artifact_path(target["checker_hash"])
+                   if target["checker_hash"] else None)
         outcome = run_reproduce(pack, self.ledger.get_artifact(candidate["sha256"]),
-                                bytes(minimal_trace), timeout=self.check_timeout)
+                                bytes(minimal_trace), timeout=self.check_timeout,
+                                checker_path=checker)
 
         def keep(data: bytes, kind: str, by: Actor) -> str:
             digest = self.ledger.put_artifact(data)
@@ -509,30 +901,54 @@ class LedgerService:
 
     # ---- checks -------------------------------------------------------
     def _frozen_checker(self, att: dict[str, Any]) -> tuple[Pack, dict[str, Any], Path]:
-        """The pack, the frozen Checker record and the checker file for an attempt."""
+        """The run's pack copy, the frozen Checker record and the checker file
+        for an attempt. The file is the frozen bytes in the artifact store. For
+        an attempt on a branch target, the pack copy has the branch's command,
+        verdicts and score field."""
         target = self.ledger.get("Target", att["target_id"])
         _require(bool(target["checker_hash"]),
                  f"no checker is frozen for target {target['id']} version {target['version']}")
         checker = self.ledger.get("Checker", target["checker_id"])
         pack = self._frozen_pack(self.ledger.get("Run", att["run_id"]))
-        path = (pack.checker_path if target["role"] == "scoring"
-                else self.ledger.artifact_path(checker["sha256"]))
-        return pack, checker, path
+        branch = self._branch(target)
+        if branch is not None:
+            pack = branch.applied_to(pack)
+        return pack, checker, self.ledger.artifact_path(checker["sha256"])
 
-    def _run_checker(self, att: dict[str, Any], candidate: bytes) -> CheckOutcome:
+    def _heldout(self, pack: Pack) -> Path | None:
+        """The held-out directory a pack's [heldout] table names. A relative
+        path is taken from the project's pack directory."""
+        if pack.heldout is None:
+            return None
+        return self.packs.source(pack.name) / pack.heldout
+
+    def _heldout_hash(self, pack: Pack, command: list[str]) -> dict[str, str]:
+        """`heldout_hash`, the tree hash of the held-out directory as a check
+        under `command` reads it, for a command that uses `{heldout}`."""
+        if "heldout" not in placeholders(command):
+            return {}
+        return {"heldout_hash": tree_hash(self._heldout(pack))}
+
+    def _run_checker(self, att: dict[str, Any],
+                     candidate: bytes) -> tuple[CheckOutcome, Pack, dict[str, Any]]:
+        """The outcome of the frozen checker on `candidate`, with the pack as
+        the check saw it and the Checker record."""
         pack, checker, path = self._frozen_checker(att)
         try:
-            return run_check(pack, att["instance"], candidate, checker["sha256"],
-                             timeout=self.check_timeout, checker_path=path,
-                             command=checker["command"])
+            outcome = run_check(pack, att["instance"], candidate, checker["sha256"],
+                                timeout=self.check_timeout, checker_path=path,
+                                command=checker["command"], heldout=self._heldout(pack))
         except CheckerTampered as exc:
             raise GuardError(str(exc)) from exc
+        return outcome, pack, checker
 
-    def _store_output(self, att: dict[str, Any], outcome: CheckOutcome, kind: str) -> str:
+    def _store_output(self, att: dict[str, Any], outcome: CheckOutcome, kind: str,
+                      **fields: Any) -> str:
+        """Store a check's output as an Artifact of `kind`, with `fields`."""
         digest = self.ledger.put_artifact(outcome.output)
         self.ledger.create("Artifact", {
             "attempt_id": att["id"], "attempt_revision": att["revision"], "kind": kind,
-            "sha256": digest, "size": len(outcome.output)}, SERVICE)
+            "sha256": digest, "size": len(outcome.output), **fields}, SERVICE)
         return digest
 
     def _try_verify(self, attempt_id: str) -> tuple[str, str | None]:
@@ -543,7 +959,7 @@ class LedgerService:
         except GuardError as exc:
             return self.ledger.get("Attempt", attempt_id)["state"], str(exc)
 
-    @tool("coordinator")
+    @tool("coordinator", changes="attempt_id")
     def request_check(self, actor: Actor, attempt_id: str) -> dict:
         att = self._get("Attempt", attempt_id)
         _require(att["state"] in ("candidate", "in_review"),
@@ -554,7 +970,8 @@ class LedgerService:
         _require(att["state"] == "in_review" or run["required_reviews"] == 0,
                  "this run requires reviews; call assign_review before request_check")
         candidate = self._candidate(att)
-        outcome = self._run_checker(att, self.ledger.get_artifact(candidate["sha256"]))
+        outcome, checked, checker = self._run_checker(
+            att, self.ledger.get_artifact(candidate["sha256"]))
 
         if att["state"] == "candidate":
             self.ledger.transition(attempt_id, "in_review", {}, SERVICE)
@@ -572,10 +989,17 @@ class LedgerService:
             "scope": f"{target['statement']} Instance {att['instance']}: "
                      f"{json.dumps(params, sort_keys=True)}",
             "environment_digest": outcome.environment_digest, "score": outcome.score,
-            "output_sha256": output_sha, "duration_s": outcome.duration_s}, SERVICE)
+            "output_sha256": output_sha, "duration_s": outcome.duration_s,
+            # What running the check again needs, without the ledger.
+            "command_template": list(checker["command"]), "params": params,
+            "pack": run["pack"], "pack_hash": run["pack_hash"],
+            "definition_hash": target.get("definition_hash"),
+            "exit_codes": dict(checked.exit_codes), "score_field": checked.score_field,
+            "timeout_s": self.check_timeout, "timed_out": outcome.timed_out,
+            **self._heldout_hash(checked, checker["command"])}, SERVICE)
 
         result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
-                  "checkrun_id": checkrun_id, "summary": _summary(outcome.output),
+                  "checkrun_id": checkrun_id, "summary": outcome.summary,
                   "output_sha256": output_sha}
         if outcome.verdict == "accepted":
             result["state"], pending = self._try_verify(attempt_id)
@@ -592,10 +1016,14 @@ class LedgerService:
         self.ledger.release_attempt(attempt_id, SERVICE)
         return result
 
-    @tool("human_owner")
-    def accept_result(self, actor: Actor, attempt_id: str) -> str:
-        self._get("Attempt", attempt_id)
-        return self.ledger.transition(attempt_id, "accepted", {}, actor)
+    @tool("human_owner", changes="attempt_id")
+    def accept_result(self, actor: Actor, attempt_id: str, decision: dict) -> dict:
+        _decision_given("accept_result", decision)
+        att = self._get("Attempt", attempt_id)
+        state = self.ledger.transition(attempt_id, "accepted", {}, actor)
+        return {"attempt_id": attempt_id, "state": state,
+                "decision_id": self._record_decision(actor, "accept_result", decision,
+                                                     att["run_id"], attempt_id)}
 
     @tool("coordinator", "human_owner", "worker", "referee")
     def open_output(self, actor: Actor, sha256: str) -> bytes:
@@ -634,18 +1062,144 @@ class LedgerService:
                 "content_sha256": digest}, SERVICE)
 
     def record_usage(self, run_id: str, agent_id: str, role: str, tokens: dict,
-                     wall_clock_s: float, attempt_id: str | None = None) -> str:
+                     wall_clock_s: float, attempt_id: str | None = None,
+                     message_ids: Sequence[str] = (), transcript: str | None = None) -> str:
+        """Record usage read from a transcript: the tokens of the API messages
+        `message_ids`, which the record names so that none is counted again."""
         with self._lock:
             return self.ledger.create("Usage", {
                 "run_id": run_id, "agent_id": agent_id, "role": role, "tokens": tokens,
-                "wall_clock_s": wall_clock_s, "attempt_id": attempt_id}, SERVICE)
+                "wall_clock_s": wall_clock_s, "attempt_id": attempt_id,
+                "message_ids": list(message_ids), "transcript": transcript}, SERVICE)
+
+    def counted_messages(self, transcript: str, run_id: str | None = None) -> set[str]:
+        """The IDs of the transcript's messages whose usage is recorded: in
+        any run, or in `run_id` when it is given."""
+        filters = {"transcript": transcript} if run_id is None else {
+            "transcript": transcript, "run_id": run_id}
+        with self._lock:
+            return {message for usage in self.ledger.query("Usage", **filters)
+                    for message in usage.get("message_ids") or ()}
+
+    def run_is_open(self, run_id: str) -> bool:
+        """Whether `run_id` names a run the owner has not ended. Not a tool."""
+        with self._lock:
+            try:
+                return self.ledger.get("Run", run_id)["state"] == "open"
+            except KeyError:
+                return False
+
+    @tool("coordinator")
+    def export(self, actor: Actor, run_id: str, dest: Path) -> dict:
+        """Write an export of run `run_id` into the directory `dest`, replacing
+        whatever an earlier export left there: the ledger's whole event log
+        (`events.jsonl`), every artifact the run's records name (`artifacts/`,
+        in the store's layout), each pack copy the run's checks used
+        (`packs/<name>/<hash>/`), each branch definition of the run
+        (`branches/<hash>/`), and `export.json`, which names the run and the
+        version of the framework's package that wrote the export."""
+        run = self._get("Run", run_id)
+        events = self.ledger.export()
+        records = self._records_of(run)
+        hashes = sorted({sha for kind, rows in records.items() for row in rows
+                         for sha in _artifact_hashes(kind, row)})
+        packs = {(run["pack"], run["pack_hash"])} | {
+            (c["pack"], c["pack_hash"]) for c in records["CheckRun"]}
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", dir=dest.parent))
+        try:
+            with (staging / "events.jsonl").open("w", encoding="utf-8") as f:
+                for event in events:
+                    f.write(json.dumps(event, sort_keys=True) + "\n")
+            for sha in hashes:
+                source = self.ledger.artifact_path(sha)
+                _require(source.is_file(), f"the artifact {sha} that run {run_id}'s records "
+                                           "name is not in the artifact store")
+                copy = staging / "artifacts" / sha[:2] / sha
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, copy)
+            for name, digest in sorted(packs):
+                try:
+                    source = self.packs.at(name, digest).root
+                except (KeyError, PackError) as exc:
+                    raise GuardError(f"the pack copy {name} {digest} that run {run_id}'s checks "
+                                     f"used cannot be exported: {exc}") from exc
+                shutil.copytree(source, staging / "packs" / name / digest)
+            for target in records["Target"]:
+                if target["role"] != "branch":
+                    continue
+                root = staging / "branches" / target["definition_hash"]
+                for name, sha in target["definition_files"].items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.ledger.artifact_path(sha), root / name)
+            exported_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
+            (staging / "export.json").write_text(json.dumps(
+                {"run_id": run_id, "exported_at": exported_at, "events": len(events),
+                 "artifacts": len(hashes), "format": 1, "arf_version": arf_version()},
+                indent=2) + "\n", encoding="utf-8")
+            _replace_directory(staging, dest)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        return {"path": str(dest), "events": len(events), "artifacts": len(hashes)}
+
+    @tool("coordinator")
+    def report(self, actor: Actor, run_id: str, folder: Path) -> dict:
+        """Export run `run_id` into `folder/export`, replacing an earlier
+        export, and write its report, `folder/REPORT.md`, from that export
+        alone. An `## Account` section in an earlier REPORT.md is kept."""
+        folder = Path(folder)
+        self.export(actor, run_id, folder / "export")
+        return {"path": str(write_report(folder / "export", folder / "REPORT.md", run_id))}
+
+    def _records_of(self, run: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        """The records of a run, by kind: the run, its targets (the scoring
+        target among them), their checker drafts and checkers, its attempts
+        with their artifacts, checks, reviews and defects, and its messages."""
+        targets = [self.ledger.get("Target", run["scoring_target_id"])]
+        targets += self.ledger.query("Target", run_id=run["id"])
+        target_ids = {t["id"] for t in targets}
+        attempts = self.ledger.query("Attempt", run_id=run["id"])
+        attempt_ids = {a["id"] for a in attempts}
+        records: dict[str, list[dict[str, Any]]] = {
+            "Run": [run], "Target": targets, "Attempt": attempts,
+            "Message": self.ledger.query("Message", run_id=run["id"])}
+        for kind in ("CheckerDraft", "Checker"):
+            records[kind] = [r for r in self.ledger.query(kind) if r["target_id"] in target_ids]
+        for kind in ("Artifact", "CheckRun", "Review", "Defect"):
+            records[kind] = [r for r in self.ledger.query(kind)
+                             if r["attempt_id"] in attempt_ids]
+        return records
 
 
-def _summary(output: bytes) -> Any:
-    """The checker's JSON object when the output is one, and otherwise the
-    whole output as text. Nothing is shortened."""
-    try:
-        parsed = json.loads(output.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return output.decode("utf-8", errors="replace")
-    return parsed if isinstance(parsed, dict) else output.decode("utf-8", errors="replace")
+# The fields of each kind of record that name an artifact by its hash.
+ARTIFACT_FIELDS = {
+    "Target": ("checker_hash",),
+    "Artifact": ("sha256", "candidate_sha256"),
+    "CheckRun": ("candidate_sha256", "checker_hash", "output_sha256"),
+    "Review": ("candidate_sha256", "evidence_artifact"),
+    "Defect": ("minimal_trace", "failing_candidate", "reproduce_output"),
+    "CheckerDraft": ("sha256",),
+    "Checker": ("sha256",),
+    "Message": ("content_sha256",),
+}
+
+
+def _artifact_hashes(kind: str, record: Mapping[str, Any]) -> list[str]:
+    """The hashes of the artifacts `record` names, its branch definition's
+    files among them."""
+    named = [record.get(field) for field in ARTIFACT_FIELDS.get(kind, ())]
+    if kind == "Target":
+        named += list((record.get("definition_files") or {}).values())
+    return [sha for sha in named if isinstance(sha, str) and sha]
+
+
+def _replace_directory(new: Path, dest: Path) -> None:
+    """Put the directory `new` at `dest`, removing what was there."""
+    old = None
+    if dest.exists():
+        old = Path(tempfile.mkdtemp(prefix=f".{dest.name}.old.", dir=dest.parent))
+        dest.rename(old / dest.name)
+    new.rename(dest)
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)

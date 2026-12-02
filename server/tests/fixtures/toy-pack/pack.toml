@@ -33,6 +33,12 @@ reproduce = ["python3", "{pack}/reproduce.py", "{candidate}", "{trace}"]
 [tiers.smoke]
 instances = [
   { id = "i1", params = { beat = 10, floor = 3 } },
+  { id = "i3", params = { beat = 20, floor = 5 } },
+]
+
+# A parameter holding shell metacharacters, which stays one argument.
+[tiers.argv]
+instances = [
   { id = "i2", params = { beat = "5 ; rm", floor = 1 } },
 ]
 

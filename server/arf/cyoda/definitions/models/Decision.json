@@ -1,0 +1,33 @@
+[
+  {
+    "ledger_id": "decision-000001",
+    "kind": "Decision",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"decision-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 25,
+    "sha256": "691e908633a9b33bb4b3e60067ccc65556e9764ec129114d2d6c0a50be3816e8"
+  },
+  {
+    "ledger_id": "decision-000001",
+    "kind": "Decision",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "691e908633a9b33bb4b3e60067ccc65556e9764ec129114d2d6c0a50be3816e8"
+  }
+]

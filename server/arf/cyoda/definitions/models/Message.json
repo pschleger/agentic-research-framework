@@ -1,0 +1,33 @@
+[
+  {
+    "ledger_id": "message-000001",
+    "kind": "Message",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"message-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 24,
+    "sha256": "b75a42aa5c92ae76faf5cfb2633b5691c518ee1eaf4b681a607b2a8439e46e01"
+  },
+  {
+    "ledger_id": "message-000001",
+    "kind": "Message",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "b75a42aa5c92ae76faf5cfb2633b5691c518ee1eaf4b681a607b2a8439e46e01"
+  }
+]

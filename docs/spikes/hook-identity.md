@@ -35,8 +35,8 @@ Other payload keys: `session_id`, `transcript_path`, `cwd`, `tool_use_id`, `prom
 
 ## Consequences for the design
 
-- The Identity section stands. The `SubagentStart` token fallback is not used.
+- Claude Code supplies each caller's identity to hooks, and the model cannot choose it. The design uses that identity, delivered by an HTTP hook report instead of a field written into the tool input; see [`process-identity.md`](process-identity.md). The `SubagentStart` token fallback is not used.
 - **Role mapping uses the namespaced type.** The server maps `arf:worker`, `arf:referee` and `arf:checker-author` to roles, treats a payload with neither key as the main session, and refuses everything else. A project agent that happens to be named `worker`, or a built-in agent such as `general-purpose`, has a different `agent_type` and is refused.
-- **`agent_id` is the Actor id.** It is unique per subagent, which is what claiming an attempt or a review slot needs.
-- **The stamp hook returns `updatedInput` and, for agent tools, `permissionDecision: "allow"`,** so that subagents are not stopped by prompts. For the human-owner tools it returns `updatedInput` only. See [`human-gate.md`](human-gate.md): a hook's `allow` does not override a tool marked as requiring user interaction, so this is a second line and not the gate itself.
-- The HMAC over `_actor` remains necessary: the stamp proves the value came through the hook only if the server can tell it from a value written by something else that reaches the server's transport.
+- **`agent_id` is the Actor ID.** It is unique per subagent, which is what claiming an attempt or a review slot needs.
+- **Rewriting tool input is possible, and that is a risk as well as a tool.** Any hook the session loads can change a call's arguments, including one an agent adds to the project's settings. The design does not rely on tool input to say who is calling.
+- Plugin agents' `tools` restrictions hold, so a role's agent has only the tools its definition lists.

@@ -1,0 +1,33 @@
+[
+  {
+    "ledger_id": "run-000001",
+    "kind": "Run",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"run-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 20,
+    "sha256": "bd4cab66eb967b19b9d1e9f4aeeb154cd616a94da3bcd6a79352a9a4d7458b96"
+  },
+  {
+    "ledger_id": "run-000001",
+    "kind": "Run",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "bd4cab66eb967b19b9d1e9f4aeeb154cd616a94da3bcd6a79352a9a4d7458b96"
+  }
+]

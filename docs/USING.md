@@ -1,0 +1,145 @@
+# Using the framework
+
+The framework helps you do research with Claude Code. You open Claude Code in a project that holds a problem pack and start a run. Your session becomes the coordinator: it tries competing lines of inquiry through subagents, talks the work through with you, and records every attempt. A result is verified only when a checker that was frozen before the result existed has passed it, and it stands once you accept it. Every run leaves a record from which its results can be explained and checked again by someone who took no part in it.
+
+Results are reviewed independently afterwards, by people who took no part in the run, so the framework does not try to defend against an agent that sets out to cheat: its rules guard against ordinary mistakes, such as an agent fooling itself, and the record is what a reviewer checks.
+
+## What you need
+
+- Claude Code.
+- [uv](https://docs.astral.sh/uv/) and `python3` on your `PATH`.
+- Optionally, [cyoda-go](https://github.com/cyoda/cyoda-go) as `cyoda` on your `PATH` (see [Cyoda](#cyoda)).
+
+Nothing else needs installing, running or configuring.
+
+## Install
+
+The framework is a Claude Code plugin, switched on per project. Add its repository as a plugin marketplace once, then install the plugin in each research project, from that project's directory:
+
+```
+claude plugin marketplace add <repository>
+claude plugin install arf@arf --scope local
+```
+
+`<repository>` is the framework's GitHub repository (`owner/name`), a git URL, or the path of a checkout. `--scope local` switches the plugin on in this project for you alone. `--scope project` instead records the setting in the project's `.claude/settings.json`, so that it is shared, through the repository, with everyone who works on the project.
+
+To try the plugin for one session without installing it, start Claude Code in the project's directory and load the plugin from a checkout of the framework:
+
+```
+claude --plugin-dir <checkout>
+```
+
+A session that runs inside a sandbox, such as Agent Safehouse, needs read access to the plugin's directory: the checkout given to `--plugin-dir`, or Claude Code's plugin cache for an installed plugin. Without it Claude Code does not load the plugin, and `/arf:run` is an unknown command. Read-only access is enough.
+
+In a project where you never use the plugin, it creates nothing.
+
+## A first run on the toy pack
+
+The toy pack's claim is a text file holding one integer, which must be at or above a floor and below a number to beat. It is small enough to see the whole process in a few minutes.
+
+1. Make a project and copy the toy pack into it from a checkout of the framework (`git clone <repository>` makes one):
+
+   ```
+   mkdir -p ~/arf-try/packs
+   cp -R <checkout>/server/tests/fixtures/toy-pack ~/arf-try/packs/toy-pack
+   cd ~/arf-try
+   ```
+
+2. Install the plugin there as above, or use `--plugin-dir`, and open Claude Code. The first session needs network access once: uv builds the ledger service's environment, with its Python dependencies, as the session starts. If that fails, the ledger tools are missing and `/mcp` shows the plugin's `ledger` server as failed; connect to the network and reconnect the server from `/mcp`, or start Claude Code again.
+3. Start a run on the pack's smoke tier, its smallest instances:
+
+   ```
+   /arf:run toy-pack --tier smoke
+   ```
+
+4. The coordinator asks how involved you want to be and whether to set a budget, and then asks you to start the run.
+5. The toy pack has no frozen checker, so two checker-author agents each write one. The coordinator tells you how each decides, how they did on the pack's test cases, where it probed them for disagreements, and which it recommends. You choose one to freeze.
+6. Workers try routes to the target, and the coordinator has each candidate checked. A candidate that passes is verified, and the coordinator asks whether you accept it.
+7. When you are done, tell the coordinator to end the run, then run `/arf:report`.
+
+`/arf:status` shows the run at any time.
+
+Ledger calls never ask for permission. The agents' own work, writing files and running scripts in the project, follows the session's permission mode, so in the default mode each such step can stop the run with a prompt. For a run that should go on unattended, start the session with permissions that let the agents write and run in the project: `claude --permission-mode acceptEdits` approves file edits without asking, while commands still ask, and allow rules such as `--allowed-tools "Bash(python3 *)"`, or the same rules under `permissions.allow` in `.claude/settings.local.json`, approve the commands they match. `claude --dangerously-skip-permissions` approves every action anywhere on the machine, and Claude Code recommends it only inside a sandbox with no internet access.
+
+The toy pack also holds a reference `checker.py`, which the framework's own tests use. Agents can read it, so a run on the toy pack shows how the process works, not how independent its checkers are.
+
+## What you will be asked and why
+
+Six decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
+
+- **Starting a run:** the pack, tier, mode and budget. The run checks against a copy of the pack as it is at that moment.
+- **Freezing a checker:** which of two independently written checkers judges every result on the target. Once frozen it cannot be changed for that target version, which is what makes its verdicts comparable.
+- **Accepting a result:** whether a verified result stands. An accepted result is final: it cannot be revised or refuted after that.
+- **Approving a branch target:** whether a related question found during the run may have its results accepted and reported, beside the run's score and never in it.
+- **Changing the mode:** how often the coordinator stops for you. It never changes what counts as verified.
+- **Ending the run:** the run's score is fixed at its best verified results, and nothing more can be done in the run.
+
+The modes are:
+
+| Mode | The coordinator stops |
+| --- | --- |
+| Hands-on | Often: it shows what it learned, proposes what to try next, and decides with you |
+| Checkpoint | At moments it judges worth a conversation, such as a change of direction or a result ready to accept |
+| Autonomous | Only for your decisions |
+
+## Reading the report
+
+`/arf:report` writes `runs/<run id>/REPORT.md` in the project: a compact digest of the run's record, written for agents rather than for reading through. It gives every fact once, with the IDs and hashes that find it in the export: the run's terms, the coordinator's account of what happened and what was learned, your decisions with what you were shown and the choices offered, every attempt with its events in order, what was verified and with which check, any branch targets, the usage by role, and the commands that check every result again. To have any part of it explained, ask the coordinator, which works from the report. It can be written at any time, during the run or long after it.
+
+## Reproducing a result
+
+`/arf:report` also writes the run's export into `runs/<run id>/export/`. `arf-replay` runs every check the export records again, from the export alone, and reports each as reproduced, different, or could not be run, with the verdict then and now. It needs no Claude, no plugin and no Cyoda: only the framework's package and the programs the checkers run. From a checkout:
+
+```
+uvx --from <checkout>/server arf-replay runs/<run id>/export
+```
+
+`--heldout <directory>` gives it a pack's held-out data, for checks that read it, and `--json` prints the results as JSON. `uvx --from <checkout>/server arf-report <export directory>` prints the report written from an export alone, or writes it to a file with `-o FILE`.
+
+## Sharing an export
+
+The export is what you share with a reviewer or archive: the project's whole event log, each event with the time it was recorded and the hash of the one before, with every candidate, checker, output and pack copy the run's checks used. The log covers every run in the project, because it is one hash chain, so sharing one run's export also shares the other runs' briefs, claims and decisions; to share a run on its own, keep it in a project of its own. A reviewer runs `arf-replay` on it; an export altered after the fact fails replay. Held-out data is not in an export; a reviewer who has it passes it with `--heldout`.
+
+## Where the record lives
+
+Everything a run records is in `.arf/` in the project: the ledger, every artifact by its content hash, and the copy of each pack a run started with. `.arf/` keeps itself out of git, so the export is the thing to share. Moving or archiving the project takes the record along. Workers' and referees' files, exports and reports are under `runs/` in the project, and checker authors work in directories outside it.
+
+Your messages in a session reach the ledger through `.arf/inbox.jsonl` while that session's ledger service runs. They are recorded from the moment the session starts or resumes a run; what you wrote in the session before that is passed over. If the ledger service restarts during a run, the messages you send before the coordinator's next step on the run are recorded with that step. The file is emptied as it is read, and when the last session's ledger service ends.
+
+One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended nothing more can be done in it, and it can still be reported on, exported and replayed.
+
+## Looking at cases in the browser
+
+`arf-ui` shows the project's record in a browser: every case (a run) of the project, the running ones first and the completed ones below, and one page per case with its result, the evidence behind it, the path that led to it, your decisions, the cost in tokens, and the record's events. From a checkout, in the project:
+
+```
+uvx --from <checkout>/server arf-ui
+```
+
+It prints the page's address, on `127.0.0.1` only, and opens it. `--project <directory>` names a project other than the current directory, `--port <number>` names the port, and `--no-open` leaves the browser alone. It runs until interrupted.
+
+It works with or without a session. Beside a running session it follows the record and shows new steps within a few seconds; alone, days later, it shows the cases as they were left. When the record is kept in Cyoda and no session runs, it starts the project's instance and stops it on exit; a session's instance it uses as it is and leaves running.
+
+The page only reads. Decisions are answered in the session. A running case is marked "Ready for your decision" when the record shows that the next step is yours: a verified result that is the best of its instance and not yet accepted, a target with a checker draft and no frozen checker, or a branch target not yet approved. The mark is read from the state of the record, not from a question, so a verified result you leave unaccepted stays marked until the run ends.
+
+Scores are shown under the pack's own name for its score. Tokens are recorded when an agent stops, so a running agent's tokens appear then.
+
+## Cyoda
+
+The ledger is kept in a local [cyoda-go](https://github.com/cyoda/cyoda-go) instance when the `cyoda` binary is on your `PATH` at the moment the project's record is first created, and in a plain event log file otherwise. Cyoda adds an entity database with a workflow state per record and a full audit history, so the run can also be inspected there. Both stores replay to the same state, and both export the same way. `ARF_STORE=file` or `ARF_STORE=cyoda` in the environment chooses the store when the record is first created; after that a record keeps its store, and `/arf:status` says which. Provisioning the instance also needs `openssl` on your `PATH`, for its signing key. A record kept in Cyoda needs `cyoda` on your `PATH` in later sessions too. The instance runs under `.arf/cyoda/` and stops with the session.
+
+To install cyoda-go 0.9.1, the version the framework is tested with (the script needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and installs to `~/.local/bin`):
+
+```
+curl -fsSL https://github.com/cyoda/cyoda-go/releases/download/v0.9.1/install.sh | CYODA_VERSION=v0.9.1 CYODA_COSIGN_VERIFY=required sh
+```
+
+## Writing a pack
+
+A problem pack describes one research problem: the question, its instances, how a candidate is checked and how results score. Packs live in `packs/<name>/` in the project. In a session, run:
+
+```
+/arf:pack my-problem
+```
+
+The skill works through the pack with you, writes it to `packs/my-problem/` and ends with the manifest validator. The checker is not written at this stage: it comes from the first run on the pack, where two agents write one each from the specification alone and you choose which to freeze. A pack can instead ship a frozen checker, recorded in its `pack.toml` with its hash and authors; the coordinator tells you when it does, and starting the run adopts it once it passes the pack's fixtures.

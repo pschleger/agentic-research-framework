@@ -1,9 +1,12 @@
-"""Tests for the reference ledger: the binding rule, role checks and replay."""
+"""Tests for the ledger: the binding rule, role checks and replay. Each runs on
+every store (the `ledgers` fixture); an export is audited by the file ledger."""
 import pytest
 
 from arf.ledger import Actor, FileLedger, GuardError
 from arf.ledger.filestore import ChainError, event_hash
 from arf.ledger.interface import KINDS
+
+from helpers import Clock
 
 OWNER = Actor("alice", "human_owner")
 COORD = Actor("coord-1", "coordinator")
@@ -39,8 +42,8 @@ def new_attempt(led, run, target, actor=WORKER):
                                   "claim": "design of size 40"}, actor)
 
 
-def build(tmp_path, role="scoring", required_reviews=2, freeze=True):
-    led = FileLedger(tmp_path / "ledger")
+def build(ledgers, role="scoring", required_reviews=2, freeze=True, name="ledger"):
+    led = ledgers.open(name)
     target = new_target(led, role)
     if freeze:
         led.freeze_checker(target, new_draft(led, target), OWNER)
@@ -50,8 +53,8 @@ def build(tmp_path, role="scoring", required_reviews=2, freeze=True):
 
 
 @pytest.fixture
-def setup(tmp_path):
-    return build(tmp_path)
+def setup(ledgers):
+    return build(ledgers)
 
 
 def add_candidate(led, att, data=b"candidate v1", actor=WORKER):
@@ -181,8 +184,8 @@ def test_review_only_by_the_referee_it_names(setup):
         led.create("Review", fields, Actor("ref-a", "worker"))
 
 
-def test_unfrozen_branch_checker_blocks_verified(tmp_path):
-    led, _, _, a = build(tmp_path, role="branch", required_reviews=0, freeze=False)
+def test_unfrozen_branch_checker_blocks_verified(ledgers):
+    led, _, _, a = build(ledgers, role="branch", required_reviews=0, freeze=False)
     rev, digest = add_candidate(led, a)
     to_review(led, a)
     with pytest.raises(GuardError, match="no checker frozen"):
@@ -212,7 +215,7 @@ def verified_ledger(setup):
     return led, att
 
 
-def test_export_replays_to_the_same_state(setup, tmp_path):
+def test_export_replays_to_the_same_state(setup, ledgers, tmp_path):
     led, att = verified_ledger(setup)
     fresh = FileLedger(tmp_path / "replayed")
     fresh.replay(led.export())
@@ -220,7 +223,7 @@ def test_export_replays_to_the_same_state(setup, tmp_path):
         assert fresh.query(kind) == led.query(kind)
     assert fresh.export() == led.export()
 
-    reopened = FileLedger(led.root)  # reload from events.jsonl on disk
+    reopened = ledgers.reopen(led)  # reload from the store
     assert reopened.get("Attempt", att)["state"] == "verified"
 
 
@@ -245,3 +248,36 @@ def test_guards_still_checked_on_replay(setup, tmp_path):
         prev = event_hash(e)
     with pytest.raises(GuardError):
         FileLedger(tmp_path / "audit").replay(rebuilt)
+
+
+def test_every_event_carries_the_time_it_was_recorded(ledgers, tmp_path):
+    clock = Clock(1_800_000_000.0)
+    led = ledgers.open(clock=clock)
+    target = new_target(led)
+    clock.now += 61.5
+    led.freeze_checker(target, new_draft(led, target), OWNER)
+    events = led.export()
+    assert [e["at"] for e in events] == ["2027-01-15T08:00:00Z", "2027-01-15T08:01:01Z",
+                                         "2027-01-15T08:01:01Z"]
+    assert ledgers.reopen(led).export() == events  # the store keeps it
+    audit = FileLedger(tmp_path / "audit")
+    audit.replay(events)
+    assert audit.export() == events  # replay keeps the recorded times, not its own
+    edited = [dict(e) for e in events]
+    edited[0]["at"] = "2027-01-15T07:00:00Z"
+    with pytest.raises(ChainError):  # the time is part of what the chain covers
+        FileLedger(tmp_path / "edited").replay(edited)
+
+
+def test_a_decision_keeps_the_options_offered(ledgers, registry, packs_root):
+    """The choices put to the owner are kept with the decision, in order, on
+    every store, and read back the same from a reopened ledger."""
+    from arf.service import LedgerService
+    led = ledgers.open()
+    svc = LedgerService(led, registry, project_dir=packs_root.parent)
+    options = ["Catch-all draft (Recommended)", "Draft without the catch-all", "Neither yet"]
+    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous",
+                        {"question": "Start the run?", "answer": options[0],
+                         "options": options})
+    assert led.get("Decision", run["decision_id"])["options"] == options
+    assert ledgers.reopen(led).get("Decision", run["decision_id"])["options"] == options

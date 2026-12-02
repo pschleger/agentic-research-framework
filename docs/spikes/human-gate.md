@@ -45,4 +45,4 @@ After a "No", the session reports that the call did not run and stops to wait fo
 
 - The human-owner tools carry `"anthropic/requiresUserInteraction": true`. The conformance suite's case "`accept_result` with no person present is denied" is met by the flag alone.
 - The elicitation fallback and the one-time-code fallback are not selected. The design's primary mechanism stands as written: Claude Code prompts the person on every call of a flagged tool, in bypass mode too, the call waits for the answer, and no allow rule, permission mode or approving hook runs the tool without it.
-- The stamp hook does not return `allow` for owner tools (see [`hook-identity.md`](hook-identity.md)), so the gate does not rest on the flag alone.
+- The prompt is Claude Code's, so it protects only calls that come through Claude Code. The server therefore accepts calls from the session process alone; see [`process-identity.md`](process-identity.md).

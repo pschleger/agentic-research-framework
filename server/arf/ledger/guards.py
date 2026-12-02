@@ -19,6 +19,10 @@ TRANSITIONS: dict[tuple[str, str], str] = {
     ("open", "known"): "prior_art_reference",
     ("open", "closed"): "reproducible_blocker",
     ("open", "expired"): "timebox_elapsed",
+    # A defect reproduced after verification: the attempt leaves verified as
+    # it could have left review.
+    ("verified", "open"): "check_failed_or_defect",
+    ("verified", "refuted"): "refuted_by_coordinator",
     ("verified", "accepted"): "human_owner_only",
 }
 
@@ -56,6 +60,28 @@ def bound_to_current(view, attempt: dict[str, Any], entity: dict[str, Any]) -> b
             and entity["candidate_sha256"] == art["sha256"])
 
 
+def best_verified(view, run: dict[str, Any], lower: bool) -> dict[str, dict]:
+    """The best verified score per instance on the run's scoring target: for
+    each instance, the attempt (verified or accepted) whose accepted check of
+    its current revision scored best, lower scores being better when `lower`
+    and higher ones otherwise."""
+    best: dict[str, dict] = {}
+    for att in view.query("Attempt", run_id=run["id"]):
+        if (att["state"] not in ("verified", "accepted")
+                or att["target_id"] != run["scoring_target_id"]):
+            continue
+        scores = [c["score"] for c in view.query("CheckRun", attempt_id=att["id"])
+                  if c["verdict"] == "accepted" and c.get("score") is not None
+                  and bound_to_current(view, att, c)]
+        if not scores:
+            continue
+        score = min(scores) if lower else max(scores)
+        held = best.get(att["instance"])
+        if held is None or (score < held["score"] if lower else score > held["score"]):
+            best[att["instance"]] = {"attempt_id": att["id"], "score": score}
+    return best
+
+
 def _holds_or_coordinates(attempt: dict[str, Any], actor: Actor) -> bool:
     return actor.role == "coordinator" or (
         actor.role == "worker" and actor.id == attempt.get("claimed_by"))
@@ -85,7 +111,8 @@ def check(view, attempt: dict[str, Any], to_state: str, evidence: dict[str, Any]
                      "no referees assigned")
 
     elif guard == "check_failed_or_defect":
-        _require(actor.role == "service", "only the ledger service reopens an attempt in review")
+        _require(actor.role == "service",
+                 "only the ledger service reopens an attempt in review or verified")
         failed = any(bound_to_current(view, attempt, c) and c["verdict"] != "accepted"
                      for c in view.query("CheckRun", attempt_id=attempt["id"]))
         _require(failed or has_reproduced_defect(view, attempt),
@@ -117,6 +144,9 @@ def check(view, attempt: dict[str, Any], to_state: str, evidence: dict[str, Any]
         target = view.get("Target", attempt["target_id"])
         _require(target["role"] != "branch" or bool(target.get("approved_by")),
                  "the branch target has not been approved by the human owner")
+        _require(not has_reproduced_defect(view, attempt),
+                 "a reproduced defect stands against the current revision; the coordinator "
+                 "refutes the attempt or frees it for revision")
 
 
 def binding_rule(view, attempt: dict[str, Any]) -> None:

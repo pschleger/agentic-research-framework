@@ -23,7 +23,8 @@ def test_toy_pack_loads():
     pack = load_pack(TOY)
     assert pack.name == "toy-pack"
     assert pack.target_version == 1
-    assert [i.id for i in pack.instances("smoke")] == ["i1", "i2"]
+    assert [i.id for i in pack.instances("smoke")] == ["i1", "i3"]
+    assert [i.id for i in pack.instances("argv")] == ["i2"]
     assert pack.required_reviews == 0
 
 
@@ -45,6 +46,15 @@ def test_param_with_metacharacters_is_one_argument(tmp_path):
     argv = load_pack(TOY).check_argv("i2", tmp_path / "c")
     assert argv[argv.index("--beat") + 1] == "5 ; rm"
     assert len(argv) == 8
+
+
+def test_heldout_table_names_its_path(tmp_path):
+    with pytest.raises(PackError) as raised:
+        load_pack(edited_toy(tmp_path / "a", lambda t: t + '\n[heldout]\ndescription = "x"\n'))
+    assert raised.value.problems == ["[heldout] is missing path"]
+    pack = load_pack(edited_toy(tmp_path / "b", lambda t: t + '\n[heldout]\npath = "../held"\n'))
+    assert pack.heldout == "../held"
+    assert load_pack(TOY).heldout is None
 
 
 def test_unmapped_exit_code_is_error():
@@ -71,6 +81,23 @@ def test_unknown_placeholder_is_a_problem(tmp_path):
     with pytest.raises(PackError) as exc:
         load_pack(root)
     assert any("ceiling" in p for p in exc.value.problems)
+
+
+@pytest.mark.parametrize("authors", ["", "authors = []\n", 'authors = "a"\n'],
+                         ids=["missing", "empty", "not a list"])
+def test_shipped_checker_hash_needs_authors(tmp_path, authors):
+    root = edited_toy(tmp_path, lambda t: t.replace('sha256 = ""',
+                                                    f'sha256 = "{"0" * 64}"\n{authors}'))
+    with pytest.raises(PackError) as exc:
+        load_pack(root)
+    assert any("authors" in p for p in exc.value.problems), exc.value.problems
+
+
+def test_shipped_checker_authors_are_read(tmp_path):
+    root = edited_toy(tmp_path, lambda t: t.replace(
+        'sha256 = ""', f'sha256 = "{"0" * 64}"\nauthors = ["a", "b"]'))
+    assert load_pack(root).checker_authors == ["a", "b"]
+    assert load_pack(TOY).checker_authors == []
 
 
 def test_content_hash_changes_with_the_spec(tmp_path):

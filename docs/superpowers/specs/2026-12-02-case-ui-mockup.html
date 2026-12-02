@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARF mockup: cases</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@300;400;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* Carbon Gray 10 theme tokens */
+  --background: #f4f4f4; --layer-01: #ffffff; --layer-02: #f4f4f4; --layer-accent: #e0e0e0;
+  --text-primary: #161616; --text-secondary: #525252; --text-helper: #6f6f6f; --text-placeholder: #a8a8a8;
+  --border-subtle: #e0e0e0; --border-strong: #8d8d8d; --interactive: #0f62fe; --link: #0f62fe;
+  --support-success: #24a148; --support-error: #da1e28; --support-warning: #f1c21b; --support-info: #0043ce;
+  /* names the markup already uses */
+  --surface: var(--background); --raised: var(--layer-01); --sunk: #f4f4f4; --warm: var(--layer-01);
+  --ink: var(--text-primary); --ink-2: var(--text-secondary); --muted: var(--text-secondary); --meta: var(--text-helper); --faint: #a8a8a8;
+  --rule: var(--border-subtle); --rule-soft: #e0e0e0; --rule-strong: #c6c6c6;
+  --ok-ink: #0e6027; --ok-fill: #a7f0ba; --ok-live: #24a148;
+  --work-ink: #0043ce; --work-fill: #d0e2ff; --work-ring: #4589ff;
+  --bad-ink: #a2191f; --bad-fill: #ffd7d9; --bad-mark: #da1e28;
+  --wait-ink: #684e00; --wait-fill: #fcf4d6; --wait-mark: #f1c21b;
+  --idle-fill: #e0e0e0;
+  --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+  --serif: var(--sans);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--text-primary); font: 400 14px/1.43 var(--sans); letter-spacing: .16px; }
+a { color: inherit; }
+.wrap { max-width: 1312px; margin: 0 auto; padding: 0 32px; }
+.mocknote { background: #edf5ff; color: var(--text-primary); font-size: 12px; padding: 8px 0; border-bottom: 1px solid #d0e2ff; }
+.mocknote b { font-weight: 600; }
+.mocknote button { margin-left: 8px; font: 400 12px var(--sans); background: transparent; color: var(--interactive); border: 1px solid var(--interactive); padding: 3px 12px; cursor: pointer; }
+.mocknote button.on { background: var(--interactive); color: #fff; }
+header.top { background: #161616; color: #f4f4f4; }
+header.top .wrap { display: flex; align-items: center; gap: 32px; height: 48px; max-width: none; padding: 0 16px; }
+.logo { font: 600 14px var(--sans); }
+.logo span { color: #c6c6c6; font: 400 14px var(--sans); margin-left: 4px; }
+nav { display: flex; font-size: 14px; color: #c6c6c6; height: 48px; }
+nav a { text-decoration: none; padding: 0 16px; display: flex; align-items: center; border-bottom: 3px solid transparent; border-top: 3px solid transparent; }
+nav a.on { color: #fff; border-bottom-color: #4589ff; }
+.inst { margin-left: auto; font: 400 12px var(--mono); color: #c6c6c6; display: flex; align-items: center; gap: 8px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #42be65; display: inline-block; }
+h1 { font: 300 42px/1.19 var(--sans); letter-spacing: 0; margin: 40px 0 8px; }
+.lede { color: var(--text-secondary); font-size: 16px; line-height: 1.5; letter-spacing: 0; max-width: 44em; margin: 0 0 8px; }
+h2 { font: 600 14px/18px var(--sans); letter-spacing: .16px; color: var(--text-primary); margin: 48px 0 16px; display: flex; align-items: center; gap: 8px; }
+h2 .n { font: 400 12px var(--mono); color: var(--text-helper); }
+h3 { font: 400 20px/1.4 var(--sans); letter-spacing: 0; margin: 0; }
+.mono { font-family: var(--mono); font-size: 12px; letter-spacing: .32px; }
+.meta { color: var(--text-helper); font-size: 12px; letter-spacing: .32px; }
+.badge { display: inline-flex; align-items: center; gap: 6px; font: 400 12px/16px var(--sans); letter-spacing: .32px; padding: 4px 8px; border-radius: 999px; white-space: nowrap; }
+.b-ok { background: var(--ok-fill); color: var(--ok-ink); }
+.b-work { background: var(--work-fill); color: var(--work-ink); }
+.b-bad { background: var(--bad-fill); color: var(--bad-ink); }
+.b-wait { background: var(--wait-fill); color: var(--wait-ink); box-shadow: inset 0 0 0 1px #f1c21b; }
+.b-idle { background: var(--idle-fill); color: var(--text-primary); }
+
+.running { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.card { background: var(--layer-01); padding: 16px; cursor: pointer; border: 1px solid transparent; }
+.card:hover { background: #e8e8e8; }
+.card.needs { border-left: 3px solid var(--support-warning); }
+.card .row1 { display: flex; align-items: center; gap: 12px; }
+.card .id { margin-left: auto; }
+.card .sub { color: var(--text-secondary); font-size: 14px; margin-top: 4px; }
+.ask { margin-top: 16px; background: var(--wait-fill); border-left: 3px solid var(--support-warning); padding: 12px 16px; font-size: 14px; }
+.ask b { font-weight: 600; }
+.figs { display: flex; gap: 32px; margin-top: 24px; }
+.fig .v { font: 300 28px/1.29 var(--sans); letter-spacing: 0; }
+.fig .k { font-size: 12px; letter-spacing: .32px; color: var(--text-helper); margin-top: 2px; }
+.strip { display: flex; height: 8px; overflow: hidden; margin-top: 24px; gap: 1px; }
+.strip i { display: block; height: 100%; }
+.s-acc { background: #198038; } .s-ver { background: #42be65; } .s-rev { background: #4589ff; }
+.s-open { background: #c6c6c6; } .s-ref { background: #da1e28; } .s-dead { background: #8d8d8d; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; font-size: 12px; letter-spacing: .32px; color: var(--text-secondary); }
+.legend i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; }
+
+table { width: 100%; border-collapse: collapse; background: var(--layer-01); }
+th { text-align: left; font: 600 14px/18px var(--sans); letter-spacing: .16px; color: var(--text-primary); padding: 15px 16px; background: var(--layer-accent); }
+td { padding: 15px 16px; border-bottom: 1px solid var(--border-subtle); vertical-align: top; font-size: 14px; color: var(--text-secondary); }
+td b { color: var(--text-primary); }
+tr.click { cursor: pointer; } tr.click:hover td { background: #e8e8e8; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.filters { display: flex; gap: 8px; margin-left: auto; }
+.chip { font: 400 12px/16px var(--sans); letter-spacing: .32px; color: var(--text-primary); border: 1px solid var(--border-strong); border-radius: 999px; padding: 3px 12px; background: transparent; }
+.chip.on { background: #393939; color: #fff; border-color: #393939; }
+
+.crumb { margin-top: 24px; font-size: 14px; color: var(--link); cursor: pointer; }
+.casehead { display: flex; align-items: flex-end; gap: 24px; padding-bottom: 24px; }
+.casehead h1 { margin-top: 8px; }
+.casehead .figs { margin: 0 0 4px auto; }
+.tabs { display: flex; border-bottom: 1px solid var(--border-subtle); position: sticky; top: 0; background: var(--background); z-index: 2; font-size: 14px; }
+.tabs a { padding: 11px 16px; color: var(--text-secondary); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; min-width: 96px; }
+.tabs a.on { color: var(--text-primary); font-weight: 600; border-color: var(--interactive); }
+.tabs .n { font: 400 12px var(--mono); color: var(--text-helper); margin-left: 4px; }
+.two { display: grid; grid-template-columns: 1.55fr 1fr; gap: 16px; align-items: start; }
+.panel { background: var(--layer-01); padding: 16px; }
+.chain { list-style: none; margin: 16px 0 0; padding: 0; }
+.chain li { position: relative; padding: 0 0 16px 24px; font-size: 14px; }
+.chain li::before { content: ''; position: absolute; left: 3px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--support-success); }
+.chain li::after { content: ''; position: absolute; left: 7.5px; top: 19px; bottom: 0; width: 1px; background: #c6c6c6; }
+.chain li:last-child::after { display: none; } .chain li:last-child { padding-bottom: 0; }
+.chain li.bad::before { background: var(--support-error); } .chain li.work::before { background: transparent; box-shadow: inset 0 0 0 2px #8d8d8d; }
+.chain .t { font-weight: 600; } .chain .d { color: var(--text-secondary); }
+pre { font: 400 12px/1.5 var(--mono); background: #f4f4f4; padding: 16px; margin: 16px 0 0; overflow: auto; color: var(--text-primary); }
+.inst-h { display: flex; align-items: baseline; gap: 12px; margin: 32px 0 8px; }
+.inst-h .mono { color: var(--text-helper); }
+.att { display: grid; grid-template-columns: 136px 1fr 160px 80px; gap: 16px; padding: 15px 16px; background: var(--layer-01); border-bottom: 1px solid var(--border-subtle); font-size: 14px; align-items: start; }
+.att.dead { background: transparent; }
+.att .why { color: var(--text-secondary); margin-top: 2px; }
+.dec { border-left: 3px solid #c6c6c6; background: var(--layer-01); padding: 12px 16px; margin-bottom: 8px; }
+.dec .q { font: 400 16px/1.5 var(--sans); letter-spacing: 0; }
+.dec .a { margin-top: 4px; color: var(--text-secondary); font-size: 14px; }
+.bars { margin-top: 4px; }
+.bar { display: grid; grid-template-columns: 120px 1fr 64px; gap: 16px; align-items: center; font-size: 14px; margin-bottom: 12px; }
+.bar .tr { height: 8px; background: #e0e0e0; overflow: hidden; display: flex; }
+.bar .tr i { display: block; height: 100%; }
+.c-in { background: #6929c4; } .c-cr { background: #1192e8; } .c-cc { background: #005d5d; } .c-out { background: #9f1853; }
+.screen { display: none; padding-bottom: 96px; } .screen.on { display: block; }
+</style>
+</head>
+<body>
+
+<div class="mocknote"><div class="wrap"><b>Mockup, Carbon tokens (Gray 10 theme, IBM Plex).</b> Made-up data; read-only. Click a case to open it.
+  <button id="b1" class="on" onclick="show(1)">1 · Overview</button><button id="b2" onclick="show(2)">2 · Inside a case</button></div></div>
+
+<header class="top"><div class="wrap">
+  <div class="logo">Research ledger <span>agentic-research-framework</span></div>
+  <nav><a class="on" href="#">Cases</a><a href="#">Activity</a><a href="#">Statistics</a><a href="#">Instance</a></nav>
+  <div class="inst"><span class="dot"></span> cyoda running · sqlite · 412 events</div>
+</div></header>
+
+<!-- ================= SCREEN 1 ================= -->
+<div class="screen on" id="s1"><div class="wrap">
+  <h1>Cases</h1>
+  <p class="lede">Two running, one of them waiting on you. Four completed.</p>
+
+  <h2>Running <span class="n">2</span></h2>
+  <div class="running">
+    <div class="card needs" onclick="show(2)">
+      <div class="row1"><h3>Covering designs</h3><span class="badge b-wait">Ready for your decision</span><span class="id mono meta">run-000007</span></div>
+      <div class="sub">Tier 2 · checkpoint mode · started 2 h 14 min ago</div>
+      <div class="ask"><b>Ready for your decision:</b> attempt-000031 is verified for c-11-6-3, with 2 of 2 reviews. Answered in the session.</div>
+      <div class="figs">
+        <div class="fig"><div class="v">0.62</div><div class="k">score so far</div></div>
+        <div class="fig"><div class="v">4 / 6</div><div class="k">instances covered</div></div>
+        <div class="fig"><div class="v">1.84 M</div><div class="k">tokens</div></div>
+        <div class="fig"><div class="v">5</div><div class="k">agents at work</div></div>
+      </div>
+      <div class="strip"><i class="s-acc" style="flex:3"></i><i class="s-ver" style="flex:1"></i><i class="s-rev" style="flex:2"></i><i class="s-open" style="flex:3"></i><i class="s-ref" style="flex:2"></i><i class="s-dead" style="flex:3"></i></div>
+      <div class="legend"><span><i class="s-acc"></i>3 accepted</span><span><i class="s-ver"></i>1 verified</span><span><i class="s-rev"></i>2 in review</span><span><i class="s-open"></i>3 open</span><span><i class="s-ref"></i>2 refuted</span><span><i class="s-dead"></i>3 closed or expired</span></div>
+    </div>
+    <div class="card" onclick="show(2)">
+      <div class="row1"><h3>Event totals</h3><span class="badge b-work"><span class="dot" style="background:var(--work-ring)"></span>Running</span><span class="id mono meta">run-000008</span></div>
+      <div class="sub">Tier 1 · autonomous mode · started 31 min ago</div>
+      <div class="figs" style="margin-top:22px">
+        <div class="fig"><div class="v">—</div><div class="k">score so far</div></div>
+        <div class="fig"><div class="v">0 / 20</div><div class="k">instances covered</div></div>
+        <div class="fig"><div class="v">312 k</div><div class="k">tokens</div></div>
+        <div class="fig"><div class="v">3</div><div class="k">agents at work</div></div>
+      </div>
+      <div class="strip"><i class="s-rev" style="flex:1"></i><i class="s-open" style="flex:4"></i></div>
+      <div class="legend"><span><i class="s-rev"></i>1 in review</span><span><i class="s-open"></i>4 open</span><span class="meta">Checker frozen 12 min ago</span></div>
+    </div>
+  </div>
+
+  <h2>Completed <span class="n">4</span>
+    <span class="filters"><span class="chip on">All packs</span><span class="chip">Covering designs</span><span class="chip">Event totals</span><span class="chip">Newest first ▾</span></span></h2>
+  <table>
+    <tr><th>Case</th><th>Outcome</th><th class="num">Score</th><th class="num">Covered</th><th>Attempts</th><th class="num">Duration</th><th class="num">Tokens</th><th>Ended</th></tr>
+    <tr class="click" onclick="show(2)"><td><b style="font-weight:500">Covering designs</b><div class="meta mono">run-000006 · tier 2 · checkpoint</div></td><td><span class="badge b-ok">5 accepted</span></td><td class="num">0.81</td><td class="num">5 / 6</td><td><div class="strip" style="margin:7px 0 0;width:120px"><i class="s-acc" style="flex:5"></i><i class="s-ref" style="flex:3"></i><i class="s-dead" style="flex:4"></i></div></td><td class="num">4 h 02 min</td><td class="num">3.9 M</td><td class="meta">30 Nov, 18:40</td></tr>
+    <tr class="click" onclick="show(2)"><td><b style="font-weight:500">Event totals</b><div class="meta mono">run-000005 · tier 1 · autonomous</div></td><td><span class="badge b-ok">20 accepted</span></td><td class="num">1.00</td><td class="num">20 / 20</td><td><div class="strip" style="margin:7px 0 0;width:120px"><i class="s-acc" style="flex:20"></i><i class="s-ref" style="flex:1"></i></div></td><td class="num">48 min</td><td class="num">0.7 M</td><td class="meta">29 Nov, 11:05</td></tr>
+    <tr class="click" onclick="show(2)"><td><b style="font-weight:500">Covering designs</b><div class="meta mono">run-000003 · tier 1 · hands-on</div></td><td><span class="badge b-bad">2 defects</span> <span class="badge b-ok">2 accepted</span></td><td class="num">0.33</td><td class="num">2 / 6</td><td><div class="strip" style="margin:7px 0 0;width:120px"><i class="s-acc" style="flex:2"></i><i class="s-ref" style="flex:5"></i><i class="s-dead" style="flex:6"></i></div></td><td class="num">2 h 37 min</td><td class="num">2.2 M</td><td class="meta">28 Nov, 21:12</td></tr>
+    <tr class="click" onclick="show(2)"><td><b style="font-weight:500">Covering designs</b><div class="meta mono">run-000001 · tier 1 · hands-on</div></td><td><span class="badge b-idle">Ended, nothing verified</span></td><td class="num">—</td><td class="num">0 / 6</td><td><div class="strip" style="margin:7px 0 0;width:120px"><i class="s-dead" style="flex:3"></i></div></td><td class="num">22 min</td><td class="num">0.2 M</td><td class="meta">28 Nov, 14:30</td></tr>
+  </table>
+</div></div>
+
+<!-- ================= SCREEN 2 ================= -->
+<div class="screen" id="s2"><div class="wrap">
+  <div class="crumb" onclick="show(1)">← Cases</div>
+  <div class="casehead">
+    <div>
+      <h1>Covering designs</h1>
+      <div class="meta"><span class="mono">run-000007</span> · tier 2 · checkpoint mode · 2 reviews required · <span class="badge b-wait">Ready for your decision</span></div>
+    </div>
+    <div class="figs">
+      <div class="fig"><div class="v">0.62</div><div class="k">score so far</div></div>
+      <div class="fig"><div class="v">4 / 6</div><div class="k">instances covered</div></div>
+      <div class="fig"><div class="v">2 h 14 min</div><div class="k">elapsed</div></div>
+      <div class="fig"><div class="v">1.84 M</div><div class="k">tokens</div></div>
+    </div>
+  </div>
+  <div class="tabs"><a class="on" href="#r">Result</a><a href="#e">Evidence</a><a href="#p">Path <span class="n">14</span></a><a href="#d">Decisions <span class="n">5</span></a><a href="#c">Cost</a><a href="#x">Record <span class="n">412</span></a></div>
+
+  <h2 id="r">Result · best verified per instance <span class="meta" style="font-weight:400">score field <span class="mono">blocks</span>, lower is better, aggregate <span class="mono">sum</span> (as the pack declares)</span></h2>
+  <table>
+    <tr><th>Instance</th><th>Parameters</th><th class="num">blocks</th><th>State</th><th>Attempt</th><th>Route</th></tr>
+    <tr><td class="mono"><b style="font-weight:400">c-9-5-4</b></td><td class="mono">cell 9,5,4 · size_to_beat 32 · lower 27</td><td class="num"><b style="font-weight:600">30</b></td><td><span class="badge b-ok">Accepted</span></td><td class="mono">attempt-000019</td><td>Simulated annealing from the starting design</td></tr>
+    <tr><td class="mono"><b style="font-weight:400">c-10-5-3</b></td><td class="mono">cell 10,5,3 · size_to_beat 18 · lower 15</td><td class="num"><b style="font-weight:600">17</b></td><td><span class="badge b-ok">Accepted</span></td><td class="mono">attempt-000022</td><td>Cyclic construction, then pruning</td></tr>
+    <tr><td class="mono"><b style="font-weight:400">c-10-6-4</b></td><td class="mono">cell 10,6,4 · size_to_beat 21 · lower 17</td><td class="num"><b style="font-weight:600">20</b></td><td><span class="badge b-ok">Accepted</span></td><td class="mono">attempt-000024</td><td>Block exchange on the starting design</td></tr>
+    <tr style="background:var(--wait-fill)"><td class="mono"><b style="font-weight:400">c-11-6-3</b></td><td class="mono">cell 11,6,3 · size_to_beat 21 · lower 16</td><td class="num"><b style="font-weight:600">19</b></td><td><span class="badge b-wait">Verified · ready for your decision</span></td><td class="mono">attempt-000031</td><td>Greedy cover with exchange steps</td></tr>
+    <tr><td class="mono"><b style="font-weight:400">c-12-6-4</b></td><td class="mono">cell 12,6,4 · size_to_beat 41 · lower 30</td><td class="num">—</td><td><span class="badge b-work">2 in review</span></td><td class="mono">attempt-000033, -34</td><td>—</td></tr>
+    <tr><td class="mono"><b style="font-weight:400">c-13-6-4</b></td><td class="mono">cell 13,6,4 · size_to_beat 66 · lower 44</td><td class="num">—</td><td><span class="badge b-idle">3 open</span></td><td class="mono">attempt-000035 …</td><td>—</td></tr>
+  </table>
+
+  <h2 id="e">Evidence · c-11-6-3, attempt-000031</h2>
+  <div class="two">
+    <div class="panel">
+      <h3>“19 blocks cover every 3-subset of 11 points”</h3>
+      <div class="meta" style="margin-top:4px">Claim by worker-4, revision 3 · candidate <span class="mono">sha256 9c41…e07a</span></div>
+      <pre>1 2 3 4 5 6
+1 2 3 7 8 9
+1 2 4 7 10 11
+1 3 5 8 10 11
+…  15 more lines · open the full candidate</pre>
+      <div style="margin-top:14px;display:flex;gap:10px"><span class="chip">Open candidate</span><span class="meta" style="align-self:center">Verified and waiting on the owner. The decision is answered in the session.</span></div>
+    </div>
+    <div class="panel">
+      <div class="meta" style="text-transform:uppercase;letter-spacing:.8px;font-weight:600;font-size:11px">What backs it</div>
+      <ul class="chain">
+        <li><div class="t">Checker frozen by you</div><div class="d">checker-000002 · drafts by author-1 and author-2, agreed on 17 of 17 fixtures</div></li>
+        <li><div class="t">Check run: accepted</div><div class="d">exit 0 · held-out fixtures included · 1.3 s</div></li>
+        <li><div class="t">Review by referee-2: pass</div><div class="d">Assigned check: recount coverage independently</div></li>
+        <li><div class="t">Review by referee-3: pass</div><div class="d">Assigned check: block size and point range</div></li>
+        <li class="bad"><div class="t">1 defect on an earlier revision</div><div class="d">Revision 2 repeated a block; caught at self-check, reproduced</div></li>
+        <li class="work"><div class="t">Your acceptance</div><div class="d">Waiting</div></li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="p">Path · every attempt, dead ends included <span class="filters"><span class="chip on">By instance</span><span class="chip">By time</span><span class="chip">By agent</span></span></h2>
+  <div class="inst-h"><h3>c-11-6-3</h3><span class="mono">3 attempts · 1 verified</span></div>
+  <div class="att"><div><span class="badge b-wait">Verified</span><div class="meta mono" style="margin-top:5px">attempt-000031</div></div><div><b style="font-weight:500">Greedy cover with exchange steps</b><div class="why">19 blocks. Three revisions, one defect at self-check, two reviews passed.</div></div><div class="meta">worker-4 · 41 min</div><div class="meta mono" style="text-align:right">186 k</div></div>
+  <div class="att dead"><div><span class="badge b-bad">Refuted</span><div class="meta mono" style="margin-top:5px">attempt-000027</div></div><div><b style="font-weight:500">Lift from c-10-5-2</b><div class="why">Counterexample from the checker: the 3-subset {2, 7, 11} is in no block.</div></div><div class="meta">worker-2 · 18 min</div><div class="meta mono" style="text-align:right">94 k</div></div>
+  <div class="att dead"><div><span class="badge b-idle">Closed</span><div class="meta mono" style="margin-top:5px">attempt-000026</div></div><div><b style="font-weight:500">Exhaustive search with symmetry breaking</b><div class="why">Blocker: “search space did not shrink below 10¹¹ nodes inside the timebox”.</div></div><div class="meta">worker-1 · 30 min</div><div class="meta mono" style="text-align:right">141 k</div></div>
+  <div class="inst-h"><h3>c-12-6-4</h3><span class="mono">4 attempts · 2 in review</span></div>
+  <div class="att"><div><span class="badge b-work">In review</span><div class="meta mono" style="margin-top:5px">attempt-000033</div></div><div><b style="font-weight:500">Annealing seeded with the c-11-6-3 result</b><div class="why">39 blocks claimed. Check run accepted, 1 of 2 reviews in.</div></div><div class="meta">worker-4 · 22 min so far</div><div class="meta mono" style="text-align:right">77 k</div></div>
+  <div class="att dead"><div><span class="badge b-idle">Expired</span><div class="meta mono" style="margin-top:5px">attempt-000029</div></div><div><b style="font-weight:500">Integer programme, relaxed then rounded</b><div class="why">Timebox ran out with no candidate submitted.</div></div><div class="meta">worker-3 · 45 min</div><div class="meta mono" style="text-align:right">203 k</div></div>
+  <div class="meta" style="margin-top:10px">+ 4 more instances</div>
+
+  <div class="two" style="margin-top:8px">
+    <div>
+      <h2 id="d">Decisions · what you were asked</h2>
+      <div class="dec"><div class="q">“Both checker drafts agree on all 17 fixtures. Freeze draft 2 as the checker?”</div><div class="a">You: “Yes, freeze it.” <span class="meta">· freeze checker · 11:42</span></div></div>
+      <div class="dec"><div class="q">“attempt-000019 is verified for c-9-5-4 at 30 blocks. Accept it?”</div><div class="a">You: “Accept.” <span class="meta">· accept result · 12:20</span></div></div>
+      <div class="dec" style="border-color:var(--wait-mark)"><div class="q">“attempt-000031 is verified for c-11-6-3 at 19 blocks. Accept it?”</div><div class="a"><span class="badge b-wait">Waiting for your answer</span></div></div>
+    </div>
+    <div>
+      <h2 id="c">Cost · tokens by role</h2>
+      <div class="panel">
+        <div class="bars">
+          <div class="bar"><span>Workers</span><div class="tr"><i class="c-in" style="width:6%"></i><i class="c-cr" style="width:38%"></i><i class="c-cc" style="width:9%"></i><i class="c-out" style="width:8%"></i></div><span class="mono" style="text-align:right">1.12 M</span></div>
+          <div class="bar"><span>Coordinator</span><div class="tr"><i class="c-in" style="width:2%"></i><i class="c-cr" style="width:14%"></i><i class="c-cc" style="width:3%"></i><i class="c-out" style="width:2%"></i></div><span class="mono" style="text-align:right">0.39 M</span></div>
+          <div class="bar"><span>Referees</span><div class="tr"><i class="c-in" style="width:1%"></i><i class="c-cr" style="width:8%"></i><i class="c-cc" style="width:2%"></i><i class="c-out" style="width:1%"></i></div><span class="mono" style="text-align:right">0.22 M</span></div>
+          <div class="bar"><span>Checker authors</span><div class="tr"><i class="c-in" style="width:1%"></i><i class="c-cr" style="width:4%"></i><i class="c-cc" style="width:1%"></i><i class="c-out" style="width:1%"></i></div><span class="mono" style="text-align:right">0.11 M</span></div>
+        </div>
+        <div class="legend"><span><i class="c-in"></i>input</span><span><i class="c-cr"></i>cache read</span><span><i class="c-cc"></i>cache write</span><span><i class="c-out"></i>output</span></div>
+        <div class="meta" style="margin-top:14px">Agent time 6 h 48 min across 9 agents · wall clock 2 h 14 min</div>
+      </div>
+    </div>
+  </div>
+
+  <h2 id="x">Record · the event log behind this page</h2>
+  <table>
+    <tr><th class="num">Seq</th><th>Time</th><th>Who</th><th>Operation</th><th>Record</th></tr>
+    <tr><td class="num mono">412</td><td class="mono meta">13:51:07</td><td>service</td><td>transition → verified</td><td class="mono meta">attempt-000031</td></tr>
+    <tr><td class="num mono">411</td><td class="mono meta">13:51:06</td><td>referee-3</td><td>create Review · pass</td><td class="mono meta">review-000018</td></tr>
+    <tr><td class="num mono">410</td><td class="mono meta">13:49:40</td><td>worker-4</td><td>create Artifact · candidate</td><td class="mono meta">artifact-000071</td></tr>
+  </table>
+  <div class="meta" style="margin-top:10px">Chain verified to seq 412 · Export · Write report · Reproduce commands</div>
+</div></div>
+
+<script>
+function show(n){for(const i of [1,2]){document.getElementById('s'+i).classList.toggle('on',i===n);document.getElementById('b'+i).classList.toggle('on',i===n);}window.scrollTo(0,0);}
+</script>
+</body>
+</html>

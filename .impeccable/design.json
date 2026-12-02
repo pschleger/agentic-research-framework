@@ -1,0 +1,501 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T21:30:00Z",
+  "title": "Design System: Research ledger case UI",
+  "extensions": {
+    "colorMeta": {
+      "background": {
+        "role": "neutral",
+        "displayName": "Ground",
+        "canonical": "#f4f4f4"
+      },
+      "layer": {
+        "role": "neutral",
+        "displayName": "Layer",
+        "canonical": "#ffffff"
+      },
+      "layer-hover": {
+        "role": "neutral",
+        "displayName": "Layer hover",
+        "canonical": "#e8e8e8"
+      },
+      "layer-accent": {
+        "role": "neutral",
+        "displayName": "Layer accent",
+        "canonical": "#e0e0e0"
+      },
+      "layer-accent-hover": {
+        "role": "neutral",
+        "displayName": "Layer accent hover",
+        "canonical": "#d1d1d1"
+      },
+      "layer-selected": {
+        "role": "neutral",
+        "displayName": "Chosen row",
+        "canonical": "#e0e0e0"
+      },
+      "skeleton": {
+        "role": "neutral",
+        "displayName": "Loading placeholder",
+        "canonical": "#e8e8e8"
+      },
+      "text-primary": {
+        "role": "neutral",
+        "displayName": "Primary text",
+        "canonical": "#161616"
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary text",
+        "canonical": "#525252"
+      },
+      "text-on-color": {
+        "role": "neutral",
+        "displayName": "Text on a dark fill",
+        "canonical": "#ffffff"
+      },
+      "border-subtle": {
+        "role": "neutral",
+        "displayName": "Row rule",
+        "canonical": "#e0e0e0"
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Strong rule",
+        "canonical": "#8d8d8d"
+      },
+      "border-selected": {
+        "role": "neutral",
+        "displayName": "Chosen row outline",
+        "canonical": "#161616"
+      },
+      "link": {
+        "role": "primary",
+        "displayName": "Link blue",
+        "canonical": "#0f62fe"
+      },
+      "link-hover": {
+        "role": "primary",
+        "displayName": "Darker link blue",
+        "canonical": "#0043ce"
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "Focus outline",
+        "canonical": "#0f62fe"
+      },
+      "highlight": {
+        "role": "primary",
+        "displayName": "Pale blue",
+        "canonical": "#d0e2ff"
+      },
+      "ok-fill": {
+        "role": "secondary",
+        "displayName": "Green fill",
+        "canonical": "#a7f0ba"
+      },
+      "ok-ink": {
+        "role": "secondary",
+        "displayName": "Green ink",
+        "canonical": "#0e6027"
+      },
+      "work-fill": {
+        "role": "secondary",
+        "displayName": "Blue fill",
+        "canonical": "#d0e2ff"
+      },
+      "work-ink": {
+        "role": "secondary",
+        "displayName": "Blue ink",
+        "canonical": "#0043ce"
+      },
+      "bad-fill": {
+        "role": "secondary",
+        "displayName": "Red fill",
+        "canonical": "#ffd7d9"
+      },
+      "bad-ink": {
+        "role": "secondary",
+        "displayName": "Red ink",
+        "canonical": "#a2191f"
+      },
+      "wait-fill": {
+        "role": "secondary",
+        "displayName": "Yellow fill",
+        "canonical": "#fcf4d6"
+      },
+      "wait-ink": {
+        "role": "secondary",
+        "displayName": "Yellow ink",
+        "canonical": "#684e00"
+      },
+      "wait-line": {
+        "role": "secondary",
+        "displayName": "Yellow rule",
+        "canonical": "#8e6a00"
+      },
+      "idle-fill": {
+        "role": "secondary",
+        "displayName": "Gray fill",
+        "canonical": "#e0e0e0"
+      },
+      "idle-ink": {
+        "role": "secondary",
+        "displayName": "Gray ink",
+        "canonical": "#161616"
+      },
+      "dead-fill": {
+        "role": "secondary",
+        "displayName": "Dark gray fill",
+        "canonical": "#525252"
+      },
+      "dead-ink": {
+        "role": "secondary",
+        "displayName": "Dark gray ink",
+        "canonical": "#ffffff"
+      },
+      "known-fill": {
+        "role": "secondary",
+        "displayName": "Purple fill",
+        "canonical": "#e8daff"
+      },
+      "known-ink": {
+        "role": "secondary",
+        "displayName": "Purple ink",
+        "canonical": "#6929c4"
+      },
+      "error-fill": {
+        "role": "secondary",
+        "displayName": "Error fill",
+        "canonical": "#fff1f1"
+      },
+      "error-line": {
+        "role": "secondary",
+        "displayName": "Error rule",
+        "canonical": "#da1e28"
+      },
+      "strip-accepted": {
+        "role": "tertiary",
+        "displayName": "Accepted cell",
+        "canonical": "#044317"
+      },
+      "strip-verified": {
+        "role": "tertiary",
+        "displayName": "Verified cell",
+        "canonical": "#198038"
+      },
+      "strip-in-review": {
+        "role": "tertiary",
+        "displayName": "In-review cell",
+        "canonical": "#002d9c"
+      },
+      "strip-candidate": {
+        "role": "tertiary",
+        "displayName": "Candidate cell",
+        "canonical": "#0f62fe"
+      },
+      "strip-open": {
+        "role": "tertiary",
+        "displayName": "Open cell",
+        "canonical": "#6f6f6f"
+      },
+      "strip-refuted": {
+        "role": "tertiary",
+        "displayName": "Refuted cell",
+        "canonical": "#da1e28"
+      },
+      "strip-known": {
+        "role": "tertiary",
+        "displayName": "Known cell",
+        "canonical": "#8a3ffc"
+      },
+      "strip-dead": {
+        "role": "tertiary",
+        "displayName": "Closed or expired cell",
+        "canonical": "#393939"
+      },
+      "chain-ok": {
+        "role": "tertiary",
+        "displayName": "Chain mark",
+        "canonical": "#198038"
+      },
+      "kind-input": {
+        "role": "tertiary",
+        "displayName": "Input tokens",
+        "canonical": "#6929c4"
+      },
+      "kind-cache-read": {
+        "role": "tertiary",
+        "displayName": "Cache-read tokens",
+        "canonical": "#0072c3"
+      },
+      "kind-cache-creation": {
+        "role": "tertiary",
+        "displayName": "Cache-creation tokens",
+        "canonical": "#005d5d"
+      },
+      "kind-output": {
+        "role": "tertiary",
+        "displayName": "Output tokens",
+        "canonical": "#9f1853"
+      },
+      "shell": {
+        "role": "neutral",
+        "displayName": "Header bar",
+        "canonical": "#161616"
+      },
+      "shell-text": {
+        "role": "neutral",
+        "displayName": "Header link",
+        "canonical": "#c6c6c6"
+      },
+      "shell-current": {
+        "role": "neutral",
+        "displayName": "Header current and hover text",
+        "canonical": "#ffffff"
+      },
+      "shell-hover": {
+        "role": "neutral",
+        "displayName": "Header link hover ground",
+        "canonical": "#2c2c2c"
+      },
+      "shell-line": {
+        "role": "neutral",
+        "displayName": "Current area line",
+        "canonical": "#4589ff"
+      },
+      "shell-ok": {
+        "role": "neutral",
+        "displayName": "Status dot, up",
+        "canonical": "#42be65"
+      },
+      "shell-bad": {
+        "role": "neutral",
+        "displayName": "Status dot, down",
+        "canonical": "#ff8389"
+      },
+      "shell-idle": {
+        "role": "neutral",
+        "displayName": "Status dot, unknown",
+        "canonical": "#a8a8a8"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The page's h1: the project's or the case's pack name."
+      },
+      "figure": {
+        "displayName": "Figure",
+        "purpose": "The value of a figure, over a label."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section headings and the claim in Evidence."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "h3: a card's name, a target's name, sub-tables."
+      },
+      "lede": {
+        "displayName": "Lede",
+        "purpose": "The one-sentence state of the page under its head; max 72ch."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Everything else read; explanatory lines in text-secondary, max 96ch."
+      },
+      "body-strong": {
+        "displayName": "Body strong",
+        "purpose": "Table headers, the link that opens a row, the current tab, titles inside a notice or chain."
+      },
+      "control": {
+        "displayName": "Control",
+        "purpose": "Text of the select, the ghost button and the switcher."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Tags, legends, figure labels, field labels, metadata lines."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Ids, hashes and paths in running text and metadata."
+      },
+      "mono-figure": {
+        "displayName": "Mono figure",
+        "purpose": "Numeric table cells, inline code, an id that heads a group or a target."
+      },
+      "mono-block": {
+        "displayName": "Mono block",
+        "purpose": "Candidates and event JSON."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "quick",
+        "value": "110ms cubic-bezier(0.2, 0, 0.38, 0.9)",
+        "purpose": "The only transition: background-color, color, box-shadow and the toggle's chevron on hover, focus and disclosure. Removed under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "Header bar",
+      "kind": "nav",
+      "refersTo": "header-bar",
+      "description": "The 48 px bar: product name, areas, and the instance's status in words with a dot.",
+      "html": "<header class=\"ds-shell\"><a class=\"ds-shell-product\" href=\"#\">Research ledger</a><nav><a href=\"#\" aria-current=\"page\">Cases</a><a href=\"#\">Activity</a><a href=\"#\">Statistics</a></nav><p class=\"ds-shell-status\"><span class=\"ds-shell-dot\"></span>file store · seq 125</p></header>",
+      "css": ".ds-shell { display: flex; align-items: stretch; height: 48px; padding: 0 32px; background: var(--shell); color: var(--shell-text); font-family: var(--sans); font-size: 14px; line-height: 20px; letter-spacing: .16px; } .ds-shell a { display: flex; align-items: center; color: var(--shell-text); text-decoration: none; transition: background-color var(--quick), color var(--quick); } .ds-shell .ds-shell-product { font-weight: 600; color: var(--shell-current); padding-right: 32px; } .ds-shell nav { display: flex; } .ds-shell nav a { padding: 0 16px; } .ds-shell nav a:hover { background: var(--shell-hover); color: var(--shell-current); } .ds-shell nav a[aria-current] { color: var(--shell-current); box-shadow: inset 0 -3px 0 var(--shell-line); } .ds-shell a:focus-visible { outline: 2px solid var(--shell-current); outline-offset: -2px; } .ds-shell-status { margin: 0 0 0 auto; display: flex; align-items: center; gap: 8px; white-space: nowrap; font-family: var(--mono); font-size: 12px; line-height: 16px; letter-spacing: .32px; } .ds-shell-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--shell-ok); }"
+    },
+    {
+      "name": "Running-case card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "A running case: name, tag, id, figures and the lead attempts strip. The whole card opens the case.",
+      "html": "<article class=\"ds-card\"><div class=\"ds-card-head\"><h3><a class=\"ds-card-link\" href=\"#\">toy-pack</a></h3><span class=\"ds-card-tag\">Running</span><span class=\"ds-card-id\">run-000052</span></div><p class=\"ds-card-sub\">tier smoke · checkpoint mode · started 1 h 30 min ago</p><div class=\"ds-card-figs\"><div><div class=\"ds-card-v\">7</div><div class=\"ds-card-k\">score so far</div></div><div><div class=\"ds-card-v\">1 / 2</div><div class=\"ds-card-k\">instances covered</div></div><div><div class=\"ds-card-v\">65.8 k</div><div class=\"ds-card-k\">tokens</div></div></div><div class=\"ds-card-strip\" aria-hidden=\"true\"><i class=\"ds-s-verified\"></i><i class=\"ds-s-open\"></i><i class=\"ds-s-open\"></i><i class=\"ds-s-dead\"></i><i class=\"ds-s-known\"></i></div></article>",
+      "css": ".ds-card { position: relative; display: flex; flex-direction: column; padding: 16px; background: var(--layer); color: var(--text-primary); font-family: var(--sans); font-size: 14px; line-height: 20px; letter-spacing: .16px; transition: background-color var(--quick); } .ds-card:hover { background: var(--layer-hover); } .ds-card:has(.ds-card-link:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; } .ds-card-head { display: flex; align-items: center; gap: 12px; } .ds-card h3 { margin: 0; font: 600 16px/22px var(--sans); letter-spacing: 0; } .ds-card-link { color: var(--text-primary); text-decoration: none; } .ds-card-link:focus-visible { outline: none; } .ds-card-link::after { content: ''; position: absolute; inset: 0; } .ds-card:hover .ds-card-link { text-decoration: underline; } .ds-card-tag { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 12px; background: var(--work-fill); color: var(--work-ink); font-size: 12px; line-height: 16px; letter-spacing: .32px; } .ds-card-id { margin-left: auto; color: var(--text-secondary); font-family: var(--mono); font-size: 12px; line-height: 16px; letter-spacing: .32px; } .ds-card-sub { margin: 4px 0 0; color: var(--text-secondary); } .ds-card-figs { display: flex; gap: 32px; margin-top: 24px; } .ds-card-v { font: 300 28px/36px var(--sans); font-variant-numeric: tabular-nums; white-space: nowrap; } .ds-card-k { font-size: 12px; line-height: 16px; letter-spacing: .32px; color: var(--text-secondary); } .ds-card-strip { display: flex; gap: 2px; height: 20px; margin-top: 24px; } .ds-card-strip i { flex: 1 1 0; max-width: 24px; } .ds-s-accepted { background: var(--strip-accepted); } .ds-s-verified { background: var(--strip-verified); } .ds-s-open { background: var(--strip-open); } .ds-s-refuted { background: var(--strip-refuted); } .ds-s-known { background: var(--strip-known); } .ds-s-dead { background: var(--strip-dead); }"
+    },
+    {
+      "name": "Tags",
+      "kind": "chip",
+      "refersTo": "tag-ok",
+      "description": "A state with its word, in one of seven tones. The wait tag carries an icon and a rule.",
+      "html": "<div class=\"ds-tags\"><span class=\"ds-tag ds-tag-ok\">Verified</span><span class=\"ds-tag ds-tag-work\">In review</span><span class=\"ds-tag ds-tag-bad\">Refuted</span><span class=\"ds-tag ds-tag-wait\"><svg class=\"ds-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M8 2.25 14.5 13.5h-13Z\"/><path d=\"M8 6.5v3.25\"/><path d=\"M8 11.75v.01\"/></svg>Ready for your decision</span><span class=\"ds-tag ds-tag-idle\">Open</span><span class=\"ds-tag ds-tag-dead\">Closed</span><span class=\"ds-tag ds-tag-known\">Known</span></div>",
+      "css": ".ds-tags { display: flex; flex-wrap: wrap; gap: 4px; } .ds-tag { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 12px; font-family: var(--sans); font-size: 12px; line-height: 16px; letter-spacing: .32px; white-space: nowrap; } .ds-tag-ok { background: var(--ok-fill); color: var(--ok-ink); } .ds-tag-work { background: var(--work-fill); color: var(--work-ink); } .ds-tag-bad { background: var(--bad-fill); color: var(--bad-ink); } .ds-tag-wait { background: var(--wait-fill); color: var(--wait-ink); box-shadow: inset 0 0 0 1px var(--wait-line); } .ds-tag-idle { background: var(--idle-fill); color: var(--idle-ink); } .ds-tag-dead { background: var(--dead-fill); color: var(--dead-ink); } .ds-tag-known { background: var(--known-fill); color: var(--known-ink); } .ds-icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }"
+    },
+    {
+      "name": "Attempts strip",
+      "kind": "custom",
+      "refersTo": "attempts-strip-lead",
+      "description": "The signature: one cell per attempt in record order, coloured by state, with a worded legend of counts.",
+      "html": "<div class=\"ds-attempts\"><div class=\"ds-strip\" aria-hidden=\"true\"><i class=\"ds-s-verified\"></i><i class=\"ds-s-open\"></i><i class=\"ds-s-open\"></i><i class=\"ds-s-open\"></i><i class=\"ds-s-refuted\"></i><i class=\"ds-s-dead\"></i><i class=\"ds-s-known\"></i><i class=\"ds-s-accepted\"></i></div><ul class=\"ds-legend\" aria-label=\"Attempts by state\"><li><i class=\"ds-s-accepted\"></i>1 accepted</li><li><i class=\"ds-s-verified\"></i>1 verified</li><li><i class=\"ds-s-open\"></i>3 open</li><li><i class=\"ds-s-refuted\"></i>1 refuted</li><li><i class=\"ds-s-known\"></i>1 known</li><li><i class=\"ds-s-dead\"></i>1 closed</li></ul></div>",
+      "css": ".ds-strip { display: flex; gap: 2px; height: 20px; } .ds-strip i { flex: 1 1 0; min-width: 0; max-width: 24px; } .ds-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; padding: 0; list-style: none; font-family: var(--sans); font-size: 12px; line-height: 16px; letter-spacing: .32px; color: var(--text-secondary); } .ds-legend li { display: flex; align-items: center; gap: 6px; white-space: nowrap; } .ds-legend i { width: 8px; height: 8px; } .ds-s-accepted { background: var(--strip-accepted); } .ds-s-verified { background: var(--strip-verified); } .ds-s-open { background: var(--strip-open); } .ds-s-refuted { background: var(--strip-refuted); } .ds-s-known { background: var(--strip-known); } .ds-s-dead { background: var(--strip-dead); }"
+    },
+    {
+      "name": "Data table",
+      "kind": "custom",
+      "refersTo": "table-row",
+      "description": "48 px header and rows, a sortable header, mono figures right-aligned, a row that opens, and the chosen row.",
+      "html": "<table class=\"ds-table\"><thead><tr><th>Case</th><th class=\"ds-num\" aria-sort=\"descending\"><button type=\"button\" class=\"ds-sort\"><span>Score</span><svg class=\"ds-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M8 3v10\"/><path d=\"M4 9l4 4 4-4\"/></svg></button></th><th class=\"ds-num\">Tokens</th></tr></thead><tbody><tr class=\"ds-opens\"><td><a class=\"ds-row-link\" href=\"#\">toy-pack</a><div class=\"ds-meta\">run-000002 · tier smoke</div></td><td class=\"ds-num\">6</td><td class=\"ds-num\">12</td></tr><tr class=\"ds-opens ds-selected\"><td><a class=\"ds-row-link\" href=\"#\">toy-pack</a><div class=\"ds-meta\">run-000029 · tier review</div></td><td class=\"ds-num\">7</td><td class=\"ds-num\">65.8 k</td></tr></tbody></table>",
+      "css": ".ds-table { width: 100%; border-collapse: collapse; background: var(--layer); color: var(--text-primary); font-family: var(--sans); font-size: 14px; line-height: 20px; letter-spacing: .16px; } .ds-table th { height: 48px; padding: 0 16px; text-align: left; white-space: nowrap; font: 600 14px/18px var(--sans); letter-spacing: .16px; background: var(--layer-accent); } .ds-table th[aria-sort] { padding: 0; } .ds-table td { padding: 14px 16px 13px; border-bottom: 1px solid var(--border-subtle); vertical-align: top; } .ds-table .ds-num { text-align: right; } .ds-table td.ds-num { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; } .ds-sort { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; height: 48px; padding: 0 16px; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; transition: background-color var(--quick); } .ds-sort:hover { background: var(--layer-accent-hover); } .ds-sort:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; } .ds-table tbody tr { transition: background-color var(--quick); } .ds-opens { cursor: pointer; } .ds-opens:hover { background: var(--layer-hover); } .ds-opens:has(.ds-row-link:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; } .ds-row-link { color: var(--text-primary); font-weight: 600; text-decoration: none; } .ds-row-link:focus-visible { outline: none; } .ds-opens:hover .ds-row-link { text-decoration: underline; } .ds-selected { background: var(--layer-selected); outline: 1px solid var(--border-selected); outline-offset: -1px; } .ds-selected.ds-opens:hover { background: var(--layer-accent-hover); } .ds-meta { margin-top: 2px; font-size: 12px; line-height: 16px; letter-spacing: .32px; color: var(--text-secondary); } .ds-icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }"
+    },
+    {
+      "name": "Short table with disclosure rows",
+      "kind": "custom",
+      "refersTo": "table-short-row",
+      "description": "The record's events at 32 px a row; each opens to its JSON in a code block on ground.",
+      "html": "<table class=\"ds-events\"><thead><tr><th class=\"ds-tight\"></th><th class=\"ds-num\">Seq</th><th>Operation</th></tr></thead><tbody><tr><td class=\"ds-tight\"><button type=\"button\" class=\"ds-toggle\" aria-expanded=\"true\" aria-label=\"Event 125 as JSON\"><svg class=\"ds-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M6 3.5 10.5 8 6 12.5\"/></svg></button></td><td class=\"ds-num\">125</td><td>create Message</td></tr><tr><td class=\"ds-detail\" colspan=\"3\"><pre>{\n  \"seq\": 125,\n  \"op\": \"create\"\n}</pre></td></tr><tr><td class=\"ds-tight\"><button type=\"button\" class=\"ds-toggle\" aria-expanded=\"false\" aria-label=\"Event 124 as JSON\"><svg class=\"ds-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M6 3.5 10.5 8 6 12.5\"/></svg></button></td><td class=\"ds-num\">124</td><td>create Attempt</td></tr></tbody></table>",
+      "css": ".ds-events { width: 100%; border-collapse: collapse; background: var(--layer); color: var(--text-primary); font-family: var(--sans); font-size: 14px; line-height: 20px; letter-spacing: .16px; } .ds-events th { height: 32px; padding: 0 16px; text-align: left; font: 600 14px/18px var(--sans); letter-spacing: .16px; background: var(--layer-accent); } .ds-events td { padding: 6px 16px 5px; border-bottom: 1px solid var(--border-subtle); vertical-align: top; } .ds-events .ds-tight { width: 32px; padding: 0; } .ds-events .ds-num { text-align: right; } .ds-events td.ds-num { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; } .ds-toggle { display: grid; place-items: center; width: 32px; height: 31px; border: 0; background: none; color: var(--text-primary); cursor: pointer; } .ds-toggle .ds-icon { transition: transform var(--quick); } .ds-toggle[aria-expanded='true'] .ds-icon { transform: rotate(90deg); } .ds-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; } .ds-events td.ds-detail { padding: 0 16px 16px 32px; } .ds-events pre { margin: 0; padding: 16px; max-height: 480px; overflow: auto; background: var(--background); font: 400 12px/18px var(--mono); letter-spacing: .32px; } .ds-icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }"
+    },
+    {
+      "name": "Line tabs",
+      "kind": "nav",
+      "refersTo": "line-tab",
+      "description": "The sticky row of links to a case's sections; the current one is semibold over a blue line.",
+      "html": "<nav class=\"ds-tabs\" aria-label=\"Sections of the case\"><a href=\"#\" aria-current=\"location\">Result</a><a href=\"#\">Evidence</a><a href=\"#\">Path <span class=\"ds-tabs-count\">8</span></a><a href=\"#\">Decisions <span class=\"ds-tabs-count\">1</span></a><a href=\"#\">Cost</a><a href=\"#\">Record</a></nav>",
+      "css": ".ds-tabs { display: flex; background: var(--background); box-shadow: inset 0 -2px 0 var(--border-subtle); font-family: var(--sans); font-size: 14px; line-height: 20px; letter-spacing: .16px; } .ds-tabs a { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; color: var(--text-secondary); text-decoration: none; box-shadow: inset 0 -2px 0 transparent; transition: color var(--quick), box-shadow var(--quick); } .ds-tabs a:hover { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--border-strong); } .ds-tabs a[aria-current] { color: var(--text-primary); font-weight: 600; box-shadow: inset 0 -2px 0 var(--link); } .ds-tabs a:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; } .ds-tabs-count { font: 400 12px/16px var(--mono); font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Notices",
+      "kind": "custom",
+      "refersTo": "notice-wait",
+      "description": "A full border, a tinted fill, an icon and a semibold title: ready for a decision, and an error.",
+      "html": "<div class=\"ds-notices\"><div class=\"ds-notice ds-notice-wait\"><svg class=\"ds-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M8 2.25 14.5 13.5h-13Z\"/><path d=\"M8 6.5v3.25\"/><path d=\"M8 11.75v.01\"/></svg><div><strong>Ready for your decision</strong><p>attempt-000054 is verified for i1</p><p>Decide in the session.</p></div></div><div class=\"ds-notice ds-notice-error\"><svg class=\"ds-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M8 1.75a6.25 6.25 0 1 0 0 12.5a6.25 6.25 0 1 0 0-12.5Z\"/><path d=\"M8 4.75v4\"/><path d=\"M8 11.25v.01\"/></svg><div><strong>The record's chain is verified to seq 98 only</strong><p>Event 99 does not match the hash before it.</p></div></div></div>",
+      "css": ".ds-notices { display: grid; gap: 8px; } .ds-notice { display: flex; gap: 12px; padding: 12px 16px; border: 1px solid; color: var(--text-primary); font-family: var(--sans); font-size: 14px; line-height: 20px; letter-spacing: .16px; } .ds-notice .ds-icon { margin-top: 2px; } .ds-notice strong { font-weight: 600; } .ds-notice p { margin: 0; } .ds-notice-wait { background: var(--wait-fill); border-color: var(--wait-line); } .ds-notice-wait .ds-icon { color: var(--wait-ink); } .ds-notice-error { background: var(--error-fill); border-color: var(--error-line); } .ds-notice-error .ds-icon { color: var(--error-line); } .ds-icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }"
+    },
+    {
+      "name": "Stacked cost bar",
+      "kind": "custom",
+      "refersTo": "cost-bar",
+      "description": "Tokens by kind as square segments on an accent track, with the kinds named beside their swatches.",
+      "html": "<div class=\"ds-cost\"><svg class=\"ds-bar\" viewBox=\"0 0 1000 8\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><rect class=\"ds-c-input\" x=\"0\" y=\"0\" width=\"22\" height=\"8\"/><rect class=\"ds-c-cache-read\" x=\"22\" y=\"0\" width=\"868\" height=\"8\"/><rect class=\"ds-c-cache-creation\" x=\"890\" y=\"0\" width=\"94\" height=\"8\"/><rect class=\"ds-c-output\" x=\"984\" y=\"0\" width=\"16\" height=\"8\"/></svg><ul class=\"ds-cost-kinds\"><li><i class=\"ds-c-input\"></i>input</li><li><i class=\"ds-c-cache-read\"></i>cache read</li><li><i class=\"ds-c-cache-creation\"></i>cache creation</li><li><i class=\"ds-c-output\"></i>output</li></ul></div>",
+      "css": ".ds-bar { display: block; width: 100%; height: 8px; background: var(--layer-accent); } .ds-cost-kinds { display: flex; gap: 16px; margin: 8px 0 0; padding: 0; list-style: none; font: 600 14px/18px var(--sans); letter-spacing: .16px; color: var(--text-primary); } .ds-cost-kinds i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; } .ds-c-input { background: var(--kind-input); fill: var(--kind-input); } .ds-c-cache-read { background: var(--kind-cache-read); fill: var(--kind-cache-read); } .ds-c-cache-creation { background: var(--kind-cache-creation); fill: var(--kind-cache-creation); } .ds-c-output { background: var(--kind-output); fill: var(--kind-output); }"
+    },
+    {
+      "name": "Select",
+      "kind": "input",
+      "refersTo": "select",
+      "description": "The pack filter: a 32 px field on a layer with a strong underline, its label to the left.",
+      "html": "<div class=\"ds-field\"><label for=\"ds-pack\">Pack</label><div class=\"ds-select\"><select id=\"ds-pack\"><option>All packs</option><option>toy-pack</option></select><svg class=\"ds-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M3.5 6 8 10.5 12.5 6\"/></svg></div></div>",
+      "css": ".ds-field { display: flex; align-items: center; gap: 12px; font-family: var(--sans); } .ds-field label { font-size: 12px; line-height: 16px; letter-spacing: .32px; color: var(--text-secondary); } .ds-select { position: relative; display: flex; align-items: center; color: var(--text-primary); } .ds-select select { appearance: none; height: 32px; min-width: 192px; padding: 0 40px 0 16px; border: 0; border-bottom: 1px solid var(--border-strong); border-radius: 0; background: var(--layer); color: var(--text-primary); font: 400 14px/18px var(--sans); letter-spacing: .16px; cursor: pointer; transition: background-color var(--quick); } .ds-select select:hover { background: var(--layer-hover); } .ds-select select:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; } .ds-select .ds-icon { position: absolute; right: 12px; pointer-events: none; } .ds-icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }"
+    },
+    {
+      "name": "Ghost button and switcher",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "The ghost button for a secondary action in place, and the switcher that groups a table one of several ways.",
+      "html": "<div class=\"ds-buttons\"><button type=\"button\" class=\"ds-ghost\">Older events</button><button type=\"button\" class=\"ds-ghost\" aria-current=\"true\">Shown in Evidence</button><div class=\"ds-switch\" role=\"group\" aria-label=\"Group the attempts\"><button type=\"button\" aria-pressed=\"true\">By instance</button><button type=\"button\" aria-pressed=\"false\">By time</button><button type=\"button\" aria-pressed=\"false\">By agent</button></div></div>",
+      "css": ".ds-buttons { display: flex; align-items: center; gap: 16px; } .ds-ghost { height: 32px; padding: 0 16px; border: 0; background: transparent; color: var(--link); font: 400 14px/18px var(--sans); letter-spacing: .16px; white-space: nowrap; cursor: pointer; transition: background-color var(--quick), color var(--quick); } .ds-ghost:hover { background: var(--layer-hover); color: var(--link-hover); } .ds-ghost[aria-current] { color: var(--text-primary); font-weight: 600; } .ds-ghost:focus-visible, .ds-switch button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; } .ds-switch { display: flex; } .ds-switch button { height: 32px; padding: 0 16px; border: 1px solid var(--text-primary); margin-left: -1px; background: transparent; color: var(--text-secondary); font: 400 14px/18px var(--sans); letter-spacing: .16px; cursor: pointer; transition: background-color var(--quick), color var(--quick); } .ds-switch button:hover { background: var(--layer-hover); color: var(--text-primary); } .ds-switch button[aria-pressed='true'] { background: var(--text-primary); color: var(--text-on-color); } .ds-switch button[aria-pressed='true']:focus-visible { box-shadow: inset 0 0 0 3px var(--text-on-color); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The record, laid out to be scanned",
+    "overview": "The case UI lays a research run's record out to be scanned: ruled rows on a white layer over a gray ground, every figure set where the eye can run down a column, every claim one step from the row that backs it. The system is IBM Carbon's Gray 10 theme, with IBM Plex Sans for everything read and IBM Plex Mono for everything the record names or counts: ids, hashes, sequence numbers and figures in tables.\n\nThe page is dense and flat. Colour is spent on state and on the way forward (links, selection, focus), nowhere else. The one device that is the page's own is the attempts strip: a row of square cells, one per attempt, coloured by state, with a worded legend of counts. A case is read from its strip before any number is read.\n\nDepth comes from three tones (ground, layer, accent) and 1 px rules. Motion is 110 ms of state feedback on hover, focus and disclosure, and nothing else. The page is built for windows 1280 and 1600 px wide, in a light theme only.",
+    "keyCharacteristics": [
+      "Gray ground, white layers, a near-black header bar; one blue for links, selection and focus.",
+      "Square corners everywhere except the tag and the status dot.",
+      "Tables carry the content; cards and panels are plain white layers without border or shadow.",
+      "Every state is a tag with its word, or a strip cell with a worded legend.",
+      "Sans for prose and labels, mono for the record's own names and numbers.",
+      "All fonts, styles and scripts are served by the tool itself; nothing is inline."
+    ],
+    "rules": [
+      {
+        "name": "The Word With Every Colour Rule",
+        "body": "No state is shown by colour alone. A tag carries its word, the strip carries a legend of counts and words, a status dot stands beside the status in words, a chain icon stands beside its title.",
+        "section": "colors"
+      },
+      {
+        "name": "The Fill And Ink Rule",
+        "body": "A state fill is only ever used with its own ink. Text-secondary and the darker link blue are the only other inks set on a tinted ground.",
+        "section": "colors"
+      },
+      {
+        "name": "The Blue Leads Rule",
+        "body": "The link blues mark where the owner can go and where they are. They are never a state except \"in work\" (the work tag, the in-review and candidate cells), and never decoration.",
+        "section": "colors"
+      },
+      {
+        "name": "The Record In Mono Rule",
+        "body": "What the record names or counts (ids, hashes, seq numbers, table figures) is mono; what the page says about it is sans. Units and words inside a numeric cell stay in the cell's mono; a metadata line under it returns to sans.",
+        "section": "typography"
+      },
+      {
+        "name": "The Sentence Case Rule",
+        "body": "Headings, labels, tags and column headers are sentence case at their natural tracking. Nothing is set in capitals.",
+        "section": "typography"
+      },
+      {
+        "name": "The Three Tones Rule",
+        "body": "A surface is ground, layer or accent. Something nested in a layer (a code block, an inner table) returns to ground instead of adding a fourth tone or a border.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do build new surfaces from the three tones: `background`, `layer`, `layer-accent`.",
+      "Do give every state its word: a tag, a legend entry, or words beside the icon.",
+      "Do set ids, hashes, seq numbers and table figures in IBM Plex Mono with tabular numerals, right-aligning numeric columns.",
+      "Do show focus as a 2 px `focus` outline, inset by 2 px (`shell-current` on the header bar); where a whole card or row is the target, draw it on the card or row and not on the link inside.",
+      "Do make the whole card or row the target of its one action, with a real link or button inside it for the keyboard and screen readers.",
+      "Do switch links to `link-hover` on any tinted row, so they keep 4.5:1.",
+      "Do keep every solid mark (strip cell, legend swatch, bar segment) at 3:1 or more on each ground it can stand on, hover included.",
+      "Do keep row heights to 48 px, or 32 px in the short table, and all spacing to the scale.",
+      "Do keep motion to the 110 ms `cubic-bezier(0.2, 0, 0.38, 0.9)` state transition, and remove it under `prefers-reduced-motion`.",
+      "Do give every table a caption, every icon-only control a label, and every sortable header its `aria-sort`.",
+      "Do style with classes only; the content security policy allows no inline style or script and no network resource."
+    ],
+    "donts": [
+      "Don't show a state by colour alone.",
+      "Don't add drop shadows, gradients or rounded corners to surfaces; only the tag and the status dot are round.",
+      "Don't mark a notice with a bar down one side; it carries a full border, an icon and its title.",
+      "Don't set text in capitals or widen tracking beyond the scale's 0.16 px and 0.32 px.",
+      "Don't use a state fill without its ink, or a strip colour as text.",
+      "Don't use the link blues for anything but links, selection, focus and the \"in work\" state.",
+      "Don't introduce a typeface, a fourth weight of Plex Sans, or a size outside the ramp.",
+      "Don't disable a control that holds the focus; mark it `aria-disabled` and say what it is doing.",
+      "Don't add a dark theme or a small-screen layout by overriding tokens piecemeal; neither exists in this system."
+    ]
+  }
+}

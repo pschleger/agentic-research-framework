@@ -48,8 +48,9 @@ Each line is one JSON record with a `type`. Usage is on records with `type == "a
 
 ## Consequences for the design
 
-- Section 8 stands: the `SubagentStop` hook reads `agent_transcript_path`, sums usage per distinct `message.id`, and reports it with `agent_id`, `agent_type` and the elapsed time. This maps directly onto `record_usage(run_id, agent_id, role, tokens, wall_clock_s, attempt_id)`.
+- Section 8 of the design stands. `SubagentStop` reports `agent_id`, `agent_type` and `agent_transcript_path` to the server, which reads the transcript, sums usage per distinct `message.id`, and takes the elapsed time from the timestamps. This maps directly onto `record_usage(run_id, agent_id, role, tokens, wall_clock_s, attempt_id)`.
 - The four token types stored are `input`, `cache_read`, `cache_creation` and `output`.
-- The coordinator's usage is read from the main transcript by the `Stop` hook. The transcript grows across turns, so the hook records the delta since its previous reading, keyed by `message.id`.
+- The coordinator's usage is read from the main transcript when `Stop` reports. The transcript grows across turns, so the server records the delta since its previous reading, keyed by `message.id`.
 - The attempt an agent served is not in any hook payload. The server links usage to an attempt through the claim: the `agent_id` that called `my_brief` or `my_assignment`.
-- The transcript format is not a documented interface. The hook's parser is covered by the hook-layer conformance test with a sample transcript, so a format change shows up as a failing test.
+- Transcripts are written inside the session's reach, so an agent could alter one. Usage is information for the owner and for Pilot B's comparison, and nothing in the acceptance rules depends on it.
+- The transcript format is not a documented interface. The server's parser is covered by a conformance test with a sample transcript, so a format change shows up as a failing test.

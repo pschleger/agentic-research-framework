@@ -1,0 +1,115 @@
+"""The overview's content from a replayed record: the project line, one
+summary per case, and which cases await an owner's action. Pure functions
+over a `Record`; the figures come from `arf.figures`."""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from arf import figures
+from arf.ledger.interface import ATTEMPT_STATES
+from arf.pack import Pack
+from arf.ui.record import Record
+
+
+def project(status: dict, record: Record) -> dict:
+    """The project's status with the record's last `seq` and the problem to show:
+    the record's, else the one reading it met, else the project's."""
+    problem = record.problem or status.get("read_problem") or status.get("problem")
+    return {**status, "last_seq": record.last_seq, "problem": problem}
+
+
+def ready(ledger, run: dict, best: dict[str, dict]) -> list[dict]:
+    """What awaits the owner on an open run: verified attempts that hold their
+    instance's best result, targets with checker drafts and no frozen checker,
+    and branch targets not yet approved."""
+    if run["state"] == "ended":
+        return []
+    marks = []
+    for att in ledger.query("Attempt", run_id=run["id"]):
+        if att["state"] == "verified" and best.get(att["instance"], {}).get("attempt_id") == att["id"]:
+            marks.append({"kind": "attempt", "id": att["id"],
+                          "text": f"{att['id']} is verified for {att['instance']}"})
+    targets = [ledger.get("Target", run["scoring_target_id"])]
+    targets += ledger.query("Target", run_id=run["id"])
+    for target in targets:
+        if not target["checker_hash"] and ledger.query("CheckerDraft", target_id=target["id"]):
+            marks.append({"kind": "checker", "id": target["id"],
+                          "text": f"{target['id']} has checker drafts and no frozen checker"})
+    for target in targets:
+        if target["role"] == "branch" and not target.get("approved_by"):
+            marks.append({"kind": "branch", "id": target["id"],
+                          "text": f"{target['id']} is a branch target not yet approved"})
+    return marks
+
+
+def _agents_at_work(ledger, attempts: list[dict]) -> int:
+    agents = set()
+    for att in attempts:
+        if att["state"] == "open" and att.get("claimed_by"):
+            agents.add(att["claimed_by"])
+        if att["state"] in ("candidate", "in_review"):
+            filled = {r.get("slot_id") for r in ledger.query("Review", attempt_id=att["id"])}
+            for slot in att.get("review_slots") or []:
+                if (slot["revision"] == att["revision"] and slot.get("referee")
+                        and slot["id"] not in filled):
+                    agents.add(slot["referee"])
+    return len(agents)
+
+
+def best_of(ledger, run: dict, pack: Pack | None) -> dict[str, dict]:
+    """The best verified result per instance: as fixed at the end for an ended
+    run, as the ledger stands for an open one, none without the pack."""
+    if run["state"] == "ended":
+        return run["final_best"]
+    return figures.best(ledger, run, pack) if pack else {}
+
+
+def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
+    """One case as the overview shows it."""
+    ledger = record.ledger
+    ended = run["state"] == "ended"
+    created = ended_at = None
+    for event in record.events:
+        if event["kind"] != "Run" or event["id"] != run["id"]:
+            continue
+        if event["op"] == "create":
+            created = event["at"]
+        elif event["op"] == "update" and event.get("data", {}).get("state") == "ended":
+            ended_at = event["at"]
+    attempts = ledger.query("Attempt", run_id=run["id"])
+    counts = {s: sum(1 for a in attempts if a["state"] == s) for s in ATTEMPT_STATES}
+    best = best_of(ledger, run, pack)
+    if ended:
+        score, covered, instances = run["final_score"], run["covered"], run["instances"]
+    elif pack:
+        score = figures.score(pack, best)
+        reach = figures.coverage(pack, run, best)
+        covered, instances = reach["covered"], reach["instances"]
+    else:
+        score = covered = instances = None
+    by_role = figures.usage(ledger, run["id"])["tokens"]
+    # No count without a usage record: nothing recorded is not zero tokens.
+    tokens = sum(sum(by_type.values()) for by_type in by_role.values()) if by_role else None
+    return {
+        "id": run["id"], "pack": run["pack"], "tier": run["tier"], "mode": run["mode"],
+        "state": run["state"], "started_at": created, "ended_at": ended_at,
+        "score": score, "score_name": pack.per_instance if pack else None,
+        "better": pack.better if pack else None,
+        "covered": covered, "instances": instances,
+        "tokens": tokens,
+        "agents_at_work": 0 if ended else _agents_at_work(ledger, attempts),
+        "attempts_by_state": {s: n for s, n in counts.items() if n},
+        "attempt_states": [a["state"] for a in attempts],  # in the order they were opened
+        "accepted": counts["accepted"],
+        "defects": sum(len(ledger.query("Defect", attempt_id=a["id"])) for a in attempts),
+        "ready": ready(ledger, run, best),
+        "pack_missing": pack is None,
+    }
+
+
+def cases(record: Record, pack_of: Callable[[dict], Pack | None]) -> dict:
+    """The project's cases, running and completed, each newest first."""
+    summaries = {"open": [], "ended": []}
+    for run in reversed(record.ledger.query("Run")):  # the ledger keeps runs in creation order
+        summaries[run["state"]].append(case_summary(record, run, pack_of(run)))
+    return {"running": summaries["open"], "completed": summaries["ended"]}
