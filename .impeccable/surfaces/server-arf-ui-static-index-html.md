@@ -2,16 +2,16 @@
 version: 1
 slug: "server-arf-ui-static-index-html"
 primary_target: "server/arf/ui/static/index.html"
-related_targets: ["server/arf/ui/static/carbon.css","server/arf/ui/static/app.js","server/arf/ui/static/overview.js"]
+related_targets: ["server/arf/ui/static/carbon.css","server/arf/ui/static/app.js","server/arf/ui/static/dom.js","server/arf/ui/static/overview.js","server/arf/ui/static/case.js","server/arf/ui/static/events-table.js","server/arf/ui/static/activity.js","server/arf/ui/static/statistics.js","server/arf/ui/static/instance.js","server/arf/ui/static/hidden.js"]
 ---
 
-# Case UI: overview and case page
+# Case UI: cases, activity, statistics and instance
 
-Scope: the two pages `arf-ui` serves from `server/arf/ui/static/`: the overview of a project's cases and the page of one case. Visitor mode: Operate. Build path: code-led.
+Scope: the five pages `arf-ui` serves from `server/arf/ui/static/`, under the four areas of the header bar: the overview of a project's cases (`/`) and the page of one case (`/case/<id>`), both under Cases; Activity (`/activity`), the record's events across cases; Statistics (`/statistics`), what each pack achieved and cost; Instance (`/instance`), what the project holds. Visitor mode: Operate. Build path: code-led.
 
-Audience and job: the run's owner, at their own machine, beside a Claude Code session or days later without one. On the overview: does anything need me, and what did the finished cases achieve? In a case: what is the result, can it be trusted, how was it reached?
+Audience and job: the run's owner, at their own machine, beside a Claude Code session or days later without one. On the overview: does anything need me, and what did the finished cases achieve? In a case: what is the result, can it be trusted, how was it reached? On Activity: what was recorded last, and by whom, in which case? On Statistics: what did each pack achieve, and at what cost? On Instance: where is the record kept, is its chain verified, and what would go with a pack if it were removed?
 
-Content: only what the record holds, under the pack's own names. Read-only; no action on the page beyond navigation, filter, sort, group and open.
+Content: only what the record holds, under the pack's own names. Read-only; no action on the page beyond navigation, filter, sort, group, open and showing hidden cases. A hidden case is left out of the overview, Activity and Statistics unless "Show hidden cases" is checked, and is marked with a Hidden tag wherever it is shown; Instance always lists it. The browser keeps the checkbox's setting; nothing is written to the record.
 
 Constraints: no network resources, no build step, CSP `default-src 'self'` (no inline style or script), WCAG 2.1 AA, widths 1280 and 1600 px, no dark theme, no small-screen layout in this piece.
 

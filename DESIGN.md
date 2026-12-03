@@ -212,6 +212,15 @@ components:
     backgroundColor: "{colors.background}"
     typography: "{typography.label}"
     height: "32px"
+  table-inner-row:
+    backgroundColor: "{colors.background}"
+    typography: "{typography.body}"
+    padding: "7px 16px 8px"
+  table-row-total:
+    backgroundColor: "{colors.layer}"
+    textColor: "{colors.text-primary}"
+    typography: "{typography.body}"
+    padding: "14px 16px 13px"
   tag-ok:
     backgroundColor: "{colors.ok-fill}"
     textColor: "{colors.ok-ink}"
@@ -303,6 +312,11 @@ components:
     padding: "0 40px 0 16px"
   select-hover:
     backgroundColor: "{colors.layer-hover}"
+  checkbox:
+    textColor: "{colors.text-primary}"
+    typography: "{typography.body}"
+    height: "32px"
+    padding: "0 8px"
   button-ghost:
     textColor: "{colors.link}"
     typography: "{typography.control}"
@@ -366,9 +380,9 @@ A neutral gray page on which blue means "go here" or "you are here", and every o
 State fills, each paired with its ink. A tag takes the fill as ground and the ink as text.
 - **Green** (`ok-fill`, `ok-ink`): accepted, verified.
 - **Blue** (`work-fill`, `work-ink`): in review, candidate, running.
-- **Red** (`bad-fill`, `bad-ink`): refuted, defect.
+- **Red** (`bad-fill`, `bad-ink`): refuted, defect, a pack's source missing.
 - **Yellow** (`wait-fill`, `wait-ink`, `wait-line`): ready for the owner's decision. The fill is near white, so it always carries the `wait-line` rule around it.
-- **Gray** (`idle-fill`, `idle-ink`): open, ended, and any state the page does not know.
+- **Gray** (`idle-fill`, `idle-ink`): open, ended, and any state the page does not know; also the Hidden mark of a case, which is not a state of the record.
 - **Dark gray** (`dead-fill`, `dead-ink`): closed, expired.
 - **Purple** (`known-fill`, `known-ink`): known.
 - **Error** (`error-fill`, `error-line`): the error notice and a broken link of the evidence chain.
@@ -380,11 +394,11 @@ Solid marks, read against a layer and against its hover.
 - **Token kinds** (`kind-input`, `kind-cache-read`, `kind-cache-creation`, `kind-output`): Carbon's categorical colours for the stacked cost bar and its column swatches, each at 3:1 or more on the bar's `layer-accent` track; any other kind takes `strip-open`.
 
 ### Neutral
-- **Ground** (`background`): the page; also the ground of code blocks, inner tables and dead-end rows.
+- **Ground** (`background`): the page; also the ground of code blocks, inner tables and dead-end rows, and the 8 px band that sets a later group or a total row apart.
 - **Layer** (`layer`): cards, panels, tables, the select.
 - **Layer hover** (`layer-hover`, `skeleton`): a card, row, select or ghost button under the pointer; the loading placeholder.
 - **Layer accent** (`layer-accent`, `layer-accent-hover`, `layer-selected`): table headers, the empty track of a cost bar, inline code, the chosen row.
-- **Text** (`text-primary`, `text-secondary`, `text-on-color`): primary for content; secondary for labels, counts, metadata and explanatory lines; on-color for the pressed switcher button.
+- **Text** (`text-primary`, `text-secondary`, `text-on-color`): primary for content and for the checkbox's box; secondary for labels, counts, metadata and explanatory lines; on-color for the pressed switcher button.
 - **Rules** (`border-subtle`, `border-strong`, `border-selected`): subtle under every table row and under the line tabs; strong under the select and under a hovered tab; selected around the chosen row.
 - **Header bar** (`shell`, `shell-text`, `shell-current`, `shell-hover`, `shell-line`, `shell-ok`, `shell-bad`, `shell-idle`): the bar; its links at rest; the product name, a hovered link, the current area and the focus outline; a hovered link's ground; the current area's line; the three status dots. The bar takes its colours from these tokens only, never from the page's.
 
@@ -404,7 +418,7 @@ Solid marks, read against a layer and against its hover.
 **Character:** One sans family in three weights (300, 400, 600) and one mono in a single weight, all shipped with the page as Latin-1 woff2. Light weight is kept for the two large sizes; hierarchy below that is weight and colour, not size.
 
 ### Hierarchy
-- **Display** (300, 32px/40px, tracking 0): the page's h1, the project's or the case's pack name. The project's path stands 4 px under its name in Mono, text-secondary.
+- **Display** (300, 32px/40px, tracking 0): the page's h1: the project's name on the overview, the pack's name on a case, the area's name on Activity, Statistics and Instance. The project's path stands 4 px under its name in Mono, text-secondary.
 - **Figure** (300, 28px/36px, tabular numerals): the value of a figure, over a Label.
 - **Headline** (400, 20px/28px): section headings (h2) and the claim in Evidence. A count beside a heading is the same size in text-secondary.
 - **Title** (600, 16px/22px): h3, the card's name, a target's name, sub-tables.
@@ -413,7 +427,7 @@ Solid marks, read against a layer and against its hover.
 - **Body strong** (600, 14px/18px, tracking 0.16px): table headers, the link that opens a row, the current tab, titles inside a notice or chain.
 - **Label** (400, 12px/16px, tracking 0.32px): tags, legends, figure labels, field labels, metadata lines.
 - **Mono** (400, 12px/16px, tracking 0.32px): ids, hashes and paths in running text and metadata.
-- **Mono figure** (400, 14px/20px, tabular numerals): numeric table cells, right-aligned; inline code; an id that heads a group or a target.
+- **Mono figure** (400, 14px/20px, tabular numerals, word spacing -0.25em, on one line): numeric table cells, right-aligned; a size or a count set among words in a cell; inline code; an id that heads a group or a target.
 - **Mono block** (400, 12px/18px, tracking 0.32px, tab size 4): candidates and event JSON.
 
 ### Named Rules
@@ -427,8 +441,12 @@ The page is a 48 px header bar over one centred column (max 1584 px, 32 px gutte
 
 Spacing follows Carbon's scale: 2, 4, 8, 12, 16, 24, 32, 40, 48, 96 px. A page head starts 32 px below the bar; a section heading has 40 px above and 16 px below; cards and panels pad 16 px and sit 16 px apart; figures stand 32 px apart; tags and legend entries 4 px.
 
-- **Overview:** the project's name with its path beneath, a lede, running cases as cards two across, then the completed table with its pack select at the right of the section head.
-- **Case:** a back link, a head with name, tags and lead strip on the left and four figures on the right, a sticky row of line tabs, then six full-width sections in the order of the owner's questions. Evidence is two panels (1.55fr and 1fr).
+- **Overview:** the project's name with its path beneath, a lede, running cases as cards two across, then the completed table with its controls (the checkbox for hidden cases, the pack select) at the right of the section head.
+- **Case:** a back link, a head with name, tags and lead strip on the left and four figures on the right, a sticky row of line tabs, then six full-width sections in the order of the owner's questions. Evidence is two panels (1.55fr and 1fr). A hidden case says so in a Lede under its head, 24 px above the tabs.
+- **Activity:** the area's name as h1, a lede, then one section, Events: its head with the controls (the checkbox for hidden cases, the case select) at the right, a line on the record's chain under the heading, the short table of the record's events across cases with its columns fixed, and the ghost button for older events 16 px below.
+- **Statistics:** the area's name as h1, a lede, then two full-width sections: By pack, a data table with the checkbox for hidden cases at the right of its head and a total row when there is more than one pack; and Tokens by role, a data table.
+- **Instance:** the area's name as h1, a lede, then two sections: Project, a facts table at most 72ch wide; and Packs, a data table of disclosure rows under one explanatory line, each row opening to an inner table of the pack's cases and the lines under it.
+- **Section head:** the heading at the left and a group of controls at the right, both on the bottom edge, 16 px apart at the least; the controls stand 16 px from one another. An explanatory line may stand 4 px under the heading.
 - **Sticky order:** banners stick to the top; the line tabs stick below them; anything scrolled to by address stops 56 px below the banners.
 
 ## Elevation & Depth
@@ -474,13 +492,19 @@ The page's main surface.
 - **Row that opens:** pointer cursor, `layer-hover` on hover; its link (Body strong, primary text, underlined on hover) or its button is the keyboard's way in, and the row shows its link's focus as a 2 px outline in the link's place.
 - **Row states:** chosen (`layer-selected` with a 1 px `border-selected` outline), ready for a decision (`wait-fill`, with the wait tag in the row), named by the address (`highlight`), dead end (`background`). On any tinted row links take `link-hover`.
 - **Group header:** a 40 px white row with the group's name and its counts as a Label; later groups are set off by 8 px of ground.
+- **Total row:** the last row of the Statistics table by pack, shown only with more than one pack. It is set off from the rows it sums by 8 px of ground above it, as a later group is; its first cell names it ("All packs") in semibold primary text, not a link, and its figures stay Mono figure. The row does not open.
+- **Tag in a cell:** a tag that follows the row's link or an id stands 8 px to its right on the same line, with -2 px above and below, so the 24 px tag keeps to the cell's 20 px line and the row keeps its height.
 - **Caption:** every table has one, visually hidden.
 
 ### Short table
-The record's events in Carbon's short row: 32 px header and rows, a 32 px toggle column. An inner table (a timeline opened under a row) is on ground, with a 32 px Label header and no rule under its last row.
+The record's events in Carbon's short row: 32 px header and rows (cells pad 6 px above and 5 px below), a 32 px toggle column. It is the table of a case's Record section and of Activity.
+- **Across cases (Activity):** a seventh column names each event's cases, and the columns are fixed (`table-layout: fixed`), so they stand where they stood whatever the rows hold: toggle 32 px, Seq 80 px, Time 168 px, Actor and Operation 22% each, Record 184 px, Case the width left. Seq, time and record keep to one line; actor and operation wrap anywhere; the case cell wraps between ids.
+- **Facts table (Instance):** two columns, What and Value, at most 72ch wide, in the short row's measures: a 32 px header and 32 px rows. Each row is headed by a row header (`th scope="row"`) in Body on the layer, with the same rule below as the value beside it. A value is Body; a size or a count in it is Mono figure, a seq or a port Mono; a second paragraph in a value is Body in text-secondary.
+- **Inner table:** a table opened under a row (an attempt's timeline, a pack's cases) is on ground. Its header is 32 px, in Label's size and tracking at semibold, on ground with a `border-subtle` rule below; its rows are 36 px (cells pad 7 px above and 8 px below) with no rule under the last. A lone tag in a cell takes -2 px above and below, so the row keeps its height.
 
 ### Tags
 A pill 24 px high with 8 px side padding and Label type, in one of seven tones (ok, work, bad, wait, idle, dead, known). The wait tag carries a warning icon and an inset 1 px rule in `wait-line`. A tag always holds a word, and may hold a count with it.
+- **Hidden:** the mark of a hidden case, the word "Hidden" in the idle tone. It stands directly after the case it marks: after the pack's name in a completed row, after the case's id in the Case column of Activity and in a pack's cases on Instance, and after the state tag in a case's head.
 
 ### Attempts strip
 The signature. One square-cornered cell per attempt in record order, coloured by state, with a legend below: an 8 px swatch, the count and the state's word for each state present.
@@ -503,13 +527,19 @@ A full 1 px border, a tinted fill, a 16 px icon and a semibold title over body t
 - **Banners:** the same notices in a sticky live region at the top of the page, on ground.
 
 ### Disclosure rows
-A row with a 48 px square toggle in its first column (32 px in the short table) holding a chevron that turns 90 degrees when open. The row's detail is the next row, indented to the toggle's width, holding an inner table or a code block. Clicking the row anywhere but a link or button toggles it; the toggle carries `aria-expanded` and an `aria-label`.
+A row with a 48 px square toggle in its first column (32 px in the short table) holding a chevron that turns 90 degrees when open. The row's detail is the next row, indented to the toggle's width, holding an inner table or a code block. Under an inner table a line may say what its figures hold (the `.held` line): Body in text-secondary, 8 px below what precedes it, at most 96ch, with the record's own names in Mono, each kept on one line. Clicking the row anywhere but a link or button toggles it; the toggle carries `aria-expanded` and an `aria-label`.
 
 ### Stacked cost bars
 An 8 px bar on a `layer-accent` track, one square segment per kind of token, the widest role filling the width. The same colours appear as 8 px swatches in the headers of the columns that give the numbers. The table by agent gives the same kinds as numbers without bars, and ends in a column of record links to the usage it sums.
 
 ### Select
 32 px high, at least 192 px wide, white, no border but a 1 px `border-strong` underline, a chevron at the right, its Label to the left in text-secondary. Hover takes `layer-hover`.
+
+### Checkbox
+"Show hidden cases": a native 16 px box in primary text (`accent-color`) with its label in Body to the right, 8 px apart, in a row 32 px high with 8 px side padding, as high as the select. Box and label both take the pointer cursor. The pair shows its focus as one, the 2 px outline around both, and the box none of its own. It is shown only where the project has a hidden case; the browser keeps its setting.
+
+### Section-head controls
+The controls of a section stand in one group at the right of its head, 16 px apart, centred on one line: the checkbox first, then a select with its label. A head with one control keeps the group.
 
 ### Buttons
 - **Ghost:** 32 px, 16 px side padding, link-blue text on nothing; hover takes `layer-hover` and `link-hover`. When it names what is already shown it is primary text in semibold with `aria-current`. While it works it says so, stays focusable and takes text-secondary.
@@ -519,7 +549,7 @@ An 8 px bar on a `layer-accent` track, one square segment per kind of token, the
 Ground fill, 16 px padding, Mono block, at most 480 px high, scrolling in itself, focusable and labelled.
 
 ### Empty states
-An empty section says so in one Body sentence in text-secondary. An empty project is a white block (32 px padding, max 72ch) with a Headline and one sentence naming the next step.
+An empty section says so in one Body sentence in text-secondary. An area with nothing to show says so in its Lede under the h1. An empty project is a white block (32 px padding, max 72ch) with a Headline and one sentence naming the next step.
 
 ## Do's and Don'ts
 
@@ -531,7 +561,7 @@ An empty section says so in one Body sentence in text-secondary. An empty projec
 - **Do** make the whole card or row the target of its one action, with a real link or button inside it for the keyboard and screen readers.
 - **Do** switch links to `link-hover` on any tinted row, so they keep 4.5:1.
 - **Do** keep every solid mark (strip cell, legend swatch, bar segment) at 3:1 or more on each ground it can stand on, hover included.
-- **Do** keep row heights to 48 px, or 32 px in the short table, and all spacing to the scale.
+- **Do** keep row heights to 48 px, 32 px in the short table and 36 px in an inner table, and all spacing to the scale.
 - **Do** keep motion to the 110 ms `cubic-bezier(0.2, 0, 0.38, 0.9)` state transition, and remove it under `prefers-reduced-motion`.
 - **Do** give every table a caption, every icon-only control a label, and every sortable header its `aria-sort`.
 - **Do** style with classes only; the content security policy allows no inline style or script and no network resource.
