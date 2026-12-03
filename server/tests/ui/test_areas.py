@@ -1,12 +1,15 @@
 """(UI) The statistics over the project's cases."""
-from arf import figures
+import shutil
+
+from arf import figures, holdings
 from arf.ui import areas, views
 from arf.ui.record import Record
+from arf.ui.source import UiProject
 from arf.ledger.interface import ATTEMPT_STATES
 from arf.service import SERVICE
 from arf.ui import case
 from helpers import COORD, W1, add_pack, claimed, frozen_run, review_run, toy_run
-from make_demo import hidden_run, verified_run
+from make_demo import hidden_run, make_demo, verified_run
 
 
 def record_of(svc):
@@ -168,3 +171,115 @@ def test_two_packs_have_their_own_rows_and_a_total_over_them(svc, packs_root):
     assert lost_other["covered"] is None and lost_toy["covered"] == toy["covered"]
     assert lost["total"]["covered"] is None and lost["total"]["instances"] is None
     assert lost["total"]["tokens"] == toy["tokens"]
+
+
+# ---- the instance ------------------------------------------------------------
+def held(root):
+    project = UiProject(root)
+    return project, areas.instance(project.record(), project)
+
+
+def only_pack(result, name="toy-pack"):
+    return next(p for p in result["packs"] if p["pack"] == name)
+
+
+def test_instance_lists_each_pack_with_its_cases(demo):
+    root, runs = demo
+    project, result = held(root)
+    assert set(result) == {"project", "packs"}
+    assert result["project"]["store"] == "file" and result["project"]["problem"] is None
+    assert result["project"]["last_seq"] == project.record().last_seq
+    assert result["project"]["ports"] is None and result["project"]["instance"] is None
+    (pack,) = result["packs"]
+    assert pack["pack"] == "toy-pack" and pack["source"] is True and pack["cases"] == 3
+    assert pack["running"] == 2 and pack["hidden"] == 0
+    assert {r["id"] for r in pack["runs"]} == set(runs.values())
+    ended = next(r for r in pack["runs"] if r["id"] == runs["ended"])
+    assert ended["state"] == "ended" and ended["ended_at"] and ended["hidden"] is False
+    assert ended["events"] > 0 and ended["tier"]
+    assert pack["last_at"] == project.record().events[-1]["at"]
+
+
+def test_a_packs_event_count_matches_its_events(demo):
+    root, _ = demo
+    project, result = held(root)
+    record = project.record()
+    pack = only_pack(result)
+    records = holdings.pack_records(record.ledger, "toy-pack")
+    assert pack["events"] == len(holdings.pack_events(record.events, records))
+
+
+def test_record_counts_by_kind_match_pack_records(demo):
+    root, _ = demo
+    project, result = held(root)
+    records = holdings.pack_records(project.record().ledger, "toy-pack")
+    got = only_pack(result)["records"]
+    assert got == {k: len(v) for k, v in records.items() if v}
+    assert all(n > 0 for n in got.values()) and "Run" in got
+
+
+def test_hidden_cases_are_always_listed_and_marked(tmp_path):
+    root = tmp_path / "demo"
+    runs = make_demo(root, hidden=True)
+    _, result = held(root)
+    pack = only_pack(result)
+    by_id = {r["id"]: r for r in pack["runs"]}
+    assert pack["cases"] == 4 and pack["hidden"] == 1
+    assert by_id[runs["hidden"]]["hidden"] is True
+    assert all(not r["hidden"] for i, r in by_id.items() if i != runs["hidden"])
+
+
+def test_artifacts_named_by_two_packs_are_counted_as_shared(svc, packs_root):
+    add_pack(svc, packs_root, "other-pack")
+    toy_run(svc)
+    review_run(svc, "other-pack")
+    root = packs_root.parent
+    record = record_of(svc)
+    named = {n: holdings.named_hashes(holdings.pack_records(record.ledger, n))
+             for n in ("toy-pack", "other-pack")}
+    common = named["toy-pack"] & named["other-pack"]
+    assert common, "the two packs hold the same checker bytes"
+    for sha in named["toy-pack"] | named["other-pack"]:
+        path = root / ".arf" / "artifacts" / sha[:2] / sha
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 10)
+    result = areas.instance(record, UiProject(root))
+    for name in named:
+        got = only_pack(result, name)
+        assert got["artifacts"] == len(named[name])
+        assert got["shared_artifacts"] == len(common)
+        assert got["artifacts_bytes"] == 10 * len(named[name])
+    # a named hash without a file is not counted
+    sha = next(iter(common))
+    (root / ".arf" / "artifacts" / sha[:2] / sha).unlink()
+    again = areas.instance(record, UiProject(root))
+    assert only_pack(again)["artifacts"] == len(named["toy-pack"]) - 1
+    assert only_pack(again)["shared_artifacts"] == len(common) - 1
+
+
+def test_a_missing_pack_source_is_reported(demo):
+    root, _ = demo
+    shutil.rmtree(root / "packs" / "toy-pack")
+    _, result = held(root)
+    pack = only_pack(result)
+    assert pack["source"] is False and pack["source_bytes"] is None and pack["cases"] == 3
+
+
+def test_sizes_cover_the_record_the_artifacts_and_the_pack_copies(demo):
+    root, runs = demo
+    run_dir = root / "runs" / runs["ended"]
+    run_dir.mkdir(parents=True)
+    (run_dir / "report.md").write_bytes(b"12345")
+    _, result = held(root)
+    head, pack = result["project"], only_pack(result)
+    assert head["record_bytes"] > 0 and head["artifacts_bytes"] > 0 and head["packs_bytes"] > 0
+    assert pack["source_bytes"] > 0 and pack["artifacts"] > 0 and pack["artifacts_bytes"] > 0
+    assert pack["runs_bytes"] == 5
+    by_id = {r["id"]: r for r in pack["runs"]}
+    assert by_id[runs["ended"]]["runs_bytes"] == 5 and by_id[runs["open"]]["runs_bytes"] is None
+
+
+def test_a_project_without_a_record_has_no_packs(tmp_path):
+    _, result = held(tmp_path)
+    assert result["packs"] == [] and result["project"]["store"] is None
+    assert result["project"]["last_seq"] == 0 and result["project"]["record_bytes"] is None

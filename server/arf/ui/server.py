@@ -162,6 +162,8 @@ class Handler(BaseHTTPRequestHandler):
                 if hidden not in (0, 1):
                     raise Refused(400, "hidden must be 0 or 1")
                 return _json(areas.statistics(self._record(project), project.pack, bool(hidden)))
+            if path == "/api/instance":
+                return _json(areas.instance(self._record(project), project))
             if path.startswith("/api/cases/"):
                 run_id = path[len("/api/cases/"):]
                 record = self._record(project)

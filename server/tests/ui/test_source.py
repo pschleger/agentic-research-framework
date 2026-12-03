@@ -404,3 +404,50 @@ def test_without_a_client_secret_it_says_so(tmp_path):
     assert "client.json" in status["problem"] and status["instance"] == "unavailable"
     assert ui.record().last_seq == 0
     ui.close()
+
+
+def test_disk_sums_a_tree_and_names_what_it_cannot_measure(tmp_path):
+    root = tmp_path / "project"
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "a" / "one").write_bytes(b"123")
+    (root / "a" / "b" / "two").write_bytes(b"45678")
+    ui = UiProject(root)
+    assert ui.disk(root / "a") == 8 and ui.disk(root / "a" / "one") == 3
+    assert ui.disk(root / "missing") is None
+    assert ui.disk(root.parent) is None
+    (root / "link").symlink_to(root / "a")
+    assert ui.disk(root / "link") is None
+
+
+def test_disk_does_not_follow_a_link_inside_a_tree(tmp_path):
+    root = tmp_path / "project"
+    (root / "a").mkdir(parents=True)
+    (root / "a" / "one").write_bytes(b"123")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "big").write_bytes(b"x" * 1000)
+    (root / "a" / "dir").symlink_to(outside)
+    (root / "a" / "file").symlink_to(outside / "big")
+    assert UiProject(root).disk(root / "a") == 3
+
+
+def test_disk_is_kept_for_ten_seconds(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "f").write_bytes(b"12")
+    clock = Clock()
+    ui = UiProject(root, clock)
+    assert ui.disk(root) == 2
+    (root / "g").write_bytes(b"123")
+    clock.now += 9
+    assert ui.disk(root) == 2
+    clock.now += 2
+    assert ui.disk(root) == 5
+
+
+def test_ports_are_the_ports_kept_for_the_instance(tmp_path):
+    ui = UiProject(tmp_path)
+    assert ui.ports() is None == ui._ports()
+    (tmp_path / ".arf" / "cyoda").mkdir(parents=True)
+    (tmp_path / ".arf" / "cyoda" / "ports.json").write_text("[1, 2, 3]")
+    assert ui.ports() == [1, 2, 3] == ui._ports()

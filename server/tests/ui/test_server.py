@@ -459,3 +459,11 @@ def test_statistics_take_hidden(ui):
         assert set(as_json(body)) == {"packs", "total", "roles", "hidden"}
     status, _, body = ui("/api/statistics?hidden=2")
     assert status == 400 and "hidden" in as_json(body)["error"]
+
+
+def test_instance_answers_the_project_and_its_packs(ui):
+    status, _, body = ui("/api/instance")
+    assert status == 200
+    answer = as_json(body)
+    assert set(answer) == {"project", "packs"} and answer["packs"]
+    assert ui("/api/instance", method="POST")[0] == 405

@@ -10,6 +10,7 @@ launched beside it: two processes must not run on one data directory.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import time
@@ -25,6 +26,7 @@ from arf.registry import PackRegistry
 from arf.ui.record import Record, cyoda_events, file_events
 
 REFRESH_S = 1.0
+DISK_REFRESH_S = 10.0
 HASH = re.compile(r"[0-9a-f]{64}")
 
 
@@ -39,6 +41,7 @@ class UiProject:
         self._reading: str | None = None  # how the last read from Cyoda went
         self._instance: CyodaInstance | None = None
         self._client: CyodaClient | None = None
+        self._disk: dict[Path, tuple[float, int | None]] = {}
 
     # ---- what the project is -----------------------------------------------
     def _store(self) -> str | None:
@@ -74,6 +77,9 @@ class UiProject:
                 "instance": instance, "problem": problem, "read_problem": self._read_problem}
 
     # ---- the record ----------------------------------------------------------
+    def ports(self) -> list[int] | None:
+        return self._ports()
+
     def _ports(self) -> list[int] | None:
         try:
             ports = json.loads((self.arf / "cyoda" / "ports.json").read_text(encoding="utf-8"))
@@ -162,6 +168,44 @@ class UiProject:
             return PackRegistry(self.arf, sources=self.root / "packs").at(
                 run["pack"], run["pack_hash"])
         except (KeyError, PackError, OSError, ValueError):
+            return None
+
+    def disk(self, path: Path) -> int | None:
+        """The bytes of the regular files under `path` (or of the file), not
+        following symbolic links; None if there is no such path, it is a
+        symbolic link, it lies outside the project or it cannot be read. Kept
+        for DISK_REFRESH_S seconds."""
+        path = Path(path)
+        now = self.clock()
+        kept = self._disk.get(path)
+        if kept is not None and now - kept[0] < DISK_REFRESH_S:
+            return kept[1]
+        size = self._measure(path)
+        self._disk[path] = (now, size)
+        return size
+
+    def _measure(self, path: Path) -> int | None:
+        try:
+            if path.is_symlink():
+                return None
+            path.resolve().relative_to(self.root.resolve())
+            if path.is_file():
+                return path.lstat().st_size
+            if not path.is_dir():
+                return None
+            total = 0
+            stack = [str(path)]
+            while stack:
+                with os.scandir(stack.pop()) as entries:
+                    for entry in entries:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+            return total
+        except (OSError, ValueError, RuntimeError):
             return None
 
     def artifact(self, sha256: str) -> bytes:

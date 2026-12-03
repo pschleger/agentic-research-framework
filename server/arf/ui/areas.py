@@ -3,9 +3,10 @@ over its cases. Pure functions over a `Record`; the figures come from
 `arf.figures`."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
-from arf import figures
+from arf import figures, holdings
 from arf.pack import Pack
 from arf.ui import case, views
 from arf.ui.record import Record
@@ -81,3 +82,67 @@ def _total(rows: list[dict]) -> dict:
             "agent_time_s": sum((row["agent_time_s"] for row in rows), 0.0),
             "first_at": min(firsts) if firsts else None,
             "last_at": max(lasts) if lasts else None}
+
+
+def instance(record: Record, project) -> dict:
+    """What the project holds, pack by pack, with sizes on disk. A pack's entry
+    lists what removing the pack would take: its source, its records and
+    events, the artifacts they name and its cases' working files. Hidden cases
+    are listed, marked."""
+    status = views.project(project.status(), record)
+    arf = project.arf
+    kept = "cyoda" if status["store"] == "cyoda" else "ledger" if status["store"] == "file" else None
+    ports = project.ports()
+    head = {"store": status["store"], "instance": status["instance"],
+            "ports": ports if status["store"] == "cyoda" else None,
+            "last_seq": status["last_seq"], "problem": status["problem"],
+            "record_bytes": project.disk(arf / kept) if kept else None,
+            "artifacts_bytes": project.disk(arf / "artifacts"),
+            "packs_bytes": project.disk(arf / "packs")}
+
+    ledger = record.ledger
+    belongs = case.belonging(ledger)
+    per_run: dict[str, int] = {}
+    for event in record.events:
+        for run in belongs(event):
+            per_run[run] = per_run.get(run, 0) + 1
+    names = holdings.pack_names(ledger)
+    held = {name: holdings.pack_records(ledger, name) for name in names}
+    named = {name: holdings.named_hashes(records) for name, records in held.items()}
+    on_disk = {name: {sha for sha in shas if _artifact_path(arf, sha).is_file()}
+               for name, shas in named.items()}
+
+    packs = []
+    for name in names:
+        records = held[name]
+        events = holdings.pack_events(record.events, records)
+        runs = []
+        for run in records["Run"]:
+            summary = views.case_summary(record, run, None)
+            runs.append({"id": run["id"], "tier": run["tier"], "state": run["state"],
+                         "hidden": run.get("hidden") is True, "ended_at": summary["ended_at"],
+                         "events": per_run.get(run["id"], 0),
+                         "runs_bytes": project.disk(project.root / "runs" / run["id"]),
+                         "_started": summary["started_at"] or ""})
+        runs.sort(key=lambda r: (r["_started"], r["id"]), reverse=True)
+        for r in runs:
+            del r["_started"]
+        elsewhere = set().union(*(on_disk[o] for o in names if o != name))
+        sizes = [project.disk(_artifact_path(arf, sha)) for sha in on_disk[name]]
+        run_sizes = [r["runs_bytes"] for r in runs if r["runs_bytes"] is not None]
+        source = project.root / "packs" / name
+        packs.append({
+            "pack": name, "source": source.is_dir(), "source_bytes": project.disk(source),
+            "cases": len(runs), "running": sum(1 for r in runs if r["state"] == "open"),
+            "hidden": sum(1 for r in runs if r["hidden"]),
+            "last_at": events[-1]["at"] if events else None, "events": len(events),
+            "records": {kind: len(rows) for kind, rows in records.items() if rows},
+            "artifacts": len(on_disk[name]),
+            "artifacts_bytes": None if None in sizes else sum(sizes),
+            "shared_artifacts": len(on_disk[name] & elsewhere),
+            "runs_bytes": sum(run_sizes) if run_sizes else None, "runs": runs})
+    return {"project": head, "packs": packs}
+
+
+def _artifact_path(arf: Path, sha: str) -> Path:
+    return arf / "artifacts" / sha[:2] / sha
