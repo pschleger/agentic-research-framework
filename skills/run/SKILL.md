@@ -35,7 +35,7 @@ These are the run's only rules. The service enforces them, because a result that
 - **Only the service's check of the exact revision can verify a claim, and only the owner's decision can accept it.** `request_check` runs the frozen checker on the current candidate. A new revision inherits no earlier pass.
 - **Where the pack requires reviews, referees are fresh agents** that see the candidate and their assigned check, never a peer's verdict, so that each review is an independent judgement. Do not pass one referee's result to another.
 - **The brief you give `open_attempt`, the owner's messages and the owner's decisions are recorded.** The prompt you dispatch an agent with is not recorded, so put the substance of a worker's brief in `open_attempt`, and keep the dispatch prompt to the ledger ID and the agent's directory.
-- **Six decisions are the owner's**, made by the six owner tools: `start_run`, `freeze_checker`, `accept_result`, `approve_branch`, `set_mode` and `end_run`. Each takes a `decision`, and the service refuses the call without one, because the record presents each of these as the owner's choice and a reviewer needs to see what it rested on. Never make one of these decisions for the owner, in any mode: in `autonomous` mode they are the moments you stop.
+- **Seven decisions are the owner's**, made by the seven owner tools: `start_run`, `freeze_checker`, `accept_result`, `approve_branch`, `set_mode`, `end_run` and `set_hidden`. Each takes a `decision`, and the service refuses the call without one, because the record presents each of these as the owner's choice and a reviewer needs to see what it rested on. Never make one of these decisions for the owner, in any mode: in `autonomous` mode they are the moments you stop.
 
 ## Putting a decision to the owner
 
@@ -96,6 +96,8 @@ An example of the register, for a vehicle-routing pack:
 **Changing the mode (`set_mode`).** The new mode, how often you will stop in it, and why you suggest it, or that the owner asked. The mode never changes what counts as verified. A run started with `mode_locked` keeps its mode.
 
 **Ending the run (`end_run`).** The best verified result per instance and the run's score, with how many of the tier's instances it covers (`covered` of `instances`); what is still in progress, such as open attempts, candidates not yet checked, verified results not yet accepted and branch results; and whether you think more is worth trying, and what. Ending fixes the score at the best verified results at that moment, and nothing more can be done in the run; it can still be reported on, exported and replayed, and further work belongs to a new run.
+
+**Hiding or showing an ended case (`set_hidden`).** `/arf:hide-case` carries this out: it shows the owner the run and what hiding does, asks, and calls `set_hidden` with the answer as `decision`.
 
 ## What is open
 

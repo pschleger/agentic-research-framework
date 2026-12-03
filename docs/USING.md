@@ -65,7 +65,7 @@ The toy pack also holds a reference `checker.py`, which the framework's own test
 
 ## What you will be asked and why
 
-Six decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
+Seven decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
 
 - **Starting a run:** the pack, tier, mode and budget. The run checks against a copy of the pack as it is at that moment.
 - **Freezing a checker:** which of two independently written checkers judges every result on the target. Once frozen it cannot be changed for that target version, which is what makes its verdicts comparable.
@@ -73,6 +73,7 @@ Six decisions are yours. The coordinator puts each to you in plain language, wit
 - **Approving a branch target:** whether a related question found during the run may have its results accepted and reported, beside the run's score and never in it.
 - **Changing the mode:** how often the coordinator stops for you. It never changes what counts as verified.
 - **Ending the run:** the run's score is fixed at its best verified results, and nothing more can be done in the run.
+- **Hiding or showing an ended case:** whether the case appears in the case UI's views. See "Looking at cases in the browser".
 
 The modes are:
 
@@ -121,6 +122,8 @@ It prints the page's address, on `127.0.0.1` only, and opens it. `--project <dir
 It works with or without a session. Beside a running session it follows the record and shows new steps within a few seconds; alone, days later, it shows the cases as they were left. When the record is kept in Cyoda and no session runs, it starts the project's instance and stops it on exit; a session's instance it uses as it is and leaves running.
 
 The page only reads. Decisions are answered in the session. A running case is marked "Ready for your decision" when the record shows that the next step is yours: a verified result that is the best of its instance and not yet accepted, a target with a checker draft and no frozen checker, or a branch target not yet approved. The mark is read from the state of the record, not from a question, so a verified result you leave unaccepted stays marked until the run ends.
+
+A spike, or a run that went wrong, can clutter the overview. `/arf:hide-case <run id>` hides an ended case: it leaves the overview, Activity and Statistics of the case UI, and the "Show hidden cases" switch in the overview brings hidden cases back into view. `/arf:hide-case <run id> --show` shows a hidden case again. Only an ended run can be hidden. Nothing is deleted: a hidden case keeps its record, and can still be reported on, exported and replayed. Like your other decisions, the coordinator puts it to you and records your answer.
 
 Scores are shown under the pack's own name for its score. Tokens are recorded when an agent stops, so a running agent's tokens appear then.
 

@@ -14,7 +14,7 @@ TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent.parent
 PLUGIN = REPO
 AGENTS = ("worker", "referee", "checker-author")
-SKILLS = ("run", "status", "pack", "report")
+SKILLS = ("run", "status", "pack", "report", "hide-case")
 
 
 def front_matter(path: Path) -> dict[str, str]:
@@ -181,3 +181,16 @@ def test_the_run_skill_says_how_to_put_each_decision_to_the_owner():
 def test_the_guide_covers_reproducing_and_reporting():
     text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
     assert "arf-replay" in text and "/arf:report" in text
+
+
+def test_the_hide_case_skill_calls_set_hidden_with_the_owners_decision():
+    text = skill_text("hide-case")
+    assert "disable-model-invocation: true" in text
+    assert 'argument-hint: "<run id> [--show]"' in text
+    for phrase in ("`set_hidden`", "`query`", "--show", "decision"):
+        assert phrase in text, phrase
+
+
+def test_the_guide_covers_hiding_a_case():
+    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
+    assert "/arf:hide-case" in text and "Show hidden cases" in text
