@@ -283,3 +283,34 @@ def test_a_project_without_a_record_has_no_packs(tmp_path):
     _, result = held(tmp_path)
     assert result["packs"] == [] and result["project"]["store"] is None
     assert result["project"]["last_seq"] == 0 and result["project"]["record_bytes"] is None
+
+
+def test_instance_does_not_summarise_each_case(demo, monkeypatch):
+    root, runs = demo
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("case_summary is not needed here")
+    monkeypatch.setattr(views, "case_summary", refuse)
+    _, result = held(root)
+    by_id = {r["id"]: r for r in only_pack(result)["runs"]}
+    assert by_id[runs["ended"]]["ended_at"] and by_id[runs["open"]]["ended_at"] is None
+
+
+def test_a_linked_artifact_is_not_counted(svc, packs_root):
+    toy_run(svc)
+    root = packs_root.parent
+    record = record_of(svc)
+    shas = sorted(holdings.named_hashes(holdings.pack_records(record.ledger, "toy-pack")))
+    assert len(shas) >= 2
+    for sha in shas:
+        path = root / ".arf" / "artifacts" / sha[:2] / sha
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 4)
+    first = root / ".arf" / "artifacts" / shas[0][:2] / shas[0]
+    target = root / "elsewhere"
+    target.write_bytes(b"y")
+    first.unlink()
+    first.symlink_to(target)
+    got = only_pack(areas.instance(record, UiProject(root)))
+    assert got["artifacts"] == len(shas) - 1
+    assert got["artifacts_bytes"] == 4 * (len(shas) - 1)

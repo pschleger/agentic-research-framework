@@ -64,6 +64,17 @@ def best_of(ledger, run: dict, pack: Pack | None) -> dict[str, dict]:
     return figures.best(ledger, run, pack) if pack else {}
 
 
+def run_moment(event: dict) -> str | None:
+    """What an event on a Run marks in its life: "created", "ended", or None."""
+    if event["kind"] != "Run":
+        return None
+    if event["op"] == "create":
+        return "created"
+    if event["op"] == "update" and event.get("data", {}).get("state") == "ended":
+        return "ended"
+    return None
+
+
 def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
     """One case as the overview shows it."""
     ledger = record.ledger
@@ -72,9 +83,10 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
     for event in record.events:
         if event["kind"] != "Run" or event["id"] != run["id"]:
             continue
-        if event["op"] == "create":
+        moment = run_moment(event)
+        if moment == "created":
             created = event["at"]
-        elif event["op"] == "update" and event.get("data", {}).get("state") == "ended":
+        elif moment == "ended":
             ended_at = event["at"]
     attempts = ledger.query("Attempt", run_id=run["id"])
     counts = {s: sum(1 for a in attempts if a["state"] == s) for s in ATTEMPT_STATES}

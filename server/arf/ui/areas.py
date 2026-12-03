@@ -102,28 +102,40 @@ def instance(record: Record, project) -> dict:
 
     ledger = record.ledger
     belongs = case.belonging(ledger)
+    names = holdings.pack_names(ledger)
+    held = {name: holdings.pack_records(ledger, name) for name in names}
+    owners: dict[tuple[str, str], list[str]] = {}  # (kind, id) -> the packs holding it
+    for name, records in held.items():
+        for kind, rows in records.items():
+            for row in rows:
+                owners.setdefault((kind, row["id"]), []).append(name)
     per_run: dict[str, int] = {}
+    times: dict[str, dict[str, str]] = {}  # run -> "created"/"ended" -> time
+    pack_events: dict[str, list] = {name: [0, None] for name in names}  # count, last time
     for event in record.events:
         for run in belongs(event):
             per_run[run] = per_run.get(run, 0) + 1
-    names = holdings.pack_names(ledger)
-    held = {name: holdings.pack_records(ledger, name) for name in names}
+        for name in owners.get((event["kind"], event["id"]), ()):
+            pack_events[name][0] += 1
+            pack_events[name][1] = event["at"]
+        moment = views.run_moment(event)
+        if moment:
+            times.setdefault(event["id"], {})[moment] = event["at"]
     named = {name: holdings.named_hashes(records) for name, records in held.items()}
-    on_disk = {name: {sha for sha in shas if _artifact_path(arf, sha).is_file()}
+    on_disk = {name: {sha for sha in shas if _regular(_artifact_path(arf, sha))}
                for name, shas in named.items()}
 
     packs = []
     for name in names:
         records = held[name]
-        events = holdings.pack_events(record.events, records)
         runs = []
         for run in records["Run"]:
-            summary = views.case_summary(record, run, None)
+            moments = times.get(run["id"], {})
             runs.append({"id": run["id"], "tier": run["tier"], "state": run["state"],
-                         "hidden": run.get("hidden") is True, "ended_at": summary["ended_at"],
+                         "hidden": run.get("hidden") is True, "ended_at": moments.get("ended"),
                          "events": per_run.get(run["id"], 0),
                          "runs_bytes": project.disk(project.root / "runs" / run["id"]),
-                         "_started": summary["started_at"] or ""})
+                         "_started": moments.get("created") or ""})
         runs.sort(key=lambda r: (r["_started"], r["id"]), reverse=True)
         for r in runs:
             del r["_started"]
@@ -135,7 +147,7 @@ def instance(record: Record, project) -> dict:
             "pack": name, "source": source.is_dir(), "source_bytes": project.disk(source),
             "cases": len(runs), "running": sum(1 for r in runs if r["state"] == "open"),
             "hidden": sum(1 for r in runs if r["hidden"]),
-            "last_at": events[-1]["at"] if events else None, "events": len(events),
+            "last_at": pack_events[name][1], "events": pack_events[name][0],
             "records": {kind: len(rows) for kind, rows in records.items() if rows},
             "artifacts": len(on_disk[name]),
             "artifacts_bytes": None if None in sizes else sum(sizes),
@@ -146,3 +158,7 @@ def instance(record: Record, project) -> dict:
 
 def _artifact_path(arf: Path, sha: str) -> Path:
     return arf / "artifacts" / sha[:2] / sha
+
+
+def _regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()

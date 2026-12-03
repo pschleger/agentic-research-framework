@@ -451,3 +451,44 @@ def test_ports_are_the_ports_kept_for_the_instance(tmp_path):
     (tmp_path / ".arf" / "cyoda").mkdir(parents=True)
     (tmp_path / ".arf" / "cyoda" / "ports.json").write_text("[1, 2, 3]")
     assert ui.ports() == [1, 2, 3] == ui._ports()
+
+
+def test_an_entry_that_vanishes_while_walking_is_skipped(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "a").write_bytes(b"123")
+    (root / "b").write_bytes(b"45")
+    import arf.ui.source as source
+
+    real_scandir = os.scandir
+
+    class Gone:
+        def __init__(self, entry):
+            self._entry, self.path = entry, entry.path
+
+        def is_symlink(self):
+            return self._entry.is_symlink()
+
+        def is_dir(self, **kw):
+            return self._entry.is_dir(**kw)
+
+        def is_file(self, **kw):
+            return self._entry.is_file(**kw)
+
+        def stat(self, **kw):
+            if self._entry.name == "a":
+                raise FileNotFoundError(self.path)
+            return self._entry.stat(**kw)
+
+    class Scan:
+        def __init__(self, path):
+            self._scan = real_scandir(path)
+
+        def __enter__(self):
+            return (Gone(e) for e in self._scan.__enter__())
+
+        def __exit__(self, *exc):
+            return self._scan.__exit__(*exc)
+
+    monkeypatch.setattr(source.os, "scandir", Scan)
+    assert UiProject(root).disk(root) == 2
