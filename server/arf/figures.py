@@ -3,7 +3,7 @@ instance, the score over them, how much of the tier they cover, and the
 usage. The ledger service and the browser UI both compute them here."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 from .ledger import guards
 from .pack import Pack, aggregate
@@ -39,3 +39,15 @@ def usage(view, run_id: str) -> dict:
             by_type[kind] = by_type.get(kind, 0) + count
         wall[u["role"]] = wall.get(u["role"], 0.0) + u.get("wall_clock_s", 0.0)
     return {"tokens": tokens, "wall_clock_s": wall}
+
+
+def joined_coverage(cases: Iterable[tuple[Pack, dict[str, Any], dict[str, dict]]]) -> dict[str, int]:
+    """How much of several runs' tiers a score covers, each instance counted
+    once: the distinct instances in the tiers, and those with a verified
+    result in any of the runs. `cases` are `(pack, run, best)` triples."""
+    instances: set[str] = set()
+    covered: set[str] = set()
+    for pack, run, best in cases:
+        instances |= {i.id for i in pack.instances(run["tier"])}
+        covered |= set(best)
+    return {"covered": len(covered), "instances": len(instances)}

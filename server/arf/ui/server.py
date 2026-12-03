@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from arf.cyoda.client import CyodaError
-from arf.ui import case, views
+from arf.ui import areas, case, views
 from arf.ui.source import UiProject
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -157,6 +157,11 @@ class Handler(BaseHTTPRequestHandler):
                 return _json(views.project(project.status(), record))
             if path == "/api/cases":
                 return _json(views.cases(self._record(project), project.pack))
+            if path == "/api/statistics":
+                hidden = _number(query, "hidden", 0)
+                if hidden not in (0, 1):
+                    raise Refused(400, "hidden must be 0 or 1")
+                return _json(areas.statistics(self._record(project), project.pack, bool(hidden)))
             if path.startswith("/api/cases/"):
                 run_id = path[len("/api/cases/"):]
                 record = self._record(project)

@@ -450,3 +450,12 @@ def test_events_name_their_runs_and_take_skip_hidden(ui):
     status, _, body = ui("/api/events?skip_hidden=maybe")
     assert status == 400 and "skip_hidden" in as_json(body)["error"]
     assert ui("/api/events?skip_hidden=2")[0] == 400
+
+
+def test_statistics_take_hidden(ui):
+    for path in ("/api/statistics", "/api/statistics?hidden=1", "/api/statistics?hidden=0"):
+        status, _, body = ui(path)
+        assert status == 200
+        assert set(as_json(body)) == {"packs", "total", "roles", "hidden"}
+    status, _, body = ui("/api/statistics?hidden=2")
+    assert status == 400 and "hidden" in as_json(body)["error"]

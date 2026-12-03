@@ -29,3 +29,19 @@ def test_usage_agrees_with_the_service(svc):
 
 def test_pack_names_its_score(registry):
     assert registry.current("toy-pack").per_instance == "the integer"
+
+
+def test_joined_coverage_counts_each_instance_once(svc):
+    first = toy_run(svc)
+    second = review_run(svc)
+    cases = []
+    for run_id in (first, first, second):
+        run = svc.ledger.get("Run", run_id)
+        pack = svc.packs.at(run["pack"], run["pack_hash"])
+        cases.append((pack, run, figures.best(svc.ledger, run, pack)))
+    assert figures.joined_coverage(cases[:2]) == {"covered": 1, "instances": 2}
+    assert figures.joined_coverage(cases) == {"covered": 2, "instances": 3}  # smoke i1, i3; review r1
+
+
+def test_joined_coverage_over_no_cases_is_zero():
+    assert figures.joined_coverage([]) == {"covered": 0, "instances": 0}

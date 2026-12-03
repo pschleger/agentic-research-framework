@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from . import figures
+from .holdings import artifact_hashes
 from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
@@ -1117,7 +1118,7 @@ class LedgerService:
         events = self.ledger.export()
         records = self._records_of(run)
         hashes = sorted({sha for kind, rows in records.items() for row in rows
-                         for sha in _artifact_hashes(kind, row)})
+                         for sha in artifact_hashes(kind, row)})
         packs = {(run["pack"], run["pack_hash"])} | {
             (c["pack"], c["pack_hash"]) for c in records["CheckRun"]}
         dest = Path(dest)
@@ -1185,28 +1186,6 @@ class LedgerService:
             records[kind] = [r for r in self.ledger.query(kind)
                              if r["attempt_id"] in attempt_ids]
         return records
-
-
-# The fields of each kind of record that name an artifact by its hash.
-ARTIFACT_FIELDS = {
-    "Target": ("checker_hash",),
-    "Artifact": ("sha256", "candidate_sha256"),
-    "CheckRun": ("candidate_sha256", "checker_hash", "output_sha256"),
-    "Review": ("candidate_sha256", "evidence_artifact"),
-    "Defect": ("minimal_trace", "failing_candidate", "reproduce_output"),
-    "CheckerDraft": ("sha256",),
-    "Checker": ("sha256",),
-    "Message": ("content_sha256",),
-}
-
-
-def _artifact_hashes(kind: str, record: Mapping[str, Any]) -> list[str]:
-    """The hashes of the artifacts `record` names, its branch definition's
-    files among them."""
-    named = [record.get(field) for field in ARTIFACT_FIELDS.get(kind, ())]
-    if kind == "Target":
-        named += list((record.get("definition_files") or {}).values())
-    return [sha for sha in named if isinstance(sha, str) and sha]
 
 
 def _replace_directory(new: Path, dest: Path) -> None:
