@@ -172,6 +172,9 @@ class EventLedger(abc.ABC):
                     self.approve_target(e["id"], actor)
                 elif op == "mark_reproduced":
                     self.mark_reproduced(e["id"], actor)
+                elif op == "remove_pack":
+                    self.pack_removed(e["id"], e["removed"], e["decision"], e["counter"],
+                                      e["counted"], actor)
                 else:
                     raise ValueError(f"unknown op {op!r}")
         finally:
@@ -404,6 +407,27 @@ class EventLedger(abc.ABC):
         self._log("mark_reproduced", "Defect", defect_id, actor)
         defect["reproduced"] = True
 
+    @_operation
+    def pack_removed(self, pack: str, removed: dict[str, Any], decision: dict[str, Any],
+                     counter: int, counted: dict[str, list[str]], actor: Actor) -> None:
+        """Record that the owner removed `pack` and what went with it:
+        `removed` holds `runs` and `targets` (IDs), `events` (how many) and
+        `records` (a count per kind). The event changes no record. It keeps
+        the ID counter at `counter` or above, so no removed ID is issued
+        again, and `counted`, the IDs of the messages each transcript had
+        counted, so they are not counted again."""
+        if actor.role != "human_owner":
+            _refuse("only the human owner removes a pack")
+        self._log("remove_pack", "Pack", pack, actor, removed=removed, decision=decision,
+                  counter=counter, counted=counted)
+        self._counter = max(self._counter, counter)
+
+    def counted(self, transcript: str) -> set[str]:
+        """The IDs of the transcript's messages that removal events kept as
+        counted."""
+        return {message for event in self._events if event["op"] == "remove_pack"
+                for message in event["counted"].get(transcript, ())}
+
     # ---- reads --------------------------------------------------------
     def get(self, kind: str, entity_id: str, revision: int | None = None) -> dict[str, Any]:
         if kind == "Attempt" and revision is not None:
@@ -414,3 +438,18 @@ class EventLedger(abc.ABC):
     def query(self, kind: str, /, **filters: Any) -> list[dict[str, Any]]:
         return [copy.deepcopy(e) for e in self._entities[kind].values()
                 if all(e.get(k) == v for k, v in filters.items())]
+
+
+class MemoryLedger(EventLedger):
+    """A ledger over the given events that keeps new events in memory only."""
+
+    def __init__(self, events: Iterable[dict[str, Any]] = (),
+                 clock: Callable[[], float] = time.time) -> None:
+        self._given = list(events)
+        super().__init__(clock)
+
+    def _load_events(self) -> list[dict[str, Any]]:
+        return self._given
+
+    def _append_event(self, event: dict[str, Any]) -> None:
+        """Nothing is stored beyond the ledger's own list of events."""

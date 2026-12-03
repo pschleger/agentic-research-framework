@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from arf.cyoda.ledger import CyodaLedger
-from arf.ledger import ChainError, FileLedger
+from arf.ledger import ChainError, FileLedger, GuardError
 from arf.ledger.eventstore import event_hash
 from arf.project import Project
 from arf.replay import ExportRefused, load_export, main, replay
@@ -87,6 +87,20 @@ def outcomes(results):
 
 def shown(verdict, score):
     return verdict if score is None else f"{verdict} (score {score})"
+
+
+def test_an_export_with_a_removal_event_loads(project, tmp_path):
+    svc = project.open()
+    run_id = recorded_run(svc)
+    svc.ledger.pack_removed("gone", {"runs": [], "targets": [], "events": 0, "records": {}},
+                            decided("remove the pack"), 900, {"t": ["m"]}, OWNER)
+    dest = tmp_path / "export"
+    svc.export(COORD, run_id, dest)
+    loaded = load_export(dest)
+    assert loaded.ledger.export() == svc.ledger.export()
+    assert loaded.ledger.export()[-1]["op"] == "remove_pack"
+    with pytest.raises(GuardError):
+        loaded.ledger.pack_removed("x", {}, {}, 0, {}, OWNER)
 
 
 def test_every_check_is_reproduced(exported, project, capsys):

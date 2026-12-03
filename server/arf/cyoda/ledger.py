@@ -24,7 +24,7 @@ import pathlib
 import time
 from typing import Any, Callable
 
-from ..ledger.eventstore import ChainError, EventLedger, event_hash
+from ..ledger.eventstore import ChainError, EventLedger, MemoryLedger, event_hash
 from ..ledger.filestore import ArtifactFiles
 from ..ledger.interface import KINDS
 from .client import CyodaClient, CyodaError
@@ -50,7 +50,9 @@ class LedgerHalted(RuntimeError):
 
 
 def changed_records(event: dict[str, Any]) -> list[Key]:
-    """The records an event changes."""
+    """The records an event changes. A pack's removal changes none."""
+    if event["op"] == "remove_pack":
+        return []
     keys = [(event["kind"], event["id"])]
     if event["op"] == "freeze_checker":
         keys.append(("Checker", event["checker_id"]))
@@ -86,20 +88,6 @@ def read_content(client: CyodaClient, data: dict[str, Any]) -> str:
         raise ChainError(f"{data.get('ledger_id')}: the text held is not the text described "
                          "by its length and hash")
     return text
-
-
-class _Replayed(EventLedger):
-    """The state the given events lead to."""
-
-    def __init__(self, events: list[dict[str, Any]]) -> None:
-        self._given = events
-        super().__init__()
-
-    def _load_events(self) -> list[dict[str, Any]]:
-        return self._given
-
-    def _append_event(self, event: dict[str, Any]) -> None:
-        raise TypeError("a replayed ledger takes no new events")
 
 
 class CyodaLedger(ArtifactFiles, EventLedger):
@@ -304,7 +292,7 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         missing = [e for e in changes if e["seq"] > seen] or changes[-1:]
         for event in missing:
             record = (current if event is changes[-1]
-                      else _Replayed(self._events[:event["seq"]]).get(kind, ledger_id))
+                      else MemoryLedger(self._events[:event["seq"]]).get(kind, ledger_id))
             self._write(key, record, event)
         return True
 

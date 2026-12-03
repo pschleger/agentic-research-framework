@@ -7,6 +7,7 @@ import pathlib
 import pytest
 
 from arf.ledger import Actor, FileLedger, GuardError
+from arf.ledger import eventstore
 from arf.ledger.eventstore import EventLedger
 from arf.ledger.interface import KINDS
 
@@ -137,3 +138,72 @@ def test_artifact_appears_under_its_address_only_whole(tmp_path, monkeypatch):
     monkeypatch.setattr(filestore.os, "replace", real_replace)
     assert led.put_artifact(data) == digest and led.get_artifact(digest) == data
     assert [p.name for p in led.artifact_path(digest).parent.iterdir()] == [digest]
+
+
+REMOVED = {"runs": ["run-000002"], "targets": ["target-000001"], "events": 9,
+           "records": {"Run": 1, "Target": 1}}
+DECISION = {"question": "Remove the pack?", "answer": "Yes, remove it."}
+
+
+def all_records(led):
+    return {kind: led.query(kind) for kind in KINDS}
+
+
+def test_a_removal_event_changes_no_record_and_replays_as_itself(ledgers):
+    led = ledgers.open()
+    populate(led)
+    records, events = all_records(led), led.export()
+    led.pack_removed("toy", REMOVED, DECISION, 7, {"t1": ["a"]}, OWNER)
+    assert all_records(led) == records
+    after = led.export()
+    assert after[:-1] == events
+    assert after[-1]["op"] == "remove_pack" and after[-1]["kind"] == "Pack"
+    assert after[-1]["id"] == "toy" and after[-1]["counter"] == 7
+    assert after[-1]["removed"] == REMOVED and after[-1]["decision"] == DECISION
+    assert after[-1]["counted"] == {"t1": ["a"]}
+    again = ledgers.reopen(led)
+    assert again.export() == after
+    assert all_records(again) == records
+
+
+def test_ids_issued_after_a_removal_event_are_above_its_counter(ledgers):
+    led = ledgers.open()
+    led.pack_removed("toy", REMOVED, DECISION, 500, {}, OWNER)
+    fields = {"pack": "toy", "version": 1, "role": "scoring", "statement": "s",
+              "baseline_rev": "b1"}
+    assert led.create("Target", fields, OWNER).endswith("000501")
+    assert ledgers.reopen(led)._next_id("Target").endswith("000502")
+
+
+def test_the_counted_messages_of_removal_events_add_up(ledgers):
+    led = ledgers.open()
+    led.pack_removed("one", REMOVED, DECISION, 0, {"t1": ["a", "b"]}, OWNER)
+    led.pack_removed("two", REMOVED, DECISION, 0, {"t1": ["c"], "t2": ["d"]}, OWNER)
+    assert led.counted("t1") == {"a", "b", "c"}
+    assert led.counted("t2") == {"d"}
+    assert led.counted("t3") == set()
+    assert ledgers.reopen(led).counted("t1") == {"a", "b", "c"}
+
+
+def test_only_the_owner_removes_a_pack(ledgers):
+    led = ledgers.open()
+    for actor in (COORD, WORKER):
+        with pytest.raises(GuardError):
+            led.pack_removed("toy", REMOVED, DECISION, 1, {}, actor)
+    assert led.export() == []
+
+
+def test_a_memory_ledger_replays_and_keeps_new_events_in_memory(tmp_path):
+    source = FileLedger(tmp_path / "ledger")
+    populate(source)
+    source.pack_removed("toy", REMOVED, DECISION, 40, {"t1": ["a"]}, OWNER)
+    events = source.export()
+    mem = eventstore.MemoryLedger(events, clock=lambda: 1_800_000_000.0)
+    assert mem.export() == events
+    assert all_records(mem) == all_records(source)
+    mem.create("Target", {"pack": "toy", "version": 9, "role": "scoring", "statement": "s",
+                          "baseline_rev": "b1"}, OWNER)
+    assert len(mem.export()) == len(events) + 1
+    assert mem.export()[-1]["at"] == "2027-01-15T08:00:00Z"
+    assert source.export() == events
+    assert eventstore.MemoryLedger().export() == []

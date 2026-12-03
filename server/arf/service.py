@@ -1090,12 +1090,14 @@ class LedgerService:
 
     def counted_messages(self, transcript: str, run_id: str | None = None) -> set[str]:
         """The IDs of the transcript's messages whose usage is recorded: in
-        any run, or in `run_id` when it is given."""
+        any run, or in `run_id` when it is given. Without `run_id` the answer
+        also holds the messages that removed packs had counted."""
         filters = {"transcript": transcript} if run_id is None else {
             "transcript": transcript, "run_id": run_id}
         with self._lock:
-            return {message for usage in self.ledger.query("Usage", **filters)
-                    for message in usage.get("message_ids") or ()}
+            counted = {message for usage in self.ledger.query("Usage", **filters)
+                       for message in usage.get("message_ids") or ()}
+            return counted | self.ledger.counted(transcript) if run_id is None else counted
 
     def run_is_open(self, run_id: str) -> bool:
         """Whether `run_id` names a run the owner has not ended. Not a tool."""

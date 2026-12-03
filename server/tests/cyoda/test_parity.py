@@ -51,6 +51,14 @@ def test_hidden_run_on_cyoda_replays_through_the_file_ledger(svc, tmp_path):
     assert svc.ledger.get("Run", run_id)["hidden"] is True
 
 
+def test_a_removal_event_in_cyoda_replays_through_the_file_ledger(svc, tmp_path):
+    toy_run(svc)
+    svc.ledger.pack_removed("gone", {"runs": [], "targets": [], "events": 0, "records": {}},
+                            decided("remove the pack"), 900, {"t": ["m"]}, OWNER)
+    assert_replays_through_the_file_ledger(svc, tmp_path)
+    assert svc.ledger.counted("t") == {"m"}
+
+
 def test_tampered_cyoda_export_fails_replay(svc, tmp_path):
     toy_run(svc)
     export = svc.ledger.export()
