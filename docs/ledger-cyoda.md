@@ -49,7 +49,7 @@ The event log is the record, so an operation whose `Event` entity is stored has 
 
 ## Removing a pack
 
-When a pack is removed, the service deletes its entities and replaces the event log from the first changed event on. First the chunk messages of the Event entities that do not hold the new log's event at their seq are deleted, then those entities; the new events are created in order; then, for each kind the removal names, the chunk messages and the entities of the removed records are deleted. Each remaining record is left with one entity, brought up to date with the new log. The steps are repeatable, so a removal that stopped is completed when the project's record is next opened.
+When a pack is removed, the service deletes its entities and replaces the event log from the first changed event on. First the chunk messages of the Event entities that do not hold the new log's event at their seq are deleted, then those entities; the new events are created in order; then, for each kind the removal names, the chunk messages and the entities of the removed records are deleted. Each remaining record is left with one entity, brought up to date with the new log; one that cannot be written then is behind, as after any write, and is brought up to date when the ledger next opens. The steps are repeatable, so a removal that stopped is completed when the project's record is next opened.
 
 cyoda-go deletes logically. The instance's database keeps the history of the deleted entities and does not shrink. The chunk messages of earlier versions of a deleted entity stay in the instance, reachable only by their IDs.
 

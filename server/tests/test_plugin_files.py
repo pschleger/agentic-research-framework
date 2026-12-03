@@ -214,6 +214,15 @@ def test_the_remove_pack_skill_calls_the_removal_tools_with_the_owners_decision(
     assert "Do not call `run_state`" in text
 
 
+def test_the_remove_pack_skill_reports_what_the_answer_holds_and_takes_any_pack_name():
+    text = skill_text("remove-pack")
+    report = text[text.index("Report what was removed"):]
+    for phrase in ("`removed`", "`runs`", "`targets`", "`events`", "`records`", "`paths`",
+                   "`remaining_paths`"):
+        assert phrase in report, phrase
+    assert "`removal_plan` answers for any name" in text
+
+
 def test_the_guide_covers_removing_a_pack():
     text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
     assert "/arf:remove-pack" in text

@@ -109,6 +109,15 @@ def test_the_instance_page_is_served_in_place_of_the_placeholder():
     assert "This area will hold" not in app
 
 
+def test_the_instance_page_says_what_a_packs_row_shows_and_not_what_a_removal_takes():
+    """Shared artifacts stay when a pack is removed, and the service's copies
+    and the working directories are not in the row: the row is no removal's
+    plan, and the page names the skill that shows one."""
+    text = (STATIC / "instance.js").read_text()
+    assert "would go if it were removed" not in text
+    assert "/arf:remove-pack" in text
+
+
 def test_the_case_page_names_its_six_sections():
     text = (STATIC / "case.js").read_text()
     for name in ("Result", "Evidence", "Path", "Decisions", "Cost", "Record"):

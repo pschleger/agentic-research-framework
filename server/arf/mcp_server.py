@@ -29,9 +29,12 @@ moves the session to that run, except `end_run`; reads (`usage`, `export`,
 Once a pack is removed, every session attached to one of its runs is
 attached to none.
 
-`remove_pack` is carried out here, with no other call opening the project in
-between: the project closes the record, carries the removal out, and the
-record is opened again on the new log.
+`remove_pack` is prepared and carried out here under one hold of the
+record: no other call opens the project or changes the record in between.
+The project closes the record, carries the removal out, and the record is
+opened again on the new log. A removal that stops part way once its journal
+is in place is said to have stopped, with the reason, and the next call
+completes it.
 
 While the project has `.arf/`, the process marks it as served, so that the
 plugin's hooks write to its inbox, and the last server to leave the project
@@ -46,7 +49,7 @@ import os
 import signal
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import anyio
 from mcp import types
@@ -54,11 +57,13 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 from . import inbox
+from . import removal as removals
 from .cyoda.client import CyodaError
 from .cyoda.ledger import LedgerHalted
 from .ledger import Actor, GuardError
 from .project import Project, ProjectBusy, StoreUnavailable
 from .removal import Removal
+from .service import LedgerService
 from .tools import (OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOLS, CallContext, arguments,
                     status_before_record)
 
@@ -157,21 +162,41 @@ class Session:
             service.expire_due()
             return service
 
-    def _remove(self, removal: Removal) -> list[str]:
-        """Carry `removal` out on the project, attach to no run every session
-        attached to a removed run, and open the record again. Return the
-        paths that remain. When the record does not open again, say that the
-        pack was removed and why the record did not open; the next call opens
-        it."""
+    def _remove(self, prepare: Callable[[LedgerService], Removal]) -> tuple[Removal, list[str]]:
+        """Prepare a removal with `prepare(service)` and carry it out on the
+        project, holding first the opening of the record and then the
+        service, so that no call opens the record or changes it in between;
+        attach to no run every session attached to a removed run, and open
+        the record again. Return the removal and the paths that remain. When
+        the removal stops part way once its journal is in place, say so, and
+        why; the next call completes it. When the record does not open again,
+        say that the pack was removed and why the record did not open; the
+        next call opens it."""
         with self._opening:
-            opened = self.project.service
+            self.project.open()
+            prepared: list[Removal] = []
+
+            def preparing(service: LedgerService) -> Removal:
+                prepared.append(prepare(service))
+                return prepared[-1]
             try:
-                remaining = self.project.remove(removal)
+                remaining = self.project.remove(preparing)
+            except Exception as exc:
+                journal = self.project.arf / removals.JOURNAL
+                if not (prepared and self.project.service is None and os.path.lexists(journal)):
+                    raise
+                if _stopped(exc):
+                    self.project.close()
+                raise StoreUnavailable(
+                    f"the removal of pack {prepared[-1].pack} stopped part way: {exc}. Nothing "
+                    f"is lost: its journal ({journal}) holds the removal, and the next call "
+                    "completes it") from exc
             finally:
-                if opened is not None and self.project.service is None:  # it went ahead
-                    gone = set(removal.removed.get("Run", ()))
+                if prepared and self.project.service is None:  # it went ahead
+                    gone = set(prepared[-1].removed.get("Run", ()))
                     for session_id in [s for s, run in self.attached.items() if run in gone]:
                         del self.attached[session_id]
+            removal = prepared[-1]
             try:
                 self.project.open()
             except Exception as exc:
@@ -180,7 +205,7 @@ class Session:
                 raise StoreUnavailable(
                     f"pack {removal.pack} was removed{left}. The record could not be opened "
                     f"again afterwards: {exc}. The next call opens it again") from exc
-            return remaining
+            return removal, remaining
 
     def call(self, name: str, given: dict[str, Any]) -> Any:
         spec = TOOLS.get(name)

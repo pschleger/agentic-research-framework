@@ -19,8 +19,13 @@ arf.removal for the journal and the order of a removal's steps).
 Cyoda has no transaction that spans requests, so the steps run one after
 another, and each reads what Cyoda holds and does only what is missing: run
 again from the start after stopping anywhere, they leave the same end state.
-A removal on Cyoda is complete when a ledger opened on the tenant reads the
-new log and finds no entity behind it.
+A removal on Cyoda is complete when Cyoda holds the new log, no entity of a
+removed record and one entity per remaining record. An entity that step 4
+cannot write is behind, as an entity can be after any write: a warning is
+logged, the removal is complete all the same, and a ledger opened on the
+tenant brings the entity up to date (see arf.cyoda.ledger). An entity behind
+is not the removal's to finish: a failure that recurs would otherwise stop
+every opening of the record.
 
 Before anything changes, the stored log is checked against the journal, and
 once the check passes the replacement is marked as begun in the journal's
@@ -61,11 +66,11 @@ def replace_log(client: CyodaClient, journal: dict, events: list[dict],
                 chunk_threshold: int = DEFAULT_CHUNK_THRESHOLD, *, arf: Path) -> None:
     """Put the removal's new log `events` in the place of the log Cyoda
     holds, delete the removed records' entities, and leave one entity per
-    remaining record, up to date (see the module's description). `arf` is
-    the record's directory, which holds the journal. Raise ValueError,
-    having changed nothing, when the stored log is not one the journal was
-    made from, or a replacement of it left part way; and ChainError when an
-    Event entity has no integer seq."""
+    remaining record, brought up to date as far as it can be written (see
+    the module's description). `arf` is the record's directory, which holds
+    the journal. Raise ValueError, having changed nothing, when the stored
+    log is not one the journal was made from, or a replacement of it left
+    part way; and ChainError when an Event entity has no integer seq."""
     first = journal["first_changed"]
     held = [(entity, _readable(client, entity)) for entity in _event_entities(client)]
     held.sort(key=lambda pair: pair[0]["data"]["seq"])

@@ -216,33 +216,38 @@ class Project:
             with contextlib.suppress(FileNotFoundError):
                 (self.arf / "session.json").unlink()
 
-    def remove(self, removal: Removal) -> list[str]:
-        """Carry out `removal`, prepared on the open record: write its
+    def remove(self, prepare: Callable[[LedgerService], Removal]) -> list[str]:
+        """Prepare a removal with `prepare(service)` on the open record and
+        carry it out, under one hold of the service: prepare it, write its
         journal, close the record (keeping the lock), put the new log in
         place, delete the files, and remove the journal. Return the paths that
         could not be deleted and remain. The record is left closed, ready to
         open again; a session that named a removed run as the last worked on
-        names none. Raise GuardError, having changed nothing, when the record
-        is kept on a store this process does not have open, when an earlier
-        removal is not complete, or when the record has changed since the
-        removal was prepared. Once the journal is in place the service is
-        closed for good; if the removal then stops short, the error is raised
-        and opening the record completes it."""
+        names none. Raise what `prepare` raises, and GuardError, having
+        changed nothing, when the record is kept on a store this process does
+        not have open, when an earlier removal is not complete, or when the
+        record is not the one the removal was prepared on. Once the journal is
+        in place the service is closed for good; if the removal then stops
+        short, the error is raised and opening the record completes it."""
         service = self.service
         if service is None:
             raise GuardError("the project's record is not open; open it and prepare the "
                              "removal on it")
-        store = self.store
-        replace = self._replace_log(store)
-        if replace is None:
-            raise GuardError(f"a pack is not removed from this record: it is kept in {store}, "
-                             "which is not open in this process. Nothing was changed")
         journal = self.arf / removals.JOURNAL
         # While the service is held no call changes the record: a call under
-        # way ends first. From the moment the journal is in place, the service
-        # and its ledger are closed for good, and the removal goes on to its
-        # end; a removal that stops short is completed when the record opens.
+        # way ends first, and a later one waits. The removal is prepared and
+        # its journal written within the one hold. From the moment the journal
+        # is in place, the service and its ledger are closed for good, and the
+        # removal goes on to its end; a removal that stops short is completed
+        # when the record opens.
         with service.held():
+            removal = prepare(service)
+            store = self.store
+            replace = self._replace_log(store)
+            if replace is None:
+                raise GuardError(f"a pack is not removed from this record: it is kept in "
+                                 f"{store}, which is not open in this process. Nothing was "
+                                 "changed")
             if os.path.lexists(journal):
                 raise GuardError(removals.PENDING)
             held = len(service.ledger.export())

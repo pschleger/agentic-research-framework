@@ -1,7 +1,8 @@
 """The ledger's tools: one per service tool, plus `status`.
 
 `remove_pack` is prepared by the service and carried out by the server,
-which holds the project; called without the server, it is refused.
+which holds the project, both under one hold of the record; called without
+the server, it is refused.
 
 Each tool's input schema lists its arguments and allows no others, so no
 argument can say who is calling. Content the service takes as bytes is given
@@ -54,10 +55,12 @@ _JSON_TYPES = {"string": str, "number": (int, float), "boolean": bool, "object":
 @dataclass(frozen=True)
 class CallContext:
     """What the server knows about a call beyond its arguments: the run the
-    calling session is attached to, and how the server carries a prepared
-    removal out on the project, returning the paths that remain."""
+    calling session is attached to, and how the server prepares a removal
+    with a given function of the service and carries it out on the project,
+    returning the removal and the paths that remain."""
     attached_run: str | None = None
-    remove: Callable[[Removal], list[str]] | None = None
+    remove: Callable[[Callable[[LedgerService], Removal]],
+                     tuple[Removal, list[str]]] | None = None
 
 
 @dataclass(frozen=True)
@@ -188,12 +191,15 @@ def status_before_record(project: Project, actor: Actor) -> dict:
 
 def _remove_pack(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
     """Prepare the removal through the service and carry it out through the
-    server: the record without the pack, and its files deleted."""
-    prepared = svc.remove_pack(actor, args["pack"], args["also"], args["decision"])
+    server, under one hold of the record: the record without the pack, and
+    its files deleted."""
+    def prepare(service: LedgerService) -> Removal:
+        return service.remove_pack(actor, args["pack"], args["also"], args["decision"])
     if context.remove is None:
+        prepare(svc)  # what the service refuses is refused first
         raise GuardError("remove_pack is carried out by the ledger server, which holds the "
                          "project; nothing was changed")
-    remaining = context.remove(prepared)
+    prepared, remaining = context.remove(prepare)
     return {"pack": prepared.pack, "removed": prepared.summary, "remaining_paths": remaining,
             "events": len(prepared.events)}
 

@@ -40,6 +40,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import logging
 import os
 import shutil
 import stat
@@ -54,8 +55,13 @@ from .ledger.eventstore import MemoryLedger, event_hash, verify_chain
 from .ledger.filestore import event_line
 from .ledger.interface import KINDS, Actor, GuardError
 
+log = logging.getLogger(__name__)
+
 # The top-level directories no candidate is looked for in.
 NOT_SEARCHED = (".arf", "runs", "packs")
+
+# The mode of the file store's log as the ledger creates it.
+LOG_MODE = 0o644
 
 # The journal's directory under `.arf/`, and its files.
 JOURNAL = "removal"
@@ -439,11 +445,12 @@ def journal_events(arf: Path) -> list[dict]:
 
 def replace_file_log(arf: Path) -> None:
     """Put the journal's new log in the place of the file store's log,
-    `arf/ledger/events.jsonl`: written beside it and synced, moved into
-    place in one step, and the directory synced. A new log an interruption
-    left beside it is deleted first. When the log already is the new one,
-    nothing more is done; otherwise the journal is checked against it first
-    (see `check_against_log`)."""
+    `arf/ledger/events.jsonl`: written beside it with the log's mode (0644
+    where there is no log) and synced, moved into place in one step, and the
+    directory synced. A new log an interruption left beside it is deleted
+    first. When the log already is the new one, nothing more is done;
+    otherwise the journal is checked against it first (see
+    `check_against_log`)."""
     arf = Path(arf)
     log_path = arf / "ledger" / "events.jsonl"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -462,8 +469,13 @@ def replace_file_log(arf: Path) -> None:
     if stored == events:
         return
     check_against_log(arf, journal, events, stored)
+    try:
+        mode = stat.S_IMODE(os.stat(log_path).st_mode)
+    except FileNotFoundError:
+        mode = LOG_MODE
     fd, partial = tempfile.mkstemp(dir=log_path.parent, prefix=beside)
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as f:
             f.write(b"".join(event_line(e) for e in events))
             f.flush()
@@ -546,7 +558,8 @@ def delete_files(root: Path, journal: dict, keep: Iterable[str] = ()) -> list[st
     runs' directories, or a working directory named after one of its run or
     target IDs), when it is or is reached through a symbolic link or lies
     outside the project, or when deleting it fails. An artifact whose hash
-    is in `keep` is not deleted; an artifact directory it empties goes."""
+    is in `keep` is not deleted; an artifact directory it empties goes. The
+    directories deleted from are synced; one that cannot be is logged."""
     root = Path(root)
     arf = root / ".arf"
     remaining, parents = [], {}
@@ -568,10 +581,16 @@ def delete_files(root: Path, journal: dict, keep: Iterable[str] = ()) -> list[st
         if _unsafe(root, folder) is None:
             with contextlib.suppress(OSError):
                 os.rmdir(folder)  # only when it is empty
-    # What was deleted stays deleted before the journal goes.
+    # What was deleted stays deleted before the journal goes, as far as the
+    # directories can be synced: one that cannot is logged, and the removal
+    # is done all the same.
     for parent in parents:
         if parent.is_dir() and _unsafe(root, parent) is None:
-            _sync_directory(parent)
+            try:
+                _sync_directory(parent)
+            except OSError as exc:
+                log.warning("after deleting what the removal of pack %r names in %s, the "
+                            "directory could not be synced: %s", journal["pack"], parent, exc)
     return remaining
 
 

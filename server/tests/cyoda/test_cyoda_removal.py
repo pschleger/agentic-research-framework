@@ -268,6 +268,50 @@ def test_the_ledger_goes_on_after_a_removal(make):
     assert CyodaLedger(client, record.arf / "artifacts").export() == events
 
 
+def test_a_second_removal_in_cyoda_keeps_the_first(make):
+    svc = make()
+    first = journaled(svc)
+    client = first.client
+    removal.complete(first.root, first.arf, replacer(client, first.arf))
+    again = LedgerService(CyodaLedger(client, first.arf / "artifacts"), svc.packs,
+                          project_dir=first.root)
+    for run in again.ledger.query("Run", pack=OTHER, state="open"):
+        end(again, run["id"])
+    records = holdings.pack_records(again.ledger, OTHER)
+    gone = {(kind, r["id"]) for kind, rows in records.items() for r in rows}
+    second = again.remove_pack(OWNER, OTHER, [], decided("remove it too"))
+    assert second.first_changed < len(second.events)
+    removal.write_journal(first.arf, second, "cyoda")
+    assert removal.complete(first.root, first.arf, replacer(client, first.arf)) == []
+    after = assert_removed(SimpleNamespace(
+        client=client, done=second, arf=first.arf, gone=first.gone | gone,
+        remaining={kind: [] for kind in KINDS}))
+    assert [e["id"] for e in after.export() if e["op"] == "remove_pack"] == [TOY, OTHER]
+    assert not os.path.lexists(first.root / "packs" / OTHER)
+
+
+def test_an_entity_left_behind_by_a_removal_is_brought_up_to_date_on_open(make, monkeypatch):
+    """A remaining record's entity that cannot be written as the removal
+    ends is behind, as after any write: the removal is complete, and a
+    ledger opened on the tenant brings the entity up to date."""
+    record = journaled(make())
+    client = record.client
+    real, failed = client.update, []
+
+    def fails_once(*args):
+        if not failed:
+            failed.append(args)
+            raise CyodaError(500, "not now")
+        return real(*args)
+    monkeypatch.setattr(client, "update", fails_once)
+    assert removal.complete(record.root, record.arf, replacer(client, record.arf)) == []
+    monkeypatch.undo()
+    assert failed and removal.pending(record.arf) is None
+    opened = CyodaLedger(client, record.arf / "artifacts")
+    assert opened.resynced >= 1 and opened.behind() == 0
+    assert_removed(record)
+
+
 def altered(events, position):
     """The events with the one at `position` changed, chained again."""
     events = copy.deepcopy(events)
@@ -441,7 +485,7 @@ def test_a_pack_is_removed_from_a_cyoda_record(cyoda_project):
     stale = project.service
     other = two_packs(stale)
     done = stale.remove_pack(OWNER, TOY, [], decided("remove the pack"))
-    assert project.remove(done) == []
+    assert project.remove(lambda service: done) == []
     with pytest.raises(GuardError, match="Call again"):
         stale.log_message(other, "owner", "coordinator", b"too late")
     svc = project.open()

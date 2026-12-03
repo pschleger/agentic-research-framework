@@ -1,7 +1,8 @@
 // Instance: what the project holds. The project's store, its record and the
-// sizes on disk of what the ledger service keeps; then each pack with
-// everything that would go if it were removed, opening to its cases. Hidden
-// cases are always listed here, marked. The page only reads.
+// sizes on disk of what the ledger service keeps; then each pack with its
+// cases, events, records, artifacts and the sizes of its directories, opening
+// to its cases. Hidden cases are always listed here, marked. The page only
+// reads.
 
 import { api } from "./api.js";
 import { DASH, add, bytes, el, icon, moment, number, table, tag, when,
@@ -38,7 +39,9 @@ export function render(root, held, project) {
   if (!packs.length) return;
   root.append(el("section", { "aria-labelledby": "packs" },
     el("h2", { id: "packs" }, "Packs ", el("span", { class: "count" }, packs.length)),
-    el("p", { class: "about" }, "A pack is listed with everything that would go if it were removed."),
+    el("p", { class: "about" }, "A pack is listed with its cases, events, records and artifacts, " +
+                                  "and the size on disk of its directory and its cases' directories. ",
+       el("code", {}, "/arf:remove-pack"), " in a session shows what removing a pack would take."),
     packsTable(packs)));
 }
 

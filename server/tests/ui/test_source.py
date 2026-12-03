@@ -324,7 +324,7 @@ def test_after_a_removal_the_ui_shows_the_new_record(tmp_path, monkeypatch):
     for run in ("review", "open"):
         svc.end_run(OWNER, ids[run], decided("end the run"))
     done = svc.remove_pack(OWNER, "toy-pack", [], decided("remove the pack"))
-    project.remove(done)
+    project.remove(lambda service: done)
     clock.now += 2
     record = ui.record()
     assert record.last_seq < before.last_seq and record.problem is None

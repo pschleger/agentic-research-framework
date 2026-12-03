@@ -310,10 +310,10 @@ def test_session_json_forgets_a_removed_run(project, no_cyoda):
         other = ended_run(svc, "other-pack")
         # The run last worked on is of a pack that stays: it is remembered still.
         p.remember_run(other)
-        p.remove(prepared(svc, "toy-pack"))
+        p.remove(lambda service: prepared(service, "toy-pack"))
         assert p.last_run() == other
         svc = p.open()
-        p.remove(prepared(svc, "other-pack"))
+        p.remove(lambda service: prepared(service, "other-pack"))
         assert p.last_run() is None
         assert not (project / ".arf" / "session.json").exists()
     finally:
@@ -335,7 +335,7 @@ def test_a_removal_on_a_store_this_process_has_not_open_is_refused_before_anythi
         (project / ".arf" / "store").write_text("cyoda\n")
         before = log_of(project)
         with pytest.raises(GuardError, match="not open in this process. Nothing was changed"):
-            p.remove(done)
+            p.remove(lambda service: done)
         assert log_of(project) == before
         assert not os.path.lexists(project / ".arf" / "removal")
         assert (project / "packs" / "toy-pack").is_dir() and p.service is svc
