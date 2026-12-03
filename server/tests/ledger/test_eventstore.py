@@ -167,12 +167,33 @@ def test_a_removal_event_changes_no_record_and_replays_as_itself(ledgers):
 
 
 def test_ids_issued_after_a_removal_event_are_above_its_counter(ledgers):
-    led = ledgers.open()
-    led.pack_removed("toy", REMOVED, DECISION, 500, {}, OWNER)
     fields = {"pack": "toy", "version": 1, "role": "scoring", "statement": "s",
               "baseline_rev": "b1"}
+    led = ledgers.open()
+    led.pack_removed("toy", REMOVED, DECISION, 500, {}, OWNER)
     assert led.create("Target", fields, OWNER).endswith("000501")
-    assert ledgers.reopen(led)._next_id("Target").endswith("000502")
+    other = ledgers.open("other")
+    other.pack_removed("toy", REMOVED, DECISION, 500, {}, OWNER)
+    again = ledgers.reopen(other)  # no record after the event
+    assert again.create("Target", fields, OWNER).endswith("000501")
+
+
+@pytest.mark.parametrize("args", [
+    ("", REMOVED, DECISION, 1, {}), (None, REMOVED, DECISION, 1, {}),
+    ("p", None, DECISION, 1, {}), ("p", REMOVED, None, 1, {}),
+    ("p", REMOVED, DECISION, "x", {}), ("p", REMOVED, DECISION, True, {}),
+    ("p", REMOVED, DECISION, -1, {}), ("p", REMOVED, DECISION, 1, None),
+    ("p", REMOVED, DECISION, 1, {"t": "ab"}), ("p", REMOVED, DECISION, 1, {"t": [1]}),
+    ("p", REMOVED, DECISION, 1, {1: ["a"]}),
+])
+def test_a_removal_event_with_a_bad_field_is_refused_before_it_is_logged(ledgers, args):
+    led = ledgers.open()
+    populate(led)
+    before = led.export()
+    with pytest.raises(GuardError):
+        led.pack_removed(*args, OWNER)
+    assert led.export() == before
+    assert ledgers.reopen(led).export() == before
 
 
 def test_the_counted_messages_of_removal_events_add_up(ledgers):
@@ -207,3 +228,10 @@ def test_a_memory_ledger_replays_and_keeps_new_events_in_memory(tmp_path):
     assert mem.export()[-1]["at"] == "2027-01-15T08:00:00Z"
     assert source.export() == events
     assert eventstore.MemoryLedger().export() == []
+
+
+def test_counted_answers_with_a_copy(ledgers):
+    led = ledgers.open()
+    led.pack_removed("one", REMOVED, DECISION, 0, {"t1": ["a"]}, OWNER)
+    led.counted("t1").add("zzz")
+    assert led.counted("t1") == {"a"}

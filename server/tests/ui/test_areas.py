@@ -421,3 +421,19 @@ def test_a_hash_that_is_not_a_hash_is_neither_measured_nor_counted(svc, packs_ro
     pack = only_pack(areas.instance(record, project))
     assert pack["artifacts"] == len(named) and pack["artifacts_bytes"] == 3 * len(named)
     assert all(sound(root, p) for p in seen), seen
+
+
+def test_a_record_holding_a_removal_event_reads_without_a_problem(svc, packs_root):
+    toy_run(svc)
+    svc.ledger.pack_removed("gone", {"runs": [], "targets": [], "events": 0, "records": {}},
+                            {"question": "q", "answer": "a"}, 900, {"t": ["m"]}, OWNER)
+    events = svc.ledger.export()
+    record = Record.from_events(events)
+    assert record.problem is None and record.last_seq == len(events)
+    page = case.events(record)
+    first = page["events"][0]
+    assert first["op"] == "remove_pack" and page["runs"][str(first["seq"])] == []
+    assert case.run_ids(record.ledger, first) == set()
+    assert row(areas.statistics(record, svc._run_pack))["pack"] == "toy-pack"
+    result = areas.instance(record, UiProject(packs_root.parent))
+    assert only_pack(result)["pack"] == "toy-pack"

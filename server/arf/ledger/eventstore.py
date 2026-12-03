@@ -107,6 +107,7 @@ class EventLedger(abc.ABC):
         self._revisions: dict[str, list[dict[str, Any]]] = {}
         self._events: list[dict[str, Any]] = []
         self._counter = 0
+        self._counted: dict[str, set[str]] = {}  # transcript -> messages removal events kept
         self._replaying = False
         # The time of the event being replayed, which its operation logs again.
         self._replayed_at: str | None = None
@@ -418,15 +419,26 @@ class EventLedger(abc.ABC):
         counted, so they are not counted again."""
         if actor.role != "human_owner":
             _refuse("only the human owner removes a pack")
+        if not (isinstance(pack, str) and pack):
+            _refuse("a removed pack is named by a non-empty string")
+        if not (isinstance(removed, dict) and isinstance(decision, dict)):
+            _refuse("a removal holds `removed` and `decision` as objects")
+        if not (isinstance(counter, int) and not isinstance(counter, bool) and counter >= 0):
+            _refuse("a removal's counter is an integer, zero or more")
+        if not (isinstance(counted, dict) and all(
+                isinstance(t, str) and isinstance(ids, list)
+                and all(isinstance(i, str) for i in ids) for t, ids in counted.items())):
+            _refuse("a removal's counted messages are lists of IDs by transcript")
         self._log("remove_pack", "Pack", pack, actor, removed=removed, decision=decision,
                   counter=counter, counted=counted)
         self._counter = max(self._counter, counter)
+        for transcript, ids in counted.items():
+            self._counted.setdefault(transcript, set()).update(ids)
 
     def counted(self, transcript: str) -> set[str]:
         """The IDs of the transcript's messages that removal events kept as
         counted."""
-        return {message for event in self._events if event["op"] == "remove_pack"
-                for message in event["counted"].get(transcript, ())}
+        return set(self._counted.get(transcript, ()))
 
     # ---- reads --------------------------------------------------------
     def get(self, kind: str, entity_id: str, revision: int | None = None) -> dict[str, Any]:
