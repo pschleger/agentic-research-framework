@@ -61,6 +61,15 @@ def test_an_event_the_ledger_refuses_stops_the_record_at_it(svc):
     assert rec.last_seq == 4 and "5" in rec.problem and "vanish" in rec.problem
 
 
+def test_a_created_record_whose_id_has_no_number_stops_the_record_at_it(svc):
+    events = copy.deepcopy(exported(svc))
+    position = next(i for i, e in enumerate(events) if e["op"] == "create" and i > 0)
+    bad = {**events[position], "id": "../packs", "prev": event_hash(events[position - 1])}
+    events[position:] = [bad]
+    rec = Record.from_events(events)
+    assert rec.last_seq == position and str(position + 1) in rec.problem
+
+
 def test_extending_adds_new_events_only(svc):
     events = exported(svc)
     rec = Record.from_events(events[:4])
