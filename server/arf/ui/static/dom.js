@@ -85,6 +85,7 @@ const STATES = {
   running: ["Running", "work"],
   ended: ["Ended", "idle"],
   defect: ["Defect", "bad"],
+  missing: ["Missing", "bad"],
 };
 
 // The order of states in a strip built from counts, and in every legend.
@@ -244,6 +245,20 @@ export function tokens(n) {
   if (Math.abs(n) >= 999500) return `${three(n / 1e6)} M`;
   if (Math.abs(n) >= 1000) return `${three(n / 1e3)} k`;
   return String(n);
+}
+
+// A size on disk: "812 B", "4.2 kB", "1.3 MB", "2 GB". Null shows a dash.
+const SIZES = ["B", "kB", "MB", "GB"];
+
+export function bytes(n) {
+  if (n === null || n === undefined) return DASH;
+  let i = 0;
+  let size = n;
+  while (i < SIZES.length - 1 && Math.round(size * 10) / 10 >= 1000) {
+    size /= 1000;
+    i += 1;
+  }
+  return `${size.toLocaleString("en", { maximumFractionDigits: i ? 1 : 0 })} ${SIZES[i]}`;
 }
 
 // A span of time: "40 s", "48 min", "2 h 04 min", "3 d 5 h".

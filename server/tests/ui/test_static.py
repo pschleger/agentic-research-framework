@@ -102,6 +102,13 @@ def test_the_statistics_page_shows_tables_not_charts_trends_or_money():
         assert word not in text.lower(), word
 
 
+def test_the_instance_page_is_served_in_place_of_the_placeholder():
+    assert (STATIC / "instance.js").is_file()
+    app = (STATIC / "app.js").read_text()
+    assert re.search(r"""\bfrom\s+["']\./instance\.js["']""", app)
+    assert "This area will hold" not in app
+
+
 def test_the_case_page_names_its_six_sections():
     text = (STATIC / "case.js").read_text()
     for name in ("Result", "Evidence", "Path", "Decisions", "Cost", "Record"):

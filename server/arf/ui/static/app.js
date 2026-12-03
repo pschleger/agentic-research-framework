@@ -8,18 +8,13 @@ import * as overview from "./overview.js";
 import * as casePage from "./case.js";
 import * as activity from "./activity.js";
 import * as statistics from "./statistics.js";
+import * as instance from "./instance.js";
 
 const POLL_MS = 2000;
 const RECONNECTING = "Reconnecting to the project's record…";
 const NOT_SHOWN = "This page could not be shown.";
 
 // ---- views -----------------------------------------------------------------------
-
-// A later area: its heading and the one sentence naming what it will hold.
-function later(title, sentence) {
-  return (root) => add(root, el("header", { class: "page-head" }, el("h1", {}, title)),
-                       el("p", { class: "lede" }, sentence));
-}
 
 // Each view: the path it answers, its area, its title, how its data is read,
 // how it renders (`render(root, data, project, arrived)`, `arrived` saying
@@ -37,8 +32,7 @@ export const ROUTES = [
   { path: /^\/statistics$/, area: "statistics", title: "Statistics",
     load: statistics.load, render: statistics.render },
   { path: /^\/instance$/, area: "instance", title: "Instance",
-    render: later("Instance", "This area will hold the instance's status, the entities " +
-      "behind the event log, chain verification and the instance log.") },
+    load: instance.load, render: instance.render },
 ];
 
 const AREAS = [["cases", "Cases", "/"], ["activity", "Activity", "/activity"],

@@ -119,11 +119,17 @@ uvx --from <checkout>/server arf-ui
 
 It prints the page's address, on `127.0.0.1` only, and opens it. `--project <directory>` names a project other than the current directory, `--port <number>` names the port, and `--no-open` leaves the browser alone. It runs until interrupted.
 
+The bar at the top of the page leads to four areas. **Cases** is the overview and the pages of the cases. The other three look across the project:
+
+- **Activity**: the record's events across cases, newest first, each naming its cases and opening to its full JSON, with a choice of one case.
+- **Statistics**: what each pack achieved and cost, with a row for all packs: cases, instances verified, results accepted, dead ends, defects, tokens, agent time and first and last activity; and the project's tokens by role, as a case's Cost section gives them. Scores are not added up across packs, since each pack defines its own.
+- **Instance**: what the project holds. The store and how far the record's chain is verified, with the size on disk of the record, the artifacts and the service's copies of the packs; then each pack with everything that would go if it were removed: its cases, events, records, artifacts, its directory under `packs/` and its cases' directories under `runs/`. A pack opens to its cases. A pack whose directory under `packs/` is missing is marked "Source missing". When the record is kept in Cyoda, the database keeps the history of everything it has held, so the record's size on disk only grows.
+
 It works with or without a session. Beside a running session it follows the record and shows new steps within a few seconds; alone, days later, it shows the cases as they were left. When the record is kept in Cyoda and no session runs, it starts the project's instance and stops it on exit; a session's instance it uses as it is and leaves running.
 
 The page only reads. Decisions are answered in the session. A running case is marked "Ready for your decision" when the record shows that the next step is yours: a verified result that is the best of its instance and not yet accepted, a target with a checker draft and no frozen checker, or a branch target not yet approved. The mark is read from the state of the record, not from a question, so a verified result you leave unaccepted stays marked until the run ends.
 
-A spike, or a run that went wrong, can clutter the overview. `/arf:hide-case <run id>` hides an ended case: it leaves the overview, Activity and Statistics of the case UI, and the "Show hidden cases" switch in the overview brings hidden cases back into view. `/arf:hide-case <run id> --show` shows a hidden case again. Only an ended run can be hidden. Nothing is deleted: a hidden case keeps its record, and can still be reported on, exported and replayed. Like your other decisions, the coordinator puts it to you and records your answer.
+A spike, or a run that went wrong, can clutter the overview. `/arf:hide-case <run id>` hides an ended case: it leaves the overview, Activity and Statistics of the case UI, and the "Show hidden cases" switch on those pages brings hidden cases back into view. Instance always lists hidden cases, marked "Hidden", since it shows what the project holds. `/arf:hide-case <run id> --show` shows a hidden case again. Only an ended run can be hidden. Nothing is deleted: a hidden case keeps its record, and can still be reported on, exported and replayed. Like your other decisions, the coordinator puts it to you and records your answer.
 
 Scores are shown under the pack's own name for its score. Tokens are recorded when an agent stops, so a running agent's tokens appear then.
 

@@ -326,6 +326,19 @@ table.events tr.detail > td { padding: 0 16px 16px 32px; }
 table.events.across tr.opens > td { white-space: nowrap; }
 table.events.across tr.opens > td.cases { white-space: normal; }
 
+/* ---- instance: the project's facts in Carbon's short row, a line under a
+   table, and what an opened pack says under its cases ---- */
+#project-table { max-width: 72ch; }
+#project-table th { height: 32px; }
+#project-table td { padding: 6px 16px 5px; }
+#project-table td:first-child { white-space: nowrap; }
+.table-wrap + .about { margin: 16px 0 0; }
+.held { margin-top: 8px; max-width: 96ch; color: var(--text-secondary); }
+.held .mono { white-space: nowrap; }
+/* A state's tag in the inner table keeps to the cell's 20 px line, so the
+   row keeps its short height. */
+#packs-table table.inner td > .tag:only-child { margin: -2px 0; vertical-align: top; }
+
 /* ---- evidence: the claim with its candidate, and the chain that backs it ---- */
 .two { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .panel { padding: 16px; background: var(--layer); }

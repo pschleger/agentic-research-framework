@@ -194,3 +194,11 @@ def test_the_hide_case_skill_calls_set_hidden_with_the_owners_decision():
 def test_the_guide_covers_hiding_a_case():
     text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
     assert "/arf:hide-case" in text and "Show hidden cases" in text
+
+
+def test_the_guide_says_what_each_area_of_the_case_ui_shows():
+    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
+    start = text.index("\n## Looking at cases in the browser\n")
+    section = text[start:text.index("\n## ", start + 1)]
+    for area in ("Activity", "Statistics", "Instance"):
+        assert f"**{area}**" in section, area
