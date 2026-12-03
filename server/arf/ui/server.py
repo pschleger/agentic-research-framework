@@ -169,7 +169,11 @@ class Handler(BaseHTTPRequestHandler):
                 after, before = _number(query, "after", 0), _number(query, "before")
                 limit = min(_number(query, "limit", EVENTS_LIMIT), EVENTS_LIMIT)
                 run_id = (query.get("run") or [None])[-1]
-                return _json(case.events(self._record(project), after, run_id, before, limit))
+                skip_hidden = _number(query, "skip_hidden", 0)
+                if skip_hidden not in (0, 1):
+                    raise Refused(400, "skip_hidden must be 0 or 1")
+                return _json(case.events(self._record(project), after, run_id, before, limit,
+                                         bool(skip_hidden)))
             if path.startswith("/api/artifacts/"):
                 return self._artifact(project, path[len("/api/artifacts/"):], query)
         raise Refused(404, f"there is nothing at {path}")

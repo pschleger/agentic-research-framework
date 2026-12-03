@@ -76,11 +76,15 @@ def _belonging(ledger) -> Callable[[dict], set[str]]:
 
 
 def events(record: Record, after: int = 0, run_id: str | None = None,
-           before: int | None = None, limit: int = PAGE) -> dict:
+           before: int | None = None, limit: int = PAGE, skip_hidden: bool = False) -> dict:
     """A page of the record's events, each whole. With `after`, the events
     after that `seq`, oldest first; otherwise the newest events before
-    `before`, newest first. `more` says whether the page stopped short."""
+    `before`, newest first. `more` says whether the page stopped short. `runs`
+    names, by `seq`, the runs each returned event belongs to. With `skip_hidden`,
+    events whose runs are all hidden are left out, unless `run_id` is given."""
     belongs = _belonging(record.ledger)
+    hidden = ({r["id"] for r in record.ledger.query("Run") if r.get("hidden") is True}
+              if skip_hidden and run_id is None else set())
     limit = max(limit, 1)
     if after:
         source = record.events[after:]
@@ -88,13 +92,17 @@ def events(record: Record, after: int = 0, run_id: str | None = None,
         source = reversed(record.events[:before - 1] if before else record.events)
     page, more = [], False
     for event in source:
-        if run_id is not None and run_id not in belongs(event):
+        runs = belongs(event)
+        if run_id is not None and run_id not in runs:
+            continue
+        if runs and runs <= hidden:
             continue
         if len(page) == limit:
             more = True
             break
         page.append(event)
-    return {"events": page, "last_seq": record.last_seq, "more": more}
+    return {"events": page, "last_seq": record.last_seq, "more": more,
+            "runs": {str(e["seq"]): sorted(belongs(e)) for e in page}}
 
 
 # ---- the case ------------------------------------------------------------------

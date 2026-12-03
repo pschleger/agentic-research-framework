@@ -441,3 +441,12 @@ def test_main_closes_the_project_anyway_when_the_lock_is_not_freed(demo, monkeyp
     monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", interrupt)
     assert server.main(["--project", str(root), "--no-open"]) == 0
     assert len(watch.closed) == 1 and served.httpd.lock.locked()
+
+
+def test_events_name_their_runs_and_take_skip_hidden(ui):
+    status, _, body = ui("/api/events?skip_hidden=1")
+    assert status == 200 and isinstance(as_json(body)["runs"], dict)
+    assert ui("/api/events?skip_hidden=0")[0] == 200
+    status, _, body = ui("/api/events?skip_hidden=maybe")
+    assert status == 400 and "skip_hidden" in as_json(body)["error"]
+    assert ui("/api/events?skip_hidden=2")[0] == 400
