@@ -12,6 +12,7 @@ import { path } from "./case-path.js";
 import { decisions } from "./case-decisions.js";
 import { cost } from "./case-cost.js";
 import { record, older } from "./case-record.js";
+import { know } from "./events-table.js";
 import { hiddenTag } from "./hidden.js";
 
 const SECTIONS = [["result", "Result", result], ["evidence", "Evidence", evidence],
@@ -43,18 +44,6 @@ function named(hash) {
   } catch {
     return "";
   }
-}
-
-// Take a page of the run's events into the events known. A page that does not
-// reach the events known replaces them, so the table never has a gap.
-function know(ui, page) {
-  const seqs = page.events.map((e) => e.seq);
-  const reaches = !ui.events.size || !page.more ||
-    Math.min(...seqs) <= Math.max(...ui.events.keys()) + 1;
-  if (!reaches) ui.events.clear();
-  const oldest = ui.events.size ? Math.min(...ui.events.keys()) : Infinity;
-  for (const e of page.events) ui.events.set(e.seq, e);
-  if (!seqs.length || Math.min(...seqs) <= oldest) ui.more = page.more;
 }
 
 // The attempt Evidence shows: the one chosen while it still has evidence,

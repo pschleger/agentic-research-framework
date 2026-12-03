@@ -215,9 +215,9 @@ td.num, th.num { text-align: right; }
 td.num { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; word-spacing: -.25em; }
 td .meta { margin-top: 2px; }
 td .ids { white-space: nowrap; }
-/* A tag beside the case's name keeps to the name's 20 px line, so the row
-   keeps its height. */
-.row-link + .tag { margin: -2px 0 -2px 8px; vertical-align: top; }
+/* A tag beside the case's name or ID keeps to the cell's 20 px line, so the
+   row keeps its height. */
+.row-link + .tag, td .id + .tag { margin: -2px 0 -2px 8px; vertical-align: top; }
 td.num .meta { font-family: var(--sans); word-spacing: 0; }
 td .attempts { min-width: 168px; margin-top: 4px; }
 time { white-space: nowrap; }
@@ -319,6 +319,10 @@ table.events td { padding: 6px 16px 5px; }
 table.events td.tight, table.events th.tight { width: 32px; padding: 0; }
 table.events .toggle { width: 32px; height: 31px; }
 table.events tr.detail > td { padding: 0 16px 16px 32px; }
+/* Across cases, an event's cells keep to one line and its cases take the
+   width left, wrapping where an event names more than the line holds. */
+table.events.across tr.opens > td { white-space: nowrap; }
+table.events.across tr.opens > td.cases { white-space: normal; }
 
 /* ---- evidence: the claim with its candidate, and the chain that backs it ---- */
 .two { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }

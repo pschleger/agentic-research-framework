@@ -6,6 +6,7 @@ import { api, RequestFailed } from "./api.js";
 import { el, add, ago, duration, icon, rescroll, scrollsOf, seconds } from "./dom.js";
 import * as overview from "./overview.js";
 import * as casePage from "./case.js";
+import * as activity from "./activity.js";
 
 const POLL_MS = 2000;
 const RECONNECTING = "Reconnecting to the project's record…";
@@ -30,8 +31,7 @@ export const ROUTES = [
     render: casePage.render,
     missing: ([id]) => `There is no case ${decodeURIComponent(id)} in this project's record.` },
   { path: /^\/activity$/, area: "activity", title: "Activity",
-    render: later("Activity", "This area will hold the event stream across runs, filterable " +
-      "by run, agent, role and kind, and each entity's audit history from Cyoda.") },
+    load: activity.load, render: activity.render },
   { path: /^\/statistics$/, area: "statistics", title: "Statistics",
     render: later("Statistics", "This area will hold tokens, timing, storage and outcome " +
       "rates across cases.") },
@@ -318,6 +318,8 @@ function follow(event) {
 
 shell();
 document.addEventListener("click", follow);
+// A view whose choice changes what it reads asks to be read again.
+document.addEventListener("arf-ui:show", () => show());
 // Going back or forward between places on one page leaves the view as it is.
 let shownPath = location.pathname;
 window.addEventListener("popstate", () => {
