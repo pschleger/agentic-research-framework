@@ -1,5 +1,7 @@
 """(UI) The statistics over the project's cases."""
+import itertools
 import shutil
+from pathlib import Path
 
 from arf import figures, holdings
 from arf.ui import areas, views
@@ -8,7 +10,7 @@ from arf.ui.source import UiProject
 from arf.ledger.interface import ATTEMPT_STATES
 from arf.service import SERVICE
 from arf.ui import case
-from helpers import COORD, W1, add_pack, claimed, frozen_run, review_run, toy_run
+from helpers import COORD, OWNER, W1, add_pack, claimed, frozen_run, review_run, toy_run
 from make_demo import hidden_run, make_demo, verified_run
 
 
@@ -72,6 +74,18 @@ def test_tokens_are_none_without_usage_and_summed_with_it(svc):
     assert row(stats(svc))["tokens"] == 19
 
 
+def test_agent_time_is_none_without_usage_and_summed_with_it(svc):
+    run = frozen_run(svc)
+    claimed(svc, run)
+    result = stats(svc)
+    assert row(result)["agent_time_s"] is None and result["total"]["agent_time_s"] is None
+    svc.record_usage(run["run_id"], "worker-1", "worker", {"input": 1}, 2.5)
+    result = stats(svc)
+    assert row(result)["agent_time_s"] == 2.5 and result["total"]["agent_time_s"] == 2.5
+    svc.record_usage(run["run_id"], "worker-1", "worker", {"input": 1}, 0.0)
+    assert row(stats(svc))["agent_time_s"] == 2.5
+
+
 def test_roles_sum_usage_over_the_counted_runs(svc):
     first = toy_run(svc)
     second = review_run(svc)
@@ -120,12 +134,29 @@ def test_first_and_last_activity_span_the_packs_events(svc):
     assert stats(svc)["total"]["first_at"] == got["first_at"]
 
 
+def test_a_decision_with_no_run_counts_in_its_packs_activity(svc, packs_root):
+    svc.ledger.clock = itertools.count(1_800_000_000).__next__  # one second per event
+    run = frozen_run(svc)
+    claimed(svc, run)
+    made = svc.ledger.create("Decision", {
+        "run_id": None, "action": "freeze_checker", "question": "q", "answer": "a",
+        "subject": run["target_id"]}, OWNER)
+    record = record_of(svc)
+    last = record.events[-1]
+    assert (last["kind"], last["id"]) == ("Decision", made)
+    assert case.run_ids(record.ledger, last) == set()
+    got = row(areas.statistics(record, svc._run_pack))
+    held = only_pack(areas.instance(record, UiProject(packs_root.parent)))
+    assert got["last_at"] == held["last_at"] == last["at"]
+    assert got["first_at"] == record.events[0]["at"]
+
+
 def test_no_runs_gives_no_rows_and_a_zero_total():
     result = areas.statistics(Record.from_events([]), lambda run: None)
     assert result["packs"] == [] and result["roles"] == [] and result["hidden"] == 0
     assert result["total"] == {
         "pack": None, "cases": 0, "running": 0, "covered": 0, "instances": 0, "accepted": 0,
-        "dead_ends": 0, "defects": 0, "tokens": None, "agent_time_s": 0,
+        "dead_ends": 0, "defects": 0, "tokens": None, "agent_time_s": None,
         "first_at": None, "last_at": None}
 
 
@@ -134,6 +165,7 @@ def test_dead_ends_are_attempt_states():
 
 
 def test_two_packs_have_their_own_rows_and_a_total_over_them(svc, packs_root):
+    svc.ledger.clock = itertools.count(1_800_000_000).__next__  # one second per event
     add_pack(svc, packs_root, "other-pack")
     toy_run(svc)  # ended, with usage
     review_run(svc, "other-pack")  # open, no usage
@@ -161,7 +193,7 @@ def test_two_packs_have_their_own_rows_and_a_total_over_them(svc, packs_root):
     for field in ("cases", "running", "covered", "instances", "accepted", "dead_ends", "defects"):
         assert total[field] == other[field] + toy[field], field
     assert other["tokens"] is None and toy["tokens"] > 0 and total["tokens"] == toy["tokens"]
-    assert total["agent_time_s"] == other["agent_time_s"] + toy["agent_time_s"]
+    assert other["agent_time_s"] is None and total["agent_time_s"] == toy["agent_time_s"] > 0
     assert (total["first_at"], total["last_at"]) == (toy["first_at"], other["last_at"])
 
     # A pack copy missing for one pack's run leaves only that row's coverage None, and the total's.
@@ -314,3 +346,78 @@ def test_a_linked_artifact_is_not_counted(svc, packs_root):
     got = only_pack(areas.instance(record, UiProject(root)))
     assert got["artifacts"] == len(shas) - 1
     assert got["artifacts_bytes"] == 4 * (len(shas) - 1)
+
+
+# ---- values a sound record would not hold --------------------------------------
+def watched(root):
+    """A project whose `disk` notes every path it is asked to measure."""
+    project, seen = UiProject(root), []
+    real = project.disk
+    project.disk = lambda path: seen.append(Path(path)) or real(path)
+    return project, seen
+
+
+def sound(root, path):
+    """Whether `path` is one the instance may measure: the record, the
+    artifacts and the pack copies, one pack's source, one case's files, or one
+    artifact under its hash."""
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return False
+    if parts in {(".arf", "ledger"), (".arf", "artifacts"), (".arf", "packs")}:
+        return True
+    if len(parts) == 2 and parts[0] in ("packs", "runs"):
+        return parts[1] not in ("", ".", "..")
+    return (len(parts) == 4 and parts[:2] == (".arf", "artifacts")
+            and holdings.HASH.fullmatch(parts[3]) is not None and parts[2] == parts[3][:2])
+
+
+def test_a_run_id_that_is_not_a_name_gives_no_path(svc, packs_root):
+    root = packs_root.parent
+    run_id = toy_run(svc)
+    record = record_of(svc)
+    runs = record.ledger._entities["Run"]  # a damaged record: the ledger would refuse this ID
+    runs["../packs"] = {**runs.pop(run_id), "id": "../packs"}
+    project, seen = watched(root)
+    pack = only_pack(areas.instance(record, project))
+    (got,) = pack["runs"]
+    assert got["id"] == "../packs" and got["runs_bytes"] is None and pack["runs_bytes"] is None
+    assert seen and all(sound(root, p) for p in seen), seen
+
+
+def test_a_pack_name_that_is_not_a_name_gives_no_path(svc, packs_root):
+    root = packs_root.parent
+    (root / "packs" / "a" / "b").mkdir(parents=True)
+    toy_run(svc)
+    for bad in ("..", "a/b"):
+        record = record_of(svc)
+        for kind in ("Run", "Target"):
+            for stored in record.ledger._entities[kind].values():
+                stored["pack"] = bad
+        project, seen = watched(root)
+        pack = only_pack(areas.instance(record, project), bad)
+        assert pack["source"] is False and pack["source_bytes"] is None, bad
+        assert pack["cases"] == 1 and pack["records"]["Run"] == 1, bad
+        assert all(sound(root, p) for p in seen), (bad, seen)
+
+
+def test_a_hash_that_is_not_a_hash_is_neither_measured_nor_counted(svc, packs_root):
+    root = packs_root.parent
+    toy_run(svc)
+    record = record_of(svc)
+    shas = sorted(holdings.named_hashes(holdings.pack_records(record.ledger, "toy-pack")))
+    for sha in shas:
+        path = root / ".arf" / "artifacts" / sha[:2] / sha
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 3)
+    (root / "x").write_bytes(b"y")
+    artifacts = list(record.ledger._entities["Artifact"].values())
+    artifacts[0]["sha256"] = "/etc/hosts"
+    artifacts[1]["sha256"] = "../x"
+    named = holdings.named_hashes(holdings.pack_records(record.ledger, "toy-pack"))
+    assert "/etc/hosts" not in named and "../x" not in named
+    project, seen = watched(root)
+    pack = only_pack(areas.instance(record, project))
+    assert pack["artifacts"] == len(named) and pack["artifacts_bytes"] == 3 * len(named)
+    assert all(sound(root, p) for p in seen), seen

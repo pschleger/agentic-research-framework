@@ -528,13 +528,12 @@ def test_events_name_the_runs_they_belong_to(svc):
     assert page["runs"][str(run_create["seq"])] == [first]
 
 
-def test_skip_hidden_leaves_out_events_of_hidden_runs_only(svc, monkeypatch):
+def test_skip_hidden_leaves_out_events_of_hidden_runs_only(svc):
     shown, _ = verified_run(svc)
     hidden = hidden_run(svc)
-    real = case.run_ids
-    orphan = record_of(svc).events[-1]["id"]  # no flow of the service yields an event of no case
-    monkeypatch.setattr(case, "run_ids",
-                        lambda ledger, e: set() if e["id"] == orphan else real(ledger, e))
+    orphan = svc.ledger.create("Decision", {  # a record of no case
+        "run_id": None, "action": "freeze_checker", "question": "q", "answer": "a",
+        "subject": "nothing-000001"}, OWNER)
     page = case.events(record_of(svc), skip_hidden=True, limit=10000)
     full = case.events(record_of(svc), limit=10000)
     assert len(page["events"]) < len(full["events"])
@@ -542,7 +541,7 @@ def test_skip_hidden_leaves_out_events_of_hidden_runs_only(svc, monkeypatch):
         runs = page["runs"][str(e["seq"])]
         assert not runs or shown in runs or hidden not in runs
         assert runs != [hidden]
-    assert any(page["runs"][str(e["seq"])] == [] for e in page["events"])
+    assert [e["id"] for e in page["events"] if page["runs"][str(e["seq"])] == []] == [orphan]
     assert any(e["kind"] == "Target" and len(page["runs"][str(e["seq"])]) == 2 for e in page["events"])
     assert not any(e["kind"] == "Run" and e["id"] == hidden for e in page["events"])
 
@@ -567,4 +566,4 @@ def test_skip_hidden_pages_like_the_run_filter(svc):
 def test_skip_hidden_with_run_id_of_a_hidden_run_returns_its_events(svc):
     hidden = hidden_run(svc)
     page = case.events(record_of(svc), run_id=hidden, skip_hidden=True)
-    assert page["events"] and all(page["runs"][str(e["seq"])] for e in page["events"])
+    assert page["events"] and all(hidden in page["runs"][str(e["seq"])] for e in page["events"])

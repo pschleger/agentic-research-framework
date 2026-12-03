@@ -93,3 +93,40 @@ def test_an_unknown_pack_has_no_records(svc):
     records = holdings.pack_records(svc.ledger, "nothing")
     assert set(records) == set(KINDS) and all(rows == [] for rows in records.values())
     assert holdings.pack_events(svc.ledger.export(), records) == []
+
+
+def test_the_partition_gives_each_pack_its_records(svc, packs_root):
+    other, _ = two_packs(svc, packs_root)
+    svc.ledger.create("Decision", {
+        "run_id": None, "action": "freeze_checker", "question": "q", "answer": "a",
+        "subject": other["target_id"]}, OWNER)
+    parts = holdings.partition(svc.ledger)
+    assert sorted(parts) == holdings.pack_names(svc.ledger)
+    for name in holdings.pack_names(svc.ledger):
+        assert parts[name] == holdings.pack_records(svc.ledger, name), name
+
+
+def test_only_hashes_are_named(svc):
+    sha = "ab" * 32
+    record = {"sha256": sha, "candidate_sha256": "/etc/hosts"}
+    assert holdings.artifact_hashes("Artifact", record) == [sha]
+    target = {"checker_hash": "../x", "definition_files": {"a": "AB" * 32, "b": sha, "c": 7}}
+    assert holdings.artifact_hashes("Target", target) == [sha]
+    assert holdings.named_hashes({"Artifact": [record], "Target": [target]}) == {sha}
+
+
+def test_an_artifact_path_needs_a_hash(tmp_path):
+    sha = "0f" * 32
+    assert holdings.artifact_path(tmp_path, sha) == tmp_path / "artifacts" / "0f" / sha
+    for bad in ("/etc/hosts", "../x", "..", "", None, sha.upper(), sha + "0"):
+        assert holdings.artifact_path(tmp_path, bad) is None, bad
+
+
+def test_paths_are_built_from_valid_names_only(tmp_path):
+    got = holdings.paths(tmp_path, TOY, ["run-000001", "../packs", "run-1/..", "x", None])
+    assert got == {"source": tmp_path / "packs" / TOY,
+                   "copies": tmp_path / ".arf" / "packs" / TOY,
+                   "runs": {"run-000001": tmp_path / "runs" / "run-000001"}}
+    for bad in ("..", ".", "a/b", "/etc", "", None):
+        refused = holdings.paths(tmp_path, bad, [])
+        assert refused == {"source": None, "copies": None, "runs": {}}, bad

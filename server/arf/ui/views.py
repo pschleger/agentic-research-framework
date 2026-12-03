@@ -99,9 +99,7 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
         covered, instances = reach["covered"], reach["instances"]
     else:
         score = covered = instances = None
-    by_role = figures.usage(ledger, run["id"])["tokens"]
-    # No count without a usage record: nothing recorded is not zero tokens.
-    tokens = sum(sum(by_type.values()) for by_type in by_role.values()) if by_role else None
+    tokens = figures.total_tokens(figures.usage(ledger, run["id"]))
     return {
         "id": run["id"], "pack": run["pack"], "tier": run["tier"], "mode": run["mode"],
         "state": run["state"], "started_at": created, "ended_at": ended_at,

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import time
 from pathlib import Path
@@ -19,6 +18,7 @@ from typing import Callable
 
 from arf.cyoda.client import CyodaClient, CyodaError
 from arf.cyoda.instance import CyodaInstance
+from arf.holdings import HASH
 from arf.inbox import served
 from arf.ledger import ChainError
 from arf.pack import Pack, PackError
@@ -27,7 +27,6 @@ from arf.ui.record import Record, cyoda_events, file_events
 
 REFRESH_S = 1.0
 DISK_REFRESH_S = 10.0
-HASH = re.compile(r"[0-9a-f]{64}")
 
 
 class UiProject:

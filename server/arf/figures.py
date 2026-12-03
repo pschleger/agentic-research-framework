@@ -41,6 +41,13 @@ def usage(view, run_id: str) -> dict:
     return {"tokens": tokens, "wall_clock_s": wall}
 
 
+def total_tokens(usage: dict) -> int | None:
+    """The tokens of every role and type in `usage` (as `usage` gives it);
+    None when there is no usage record: nothing recorded is not zero tokens."""
+    by_role = usage["tokens"]
+    return sum(sum(by_type.values()) for by_type in by_role.values()) if by_role else None
+
+
 def joined_coverage(cases: Iterable[tuple[Pack, dict[str, Any], dict[str, dict]]]) -> dict[str, int]:
     """How much of several runs' tiers a score covers, each instance counted
     once: the distinct instances in the tiers, and those with a verified
