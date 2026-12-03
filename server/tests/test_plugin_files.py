@@ -14,7 +14,7 @@ TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent.parent
 PLUGIN = REPO
 AGENTS = ("worker", "referee", "checker-author")
-SKILLS = ("run", "status", "pack", "report", "hide-case")
+SKILLS = ("run", "status", "pack", "report", "hide-case", "remove-pack")
 
 
 def front_matter(path: Path) -> dict[str, str]:
@@ -202,3 +202,32 @@ def test_the_guide_says_what_each_area_of_the_case_ui_shows():
     section = text[start:text.index("\n## ", start + 1)]
     for area in ("Activity", "Statistics", "Instance"):
         assert f"**{area}**" in section, area
+
+
+def test_the_remove_pack_skill_calls_the_removal_tools_with_the_owners_decision():
+    text = skill_text("remove-pack")
+    assert "disable-model-invocation: true" in text
+    assert 'argument-hint: "<pack>"' in text
+    for phrase in ("`removal_plan`", "`remove_pack`", "`status`", "also", "decision",
+                   "cannot be taken back"):
+        assert phrase in text, phrase
+    assert "Do not call `run_state`" in text
+
+
+def test_the_guide_covers_removing_a_pack():
+    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
+    assert "/arf:remove-pack" in text
+
+
+def test_the_cyoda_document_says_the_service_deletes_entities_when_a_pack_is_removed():
+    text = (REPO / "docs" / "ledger-cyoda.md").read_text(encoding="utf-8")
+    assert "deletes" in text and "pack is removed" in text
+
+
+def test_the_counts_of_owner_decisions_match_the_owner_tools():
+    assert len(OWNER_TOOLS) == 8
+    for path in ("skills/run/SKILL.md", "docs/USING.md",
+                 "docs/superpowers/specs/2026-11-28-plugin-core-design.md"):
+        text = (REPO / path).read_text(encoding="utf-8")
+        assert re.search(r"\bEight decisions are\b", text), path
+        assert not re.search(r"\bseven\b", text, re.I), path

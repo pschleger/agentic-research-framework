@@ -1,6 +1,6 @@
 # Activity, Statistics and Instance; hiding a case; removing a pack: design
 
-Status: hiding a case and the Activity, Statistics and Instance pages are built; removing a pack (section 9) is designed, not built.
+Status: hiding a case, removing a pack and the Activity, Statistics and Instance pages are built.
 
 This document designs the three areas of the case UI that follow the overview and the case page, and the two actions that keep a project tidy. The case UI is designed in [`2026-12-02-case-ui-design.md`](2026-12-02-case-ui-design.md) and described for its user in [`docs/USING.md`](../../USING.md); the record and its stores are described in [`docs/ledger-cyoda.md`](../../ledger-cyoda.md).
 

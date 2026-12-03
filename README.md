@@ -21,7 +21,7 @@ Then open Claude Code in the project and run `/arf:run <pack>`. [`docs/USING.md`
 .claude-plugin/         plugin.json (with the ledger's MCP server) and marketplace.json
 .github/workflows/      ci.yml: the test suite on Linux and macOS
 agents/                 worker, referee and checker-author: the plugin's subagents
-skills/                 run (the coordinator), status, pack, report and hide-case
+skills/                 run (the coordinator), status, pack, report, hide-case and remove-pack
 hooks/                  hooks.json; stamp.py, which names the caller of each ledger call,
                         and inbox.py, which hands the owner's messages and agents' usage over
 docs/

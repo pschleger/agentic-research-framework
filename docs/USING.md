@@ -65,7 +65,7 @@ The toy pack also holds a reference `checker.py`, which the framework's own test
 
 ## What you will be asked and why
 
-Seven decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
+Eight decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
 
 - **Starting a run:** the pack, tier, mode and budget. The run checks against a copy of the pack as it is at that moment.
 - **Freezing a checker:** which of two independently written checkers judges every result on the target. Once frozen it cannot be changed for that target version, which is what makes its verdicts comparable.
@@ -74,6 +74,7 @@ Seven decisions are yours. The coordinator puts each to you in plain language, w
 - **Changing the mode:** how often the coordinator stops for you. It never changes what counts as verified.
 - **Ending the run:** the run's score is fixed at its best verified results, and nothing more can be done in the run.
 - **Hiding or showing an ended case:** whether the case appears in the case UI's views. See "Looking at cases in the browser".
+- **Removing a pack:** whether a finished pack is deleted from the project with everything it holds. See "Removing a pack".
 
 The modes are:
 
@@ -130,6 +131,14 @@ It works with or without a session. Beside a running session it follows the reco
 The page only reads. Decisions are answered in the session. A running case is marked "Ready for your decision" when the record shows that the next step is yours: a verified result that is the best of its instance and not yet accepted, a target with a checker draft and no frozen checker, or a branch target not yet approved. The mark is read from the state of the record, not from a question, so a verified result you leave unaccepted stays marked until the run ends.
 
 A spike, or a run that went wrong, can clutter the overview. `/arf:hide-case <run id>` hides an ended case: it leaves the overview, Activity and Statistics of the case UI, and the "Show hidden cases" switch on those pages brings hidden cases back into view. Instance always lists hidden cases, marked "Hidden", since it shows what the project holds. `/arf:hide-case <run id> --show` shows a hidden case again. Only an ended run can be hidden. Nothing is deleted: a hidden case keeps its record, and can still be reported on, exported and replayed. Like your other decisions, the coordinator puts it to you and records your answer.
+
+## Removing a pack
+
+A pack whose work is finished, and whose result is published elsewhere, can be taken out of the project. `/arf:remove-pack <pack>` deletes the pack with everything it holds: its cases, the events and records of those cases, the artifact files that only this pack's records name, its directory under `packs/`, the framework's copy of it and its cases' directories under `runs/`. The Instance page shows what a removal of each pack would take. A pack with a case still open is not removed; end the case first.
+
+The coordinator shows you the plan before it asks: the cases, the number of events and records, the files and their sizes, and how many artifact files stay because another pack's record names them. It also lists directories that look like the pack's working directories, named after one of its cases or targets, and asks which of them to delete as well; one you do not name stays. You confirm by typing the pack's name, and your answer is recorded in the removal itself.
+
+A removal cannot be taken back. The record is rewritten without the pack's events, so reports and exports written earlier still replay on their own but no longer match the project's record, and an earlier export of another pack's case still holds this pack's events, since an export holds the whole log. When the record is kept in Cyoda, the pack's entities are deleted, but cyoda-go deletes logically: the instance's database keeps the history of what it held and does not shrink. A session attached to one of the pack's cases is attached to none afterwards, and the case UI reads the record again. A removal that is interrupted is completed the next time the project is opened. A path that could not be deleted is named for you to delete by hand.
 
 Scores are shown under the pack's own name for its score. Tokens are recorded when an agent stops, so a running agent's tokens appear then.
 
