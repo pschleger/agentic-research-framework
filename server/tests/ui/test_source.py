@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -137,10 +138,12 @@ def test_a_shorter_record_is_read_again(demo):
     held = ui.record()
     events = _lines(root)
     assert held.last_seq == len(events) > 6
-    _write(root, _rewritten(events[:6], 3))
+    shorter = _rewritten(events[:6], 3)
+    _write(root, shorter)
     clock.now += 2
-    assert ui.record().last_seq == 6
-    assert ui.status()["read_problem"] is None and ui.record().problem is None
+    record = ui.record()
+    assert record.events == shorter and record.last_seq == 6
+    assert ui.status()["read_problem"] is None and record.problem is None
 
 
 def test_a_record_of_equal_length_with_other_events_is_read_again(demo):
@@ -204,7 +207,8 @@ def test_a_damaged_log_is_not_read_in_full_on_every_call(demo, monkeypatch):
         clock.now += 2
         again = ui.record()
         assert again.last_seq == held.last_seq and again.problem
-    assert 0 not in afters and ui.status()["record_epoch"] == epoch
+    assert afters == [held.last_seq - 1] * 3 and ui.status()["record_epoch"] == epoch
+    assert again.events == held.events and again.problem == held.problem
 
 
 def test_the_epoch_changes_when_the_record_is_read_again(demo):
@@ -213,10 +217,81 @@ def test_the_epoch_changes_when_the_record_is_read_again(demo):
     ui = UiProject(root, clock)
     ui.record()
     epoch = ui.status()["record_epoch"]
+    clock.now += 2
+    ui.record()  # nothing rewritten
+    assert ui.status()["record_epoch"] == epoch
     _write(root, _rewritten(_lines(root)[:6], 3))
     clock.now += 2
     ui.record()
-    assert ui.status()["record_epoch"] != epoch
+    assert ui.status()["record_epoch"] == epoch + 1
+    clock.now += 2
+    ui.record()
+    assert ui.status()["record_epoch"] == epoch + 1
+
+
+def test_the_epoch_differs_between_processes(demo):
+    root, _ = demo
+    first = UiProject(root).record_epoch
+    time.sleep(0.01)
+    assert UiProject(root).record_epoch != first
+    assert first < 2 ** 53  # the page reads it as a number
+
+
+@pytest.mark.parametrize("gone", ["missing", "empty"])
+def test_a_store_that_reads_empty_for_a_moment_keeps_the_held_record(demo, gone):
+    root, _ = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    held = ui.record()
+    epoch = ui.status()["record_epoch"]
+    good = _log(root).read_bytes()
+    if gone == "missing":
+        _log(root).unlink()
+    else:
+        _log(root).write_bytes(b"")
+    clock.now += 2
+    record = ui.record()
+    assert record is held and record.last_seq > 0
+    assert "could not be read" in ui.status()["read_problem"]
+    assert ui.status()["record_epoch"] == epoch
+    _log(root).write_bytes(good)
+    clock.now += 2
+    assert ui.record() is held or ui.record().events == held.events
+    assert ui.status()["read_problem"] is None and ui.status()["record_epoch"] == epoch
+
+
+def test_a_gap_while_a_record_is_replaced_is_a_problem_until_it_is_whole(demo):
+    root, _ = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    ui.record()
+    new = _rewritten(_lines(root), 4)[:80]
+    epoch = ui.status()["record_epoch"]
+    _write(root, new[:40] + new[41:])
+    clock.now += 2
+    gap = ui.record()
+    assert gap.last_seq == 40 and "event 41" in gap.problem
+    assert ui.status()["record_epoch"] == epoch + 1
+    _write(root, new)
+    clock.now += 2
+    whole = ui.record()
+    assert whole.events == new and whole.problem is None
+    assert ui.status()["record_epoch"] == epoch + 1  # extended, not read again
+
+
+def test_a_record_that_held_nothing_is_read_from_the_start(demo, monkeypatch):
+    root, _ = demo
+    clock = Clock()
+    good = _log(root).read_bytes()
+    _log(root).unlink()
+    ui = UiProject(root, clock)
+    assert ui.record().last_seq == 0
+    afters = _spy(monkeypatch)
+    epoch = ui.status()["record_epoch"]
+    _log(root).write_bytes(good)
+    clock.now += 2
+    assert ui.record().events == _lines(root) and afters == [0]
+    assert ui.status()["record_epoch"] == epoch
 
 
 def test_what_is_kept_of_the_disk_goes_with_a_record_read_again(demo):

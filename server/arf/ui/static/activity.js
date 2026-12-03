@@ -220,7 +220,7 @@ function olderButton() {
     more.textContent = "Reading older events…";
     try {
       const older = await page(q, oldest);
-      if (kept.query === q && kept.dropped === dropped) {
+      if (kept.query === q && kept.dropped === dropped && older.record_epoch === kept.epoch) {
         for (const e of older.events) kept.events.set(e.seq, e);
         for (const [seq, runs] of Object.entries(older.runs)) kept.runs.set(Number(seq), runs);
         kept.more = older.more;

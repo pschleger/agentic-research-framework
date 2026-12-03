@@ -41,7 +41,10 @@ class UiProject:
         self._instance: CyodaInstance | None = None
         self._client: CyodaClient | None = None
         self._disk: dict[Path, tuple[float, int | None]] = {}
-        self._epoch = 0  # how many times the record was read again from the start
+        # Counts the times the record was read again from the start, from a
+        # value that differs between processes (microseconds, which a page
+        # reads exactly) so that a page loaded before a restart can tell.
+        self._epoch = time.time_ns() // 1000
 
     # ---- what the project is -----------------------------------------------
     def _store(self) -> str | None:
@@ -80,8 +83,9 @@ class UiProject:
     # ---- the record ----------------------------------------------------------
     @property
     def record_epoch(self) -> int:
-        """How many times the record was read again from the start because it
-        was no longer an extension of the one held. A page that keeps events
+        """A number that changes by one each time the record is read again
+        from the start because it was no longer an extension of the one held,
+        and that starts at a value that differs between processes. A page that keeps events
         across reads drops them when this changes."""
         return self._epoch
 
@@ -184,7 +188,13 @@ class UiProject:
         new = self._fetch(store, last - 1)
         if new and new[0] == held.events[-1]:
             return held.extended(new[1:])
-        record = Record.from_events(self._fetch(store, 0))
+        stored = self._fetch(store, 0)
+        if not stored:
+            # A stored log is never empty while a record is held (a removal
+            # leaves its own event): the store is read at a bad moment.
+            raise ChainError("the record could not be read: the store holds no event; "
+                             "it is read again on the next call")
+        record = Record.from_events(stored)
         self._epoch += 1
         self._disk.clear()
         return record
