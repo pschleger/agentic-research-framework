@@ -29,7 +29,7 @@ export function render(root, held, project) {
   root.append(el("p", { class: "lede" }, lede(facts, packs)));
   root.append(el("section", { "aria-labelledby": "project" },
     el("h2", { id: "project" }, "Project"),
-    table([{ label: "What" }, { label: "Value" }], projectRows(facts),
+    table([{ label: "What", head: true }, { label: "Value" }], projectRows(facts),
           "The project's store, its record and their sizes on disk", "project-table"),
     facts.store === "cyoda"
       ? el("p", { class: "about" }, "The database keeps the history of removed packs, " +
@@ -59,11 +59,17 @@ const STORES = { cyoda: "Cyoda", file: "File" };
 const INSTANCE = { running: "Running", unavailable: "Unavailable" };
 const PORTS = ["HTTP", "gRPC", "admin"];
 
+// A size or a count among words, as the tables' figures are set.
+function figure(text) {
+  return el("span", { class: "mono-figure" }, text);
+}
+
 // The project's facts as rows of what and value: the Cyoda lines only for a
 // record kept in Cyoda.
 export function projectRows(facts) {
   const cyoda = facts.store === "cyoda";
   const seq = el("span", { class: "mono" }, facts.last_seq);
+  const events = [figure(number(facts.last_seq)), facts.last_seq === 1 ? " event" : " events"];
   const rows = [
     ["Store", facts.store ? STORES[facts.store] ?? facts.store : DASH],
     cyoda ? ["Instance", INSTANCE[facts.instance] ?? facts.instance ?? "Not running"] : null,
@@ -72,23 +78,18 @@ export function projectRows(facts) {
       : DASH] : null,
     ["Record", facts.problem
       ? [["Verified to seq ", seq, " only"], el("p", { class: "why written" }, facts.problem)]
-      : ["Verified to seq ", seq, `, ${counted(facts.last_seq, "event", "events")}`]],
-    ["Record on disk", bytes(facts.record_bytes)],
-    ["Artifacts on disk", bytes(facts.artifacts_bytes)],
-    ["Pack copies on disk", bytes(facts.packs_bytes)],
+      : ["Verified to seq ", seq, ", ", events]],
+    ["Record on disk", figure(bytes(facts.record_bytes))],
+    ["Artifacts on disk", figure(bytes(facts.artifacts_bytes))],
+    ["Pack copies on disk", figure(bytes(facts.packs_bytes))],
   ];
   return rows.filter(Boolean);
 }
 
 // ---- the packs ------------------------------------------------------------------
 
-// An id for a pack's elements: its name with what an id cannot hold escaped.
-function key(name) {
-  return encodeURIComponent(name).replaceAll("%", "_");
-}
-
 const COLUMNS = [
-  ["toggle", "Cases"], ["pack", "Pack"], ["cases", "Cases", true], ["last", "Last activity"],
+  ["toggle", "Case list"], ["pack", "Pack"], ["cases", "Cases", true], ["last", "Last activity"],
   ["events", "Events", true], ["records", "Records", true], ["artifacts", "Artifacts", true],
   ["source", "Pack on disk", true], ["runs", "Runs on disk", true],
 ];
@@ -99,7 +100,7 @@ function packsTable(packs) {
        k === "toggle" ? el("span", { class: "hidden" }, label) : label)));
   return el("div", { class: "table-wrap", id: "packs-table" },
     el("table", {}, el("caption", {}, "The project's packs, each opening to its cases"),
-      el("thead", {}, head), el("tbody", {}, packs.map(packRows))));
+      el("thead", {}, head), el("tbody", {}, packs.map((p, i) => packRows(p, i)))));
 }
 
 function second(...lines) {
@@ -107,12 +108,14 @@ function second(...lines) {
   return said.length ? el("div", { class: "meta" }, said.join(" · ")) : null;
 }
 
-// A pack's row and, under it, the row that holds its cases.
-function packRows(p) {
+// A pack's row and, under it, the row that holds its cases. Their elements
+// are named by the pack's place in the list, `i`: a name is any string, and
+// is shown only as text.
+function packRows(p, i) {
   const open = opened.has(p.pack);
-  const detail = el("tr", { class: "detail", id: `cases-${key(p.pack)}`, hidden: !open },
+  const detail = el("tr", { class: "detail", id: `cases-${i}`, hidden: !open },
                     el("td", { colspan: COLUMNS.length }, open ? cases(p) : null));
-  const toggle = el("button", { type: "button", class: "toggle", id: `open-${key(p.pack)}`,
+  const toggle = el("button", { type: "button", class: "toggle", id: `open-${i}`,
                                 "aria-expanded": String(open), "aria-controls": detail.id,
                                 "aria-label": `Cases of ${p.pack}` }, icon("chevron-right"));
   toggle.addEventListener("click", () => {
@@ -137,7 +140,7 @@ function packRows(p) {
     source: bytes(p.source_bytes),
     runs: bytes(p.runs_bytes),
   };
-  const row = el("tr", { id: `pack-${key(p.pack)}`, class: "opens" },
+  const row = el("tr", { id: `pack-${i}`, class: "opens" },
     COLUMNS.map(([k, , num]) => el("td", { class: num ? "num" : k === "toggle" ? "tight" : null },
                                    cells[k])));
   whenRowClicked(row, () => toggle.click());

@@ -43,13 +43,15 @@ export async function load() {
 }
 
 // Take the newest page into the events loaded. Events of another query are
-// dropped first.
+// dropped first. A page that leaves a gap drops the events loaded, and with
+// them any older page still being read.
 function take(data) {
   if (kept.query !== data.query) {
     drop();
     kept.query = data.query;
   }
-  know(kept, data.newest);
+  if (know(kept, data.newest)) kept.dropped += 1;
+  for (const seq of kept.runs.keys()) if (!kept.events.has(seq)) kept.runs.delete(seq);
   for (const [seq, runs] of Object.entries(data.newest.runs)) kept.runs.set(Number(seq), runs);
 }
 
@@ -161,7 +163,8 @@ function events(all, hidden, project, total) {
 }
 
 // The `seq` to which the record's chain is verified, and how many of the
-// events chosen are shown; with a problem, the notice the case page shows.
+// events chosen are shown (with none shown, the sentence under it says why);
+// with a problem, the notice the case page shows.
 function chainLine(project, n, total) {
   if (project.problem) {
     return el("div", { class: "notice notice-error" }, icon("error"),
@@ -169,15 +172,16 @@ function chainLine(project, n, total) {
          el("p", { class: "written" }, project.problem)));
   }
   const events = `${number(n)} ${n === 1 ? "event" : "events"}`;
-  let said = `The record has ${events}.`;
-  if (kept.more) said = `The newest ${events} are shown.`;
-  else if (kept.chosen !== null) said = `The case has ${events}.`;
+  let said = ` The record has ${events}.`;
+  if (!n) said = "";
+  else if (kept.more) said = ` The newest ${events} are shown.`;
+  else if (kept.chosen !== null) said = ` The case has ${events}.`;
   else if (n < total && !showHidden()) {
-    said = `${number(n)} of its ${number(total)} events are shown; ` +
+    said = ` ${number(n)} of its ${number(total)} events are shown; ` +
            "the others are of hidden cases.";
   }
   return el("p", { class: "about" }, "The record's chain is verified to seq ",
-            el("span", { class: "mono" }, project.last_seq), ". ", said);
+            el("span", { class: "mono" }, project.last_seq), ".", said);
 }
 
 function caseFilter(offered) {

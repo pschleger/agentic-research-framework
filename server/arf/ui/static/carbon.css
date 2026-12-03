@@ -212,7 +212,8 @@ th[aria-sort] { padding: 0; }
 td { padding: 14px 16px 13px; border-bottom: 1px solid var(--border-subtle); vertical-align: top; }
 tbody tr { transition: background-color var(--quick); }
 td.num, th.num { text-align: right; }
-td.num { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; word-spacing: -.25em; }
+/* Mono figure: a numeric cell, or a size or count set among words in a cell. */
+td.num, .mono-figure { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; word-spacing: -.25em; }
 td .meta { margin-top: 2px; }
 td .ids { white-space: nowrap; }
 /* A tag beside the case's name or ID keeps to the cell's 20 px line, so the
@@ -297,7 +298,9 @@ tr.selected { background: var(--layer-selected); outline: 1px solid var(--border
 tr.selected.opens:hover { background: var(--layer-accent-hover); }
 tr.dead { background: var(--background); }
 tr.ready { background: var(--wait-fill); }
-/* A total row names itself in Body strong; its figures stay Mono figure. */
+/* A total row names itself in Body strong; its figures stay Mono figure. It is
+   set off from the rows it sums by 8 px of ground, as a later group is. */
+tr.total > td { border-top: 8px solid var(--background); }
 tr.total > td:first-child { font-weight: 600; }
 tr.at, tr.at.opens:hover { background: var(--highlight); }
 /* On a tinted row the link takes its darker blue, which keeps 4.5:1. */
@@ -321,9 +324,18 @@ table.events td { padding: 6px 16px 5px; }
 table.events td.tight, table.events th.tight { width: 32px; padding: 0; }
 table.events .toggle { width: 32px; height: 31px; }
 table.events tr.detail > td { padding: 0 16px 16px 32px; }
-/* Across cases, an event's cells keep to one line and its cases take the
-   width left, wrapping where an event names more than the line holds. */
+/* Across cases the columns are fixed, so they stand where they stood whatever
+   the rows shown hold: the seq, the time and the record keep to one line, the
+   actor and the operation wrap where a name is longer than their share, and
+   the cases take the width left, wrapping where an event names several. */
+table.events.across { table-layout: fixed; }
+table.events.across th.seq { width: 80px; }
+table.events.across th.time { width: 168px; }
+table.events.across th.actor, table.events.across th.op { width: 22%; }
+table.events.across th.record { width: 184px; }
 table.events.across tr.opens > td { white-space: nowrap; }
+table.events.across tr.opens > td.actor,
+table.events.across tr.opens > td.op { white-space: normal; overflow-wrap: anywhere; }
 table.events.across tr.opens > td.cases { white-space: normal; }
 
 /* ---- instance: the project's facts in Carbon's short row, a line under a
@@ -331,7 +343,10 @@ table.events.across tr.opens > td.cases { white-space: normal; }
 #project-table { max-width: 72ch; }
 #project-table th { height: 32px; }
 #project-table td { padding: 6px 16px 5px; }
-#project-table td:first-child { white-space: nowrap; }
+/* Each row is headed by what it gives, a Body cell on the layer like the
+   value beside it. */
+#project-table tbody th { padding: 6px 16px 5px; border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top; background: var(--layer); font: 400 14px/20px var(--sans); letter-spacing: .16px; }
 .table-wrap + .about { margin: 16px 0 0; }
 .held { margin-top: 8px; max-width: 96ch; color: var(--text-secondary); }
 .held .mono { white-space: nowrap; }

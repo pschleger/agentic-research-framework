@@ -81,7 +81,7 @@ function places(c, ui) {
 
 // ---- the page -----------------------------------------------------------------------
 
-export function render(root, c) {
+export function render(root, c, project, arrived) {
   const ui = choices(c.summary.id);
   know(ui, c.record.events);
   ui.selected = chosen(c, ui);
@@ -151,10 +151,12 @@ export function render(root, c) {
   });
   root.append(page);
   ui.view = view;
-  const arrived = ui.arrived;
+  // Come to (the case's first render, or the shell's arrival at its address),
+  // the page goes to the place the address names.
+  const come = ui.arrived || arrived;
   ui.arrived = false;
   requestAnimationFrame(() => {
-    if (arrived && location.hash) reveal(view, location.hash);
+    if (come && location.hash) reveal(view, location.hash);
     mark();
   });
 }

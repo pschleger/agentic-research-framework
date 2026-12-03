@@ -298,7 +298,9 @@ async function poll() {
   setTimeout(poll, POLL_MS);
 }
 
-// Follow a link to one of the page's own paths without reloading the page.
+// Follow a link to one of the page's own paths without reloading the page. A
+// link to a place on another view (an event on a case's page) arrives at the
+// view with the place in the address, where the view goes to it.
 function follow(event) {
   if (event.defaultPrevented || event.button !== 0 ||
       event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -306,12 +308,13 @@ function follow(event) {
   if (!link || link.target || link.hasAttribute("download")) return;
   const url = new URL(link.href);
   if (url.origin !== location.origin || !match(url.pathname)) return;
-  if (url.hash) {  // a place on a page, as the skip link's: the browser goes there
+  if (url.hash && place(url) === place(location)) {
+    // a place on this view, as the skip link's: the browser goes there
     shownPlace = place(location);
     return;
   }
   event.preventDefault();
-  if (place(url) !== place(location)) history.pushState(null, "", place(url));
+  if (place(url) !== place(location)) history.pushState(null, "", place(url) + url.hash);
   shownPlace = place(url);
   show({ arrived: true });
 }
@@ -325,6 +328,9 @@ shell();
 document.addEventListener("click", follow);
 // A view whose choice changes what it reads asks to be read again.
 document.addEventListener("arf-ui:show", () => show());
+// A view whose choice changed the address in place says so; that address is
+// the one shown from now on.
+document.addEventListener("arf-ui:replaced", () => { shownPlace = place(location); });
 // Going back or forward between places on one page leaves the view as it is.
 let shownPlace = place(location);
 window.addEventListener("popstate", () => {

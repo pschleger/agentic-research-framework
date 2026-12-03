@@ -160,8 +160,9 @@ export function figure(value, label, href) {
 // says it will do.
 const SORTS = { ascending: "arrow-up", descending: "arrow-down", other: "arrow-down", none: "arrows" };
 
-// A data table. Each of `columns` is `{label, num, sort, onSort, id}`: a `num`
-// column is right-aligned and set in tabular figures; a column with `onSort`
+// A data table. Each of `columns` is `{label, num, head, sort, onSort, id}`: a
+// `num` column is right-aligned and set in tabular figures; a `head` column's
+// cells are the headers of their rows; a column with `onSort`
 // has a header that sorts by it when pressed, `sort` being its present order
 // ("ascending", "descending", "other" or "none"). A label may be nodes. Each
 // row is an array of cells, or `{cells, href, button, id, cls}`: `id` and
@@ -184,7 +185,8 @@ export function table(columns, rows, caption, id) {
   for (const row of rows) {
     const cells = Array.isArray(row) ? row : row.cells;
     const tr = el("tr", { id: row.id, class: row.cls }, cells.map((cell, i) =>
-      el("td", { class: columns[i]?.num ? "num" : null }, cell)));
+      el(columns[i]?.head ? "th" : "td",
+         { scope: columns[i]?.head ? "row" : null, class: columns[i]?.num ? "num" : null }, cell)));
     if (row.href || row.button) {
       tr.classList.add("opens");
       whenRowClicked(tr, () => (row.button ?? [...tr.querySelectorAll("a[href]")]

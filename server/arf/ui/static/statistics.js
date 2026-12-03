@@ -1,4 +1,5 @@
-// Statistics: what each pack achieved and cost, with a row for all packs, and
+// Statistics: what each pack achieved and cost, with a row for all packs when
+// there are several, and
 // the tokens of the project's cases by role, as the Cost section of a case
 // gives them. Every figure is the server's; the page only formats them and
 // sums a role's tokens. Hidden cases are left out unless the switch shows them.
@@ -45,11 +46,11 @@ export function render(root, stats, project) {
 }
 
 // One sentence from the total row: the cases and packs counted, the instances
-// verified of the instances run, and the tokens used.
+// covered of the instances run (the overview's word), and the tokens used.
 function lede(packs, all) {
   const done = [];
   if (all.covered !== null && all.instances !== null) {
-    done.push("verified " + number(all.covered) + " of " +
+    done.push("covered " + number(all.covered) + " of " +
               counted(all.instances, "instance", "instances"));
   }
   if (all.tokens !== null) done.push("used " + tokens(all.tokens) + (all.tokens === 1 ? " token" : " tokens"));
@@ -57,19 +58,21 @@ function lede(packs, all) {
     (done.length ? " " + done.join(" and ") : "") + ".";
 }
 
-function verified(row) {
-  return row.covered === null || row.instances === null ? DASH : row.covered + " / " + row.instances;
+function covered(row) {
+  return row.covered === null || row.instances === null ? DASH
+    : number(row.covered) + " / " + number(row.instances);
 }
 
 function packHref(name) {
   return "/?pack=" + encodeURIComponent(name);
 }
 
-// A row's figures after its first cell.
+// A row's figures after its first cell. Agent time without a usage record is
+// a dash, as tokens are.
 function figures(row) {
   return [
-    [number(row.cases), row.running ? el("div", { class: "meta" }, row.running + " running") : null],
-    verified(row), number(row.accepted), number(row.dead_ends), number(row.defects),
+    [number(row.cases), row.running ? el("div", { class: "meta" }, number(row.running) + " running") : null],
+    covered(row), number(row.accepted), number(row.dead_ends), number(row.defects),
     tokens(row.tokens), duration(row.agent_time_s),
     moment(row.first_at, when(row.first_at)), moment(row.last_at, when(row.last_at)),
   ];
@@ -77,7 +80,7 @@ function figures(row) {
 
 function byPack(packs, all) {
   const columns = [
-    { label: "Pack" }, { label: "Cases", num: true }, { label: "Verified", num: true },
+    { label: "Pack" }, { label: "Cases", num: true }, { label: "Covered", num: true },
     { label: "Accepted", num: true }, { label: "Dead ends", num: true },
     { label: "Defects", num: true }, { label: "Tokens", num: true },
     { label: "Agent time", num: true }, { label: "First activity" }, { label: "Last activity" },
@@ -86,9 +89,13 @@ function byPack(packs, all) {
     href: packHref(row.pack),
     cells: [el("a", { class: "row-link", href: packHref(row.pack) }, row.pack), ...figures(row)],
   }));
-  rows.push({ cls: "total", cells: ["All packs", ...figures(all)] });
-  return table(columns, rows, "What each pack achieved and cost, and all packs together",
-               "by-pack-table");
+  // With one pack the total says nothing more; with several it is set apart
+  // from them as a group is.
+  const several = packs.length > 1;
+  if (several) rows.push({ cls: "total", cells: ["All packs", ...figures(all)] });
+  const caption = several ? "What each pack achieved and cost, and all packs together"
+                          : "What the pack achieved and cost";
+  return table(columns, rows, caption, "by-pack-table");
 }
 
 function byRole(roles) {

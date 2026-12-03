@@ -224,6 +224,8 @@ function packFilter(packs, draw) {
     choice.pack = select.value || null;
     const query = choice.pack === null ? "" : `?pack=${encodeURIComponent(choice.pack)}`;
     history.replaceState(history.state, "", location.pathname + query);
+    // The shell learns the address the view now stands at.
+    document.dispatchEvent(new Event("arf-ui:replaced"));
     draw();
   });
   return el("div", { class: "field" },
