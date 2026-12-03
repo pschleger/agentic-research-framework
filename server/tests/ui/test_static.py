@@ -93,6 +93,15 @@ def test_the_activity_page_shares_the_case_pages_events_table():
     assert "This area will hold the event stream" not in (STATIC / "app.js").read_text()
 
 
+def test_the_statistics_page_shows_tables_not_charts_trends_or_money():
+    assert (STATIC / "statistics.js").is_file()
+    assert re.search(r"""\bfrom\s+["']\./statistics\.js["']""", (STATIC / "app.js").read_text())
+    assert "This area will hold tokens" not in (STATIC / "app.js").read_text()
+    text = (STATIC / "statistics.js").read_text()
+    for word in ("chart", "trend", "$"):
+        assert word not in text.lower(), word
+
+
 def test_the_case_page_names_its_six_sections():
     text = (STATIC / "case.js").read_text()
     for name in ("Result", "Evidence", "Path", "Decisions", "Cost", "Record"):

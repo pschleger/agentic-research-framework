@@ -7,10 +7,13 @@ import { DASH, el, figure, icon, moment, number, seconds, strip, table, tag, tok
          duration, when } from "./dom.js";
 import { hiddenSwitch, hiddenTag, showHidden } from "./hidden.js";
 
-// The completed table's choices, kept across re-renders.
+// The completed table's choices, kept across re-renders. The pack chosen is
+// the address's (`/?pack=<name>`) when the overview is arrived at, and the
+// address follows the owner's choice of pack.
 const choice = { pack: null, key: "ended", reversed: false };
 
-export function render(root, cases, project) {
+export function render(root, cases, project, arrived) {
+  if (arrived) choice.pack = new URLSearchParams(location.search).get("pack");
   const { running, completed } = cases;
   root.append(el("header", { class: "page-head" },
     el("h1", {}, project.name),
@@ -219,6 +222,8 @@ function packFilter(packs, draw) {
     packs.map((p) => el("option", { value: p, selected: choice.pack === p }, p)));
   select.addEventListener("change", () => {
     choice.pack = select.value || null;
+    const query = choice.pack === null ? "" : `?pack=${encodeURIComponent(choice.pack)}`;
+    history.replaceState(history.state, "", location.pathname + query);
     draw();
   });
   return el("div", { class: "field" },

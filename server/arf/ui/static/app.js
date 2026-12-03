@@ -7,6 +7,7 @@ import { el, add, ago, duration, icon, rescroll, scrollsOf, seconds } from "./do
 import * as overview from "./overview.js";
 import * as casePage from "./case.js";
 import * as activity from "./activity.js";
+import * as statistics from "./statistics.js";
 
 const POLL_MS = 2000;
 const RECONNECTING = "Reconnecting to the project's record…";
@@ -21,8 +22,9 @@ function later(title, sentence) {
 }
 
 // Each view: the path it answers, its area, its title, how its data is read,
-// how it renders (`render(root, data, project)`) and, for a view of one
-// record, what it says when the record is not there.
+// how it renders (`render(root, data, project, arrived)`, `arrived` saying
+// the address is newly come to, the page's first view included) and, for a
+// view of one record, what it says when the record is not there.
 export const ROUTES = [
   { path: /^\/$/, area: "cases", title: "Cases",
     load: () => api("/api/cases"), render: overview.render },
@@ -33,8 +35,7 @@ export const ROUTES = [
   { path: /^\/activity$/, area: "activity", title: "Activity",
     load: activity.load, render: activity.render },
   { path: /^\/statistics$/, area: "statistics", title: "Statistics",
-    render: later("Statistics", "This area will hold tokens, timing, storage and outcome " +
-      "rates across cases.") },
+    load: statistics.load, render: statistics.render },
   { path: /^\/instance$/, area: "instance", title: "Instance",
     render: later("Instance", "This area will hold the instance's status, the entities " +
       "behind the event log, chain verification and the instance log.") },
@@ -61,9 +62,10 @@ function match(pathname) {
 
 // `failure` is what a request that failed said, `broken` whether a view
 // could not render, `arrived` whether the path is newly come to and no render
-// has yet started it at its top, `said` what the banners last showed.
+// has yet started it at its top, `first` whether no view has rendered yet,
+// `said` what the banners last showed.
 const state = { project: null, lastSeq: null, failure: null, broken: false, arrived: false,
-                shown: 0, said: "" };
+                first: true, shown: 0, said: "" };
 
 const status = el("p", { class: "status mono" });
 const areas = AREAS.map(([area, label, href]) => el("a", { href, "data-area": area }, label));
@@ -246,8 +248,9 @@ async function show({ arrived = false } = {}) {
           el("p", { class: "lede" }, missing ?? `There is nothing at ${location.pathname}.`, " ",
              el("a", { href: "/" }, "See the cases"), "."));
     } else {
-      found.route.render(view, data, project);
+      found.route.render(view, data, project, state.arrived || state.first);
     }
+    state.first = false;
     const focused = focusOf(main);
     const place = state.arrived ? null : placeOf(main);
     const scrolls = state.arrived ? [] : scrollsOf(main);
@@ -309,11 +312,19 @@ function follow(event) {
   if (!link || link.target || link.hasAttribute("download")) return;
   const url = new URL(link.href);
   if (url.origin !== location.origin || !match(url.pathname)) return;
-  if (url.hash) return;  // a place on this page, as the skip link's
+  if (url.hash) {  // a place on a page, as the skip link's: the browser goes there
+    shownPlace = place(location);
+    return;
+  }
   event.preventDefault();
-  if (url.pathname !== location.pathname) history.pushState(null, "", url.pathname);
-  shownPath = url.pathname;
+  if (place(url) !== place(location)) history.pushState(null, "", place(url));
+  shownPlace = place(url);
   show({ arrived: true });
+}
+
+// A view's address: its path and its query, without the place on the page.
+function place(url) {
+  return url.pathname + url.search;
 }
 
 shell();
@@ -321,10 +332,10 @@ document.addEventListener("click", follow);
 // A view whose choice changes what it reads asks to be read again.
 document.addEventListener("arf-ui:show", () => show());
 // Going back or forward between places on one page leaves the view as it is.
-let shownPath = location.pathname;
+let shownPlace = place(location);
 window.addEventListener("popstate", () => {
-  if (location.pathname === shownPath) return;
-  shownPath = location.pathname;
+  if (place(location) === shownPlace) return;
+  shownPlace = place(location);
   show({ arrived: true });
 });
 show().finally(() => setTimeout(poll, POLL_MS));

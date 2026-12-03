@@ -297,6 +297,8 @@ tr.selected { background: var(--layer-selected); outline: 1px solid var(--border
 tr.selected.opens:hover { background: var(--layer-accent-hover); }
 tr.dead { background: var(--background); }
 tr.ready { background: var(--wait-fill); }
+/* A total row names itself in Body strong; its figures stay Mono figure. */
+tr.total > td:first-child { font-weight: 600; }
 tr.at, tr.at.opens:hover { background: var(--highlight); }
 /* On a tinted row the link takes its darker blue, which keeps 4.5:1. */
 tr.selected a, tr.ready a, tr.at a, tr.opens:hover a, tr.opens:hover .ghost { color: var(--link-hover); }

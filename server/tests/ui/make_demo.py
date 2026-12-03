@@ -1,6 +1,6 @@
 """A demo project for the UI's tests, and for looking at the UI by hand:
 
-    uv run --project server python server/tests/ui/make_demo.py [--hidden] <dir> [file|cyoda]
+    uv run --project server python server/tests/ui/make_demo.py [--hidden] [--two-packs] <dir> [file|cyoda]
 """
 import os
 import shutil
@@ -11,7 +11,8 @@ if __name__ == "__main__":  # helpers.py is in the directory above, as under pyt
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from arf.project import Project
-from helpers import COORD, OWNER, W1, author_and_freeze, decided, review_run, toy_run, work
+from helpers import (COORD, OWNER, W1, add_pack, author_and_freeze, decided, review_run, toy_run,
+                     work)
 
 TOY_PACK = Path(__file__).resolve().parents[1] / "fixtures" / "toy-pack"
 
@@ -36,11 +37,13 @@ def hidden_run(svc):
     return run_id
 
 
-def make_demo(root: Path, store: str = "file", hidden: bool = False) -> dict:
+def make_demo(root: Path, store: str = "file", hidden: bool = False,
+              two_packs: bool = False) -> dict:
     """Build a project at `root` on `store` holding three runs: `ended`, `review`
     (open, with reviews and a defect) and `open` (one attempt ready to accept);
-    with `hidden`, a fourth, `hidden`: an ended run the owner has hidden.
-    No process is left running."""
+    with `hidden`, a fourth, `hidden`: an ended run the owner has hidden; with
+    `two_packs`, a second pack, `other-pack`, and `other`: a run of it like
+    `review`. No process is left running."""
     root = Path(root)
     shutil.copytree(TOY_PACK, root / "packs" / "toy-pack")
     chosen = os.environ.get("ARF_STORE")
@@ -53,6 +56,9 @@ def make_demo(root: Path, store: str = "file", hidden: bool = False) -> dict:
             hidden_id = hidden_run(svc) if hidden else None
             review = review_run(svc)
             open_run, _ = verified_run(svc)
+            if two_packs:
+                add_pack(svc, root / "packs", "other-pack")
+                other = review_run(svc, "other-pack")
         finally:
             project.close()
     finally:
@@ -61,13 +67,19 @@ def make_demo(root: Path, store: str = "file", hidden: bool = False) -> dict:
         else:
             os.environ["ARF_STORE"] = chosen
     runs = {"ended": ended, "review": review, "open": open_run}
-    return {**runs, "hidden": hidden_id} if hidden else runs
+    if hidden:
+        runs["hidden"] = hidden_id
+    if two_packs:
+        runs["other"] = other
+    return runs
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    with_hidden = "--hidden" in args
-    args = [a for a in args if a != "--hidden"]
+    flags = {"--hidden", "--two-packs"}
+    given = flags & set(args)
+    args = [a for a in args if a not in flags]
     if not 1 <= len(args) <= 2:
-        sys.exit("usage: make_demo.py [--hidden] <dir> [file|cyoda]")
-    print(make_demo(Path(args[0]), *args[1:2], hidden=with_hidden))
+        sys.exit("usage: make_demo.py [--hidden] [--two-packs] <dir> [file|cyoda]")
+    print(make_demo(Path(args[0]), *args[1:2], hidden="--hidden" in given,
+                    two_packs="--two-packs" in given))
