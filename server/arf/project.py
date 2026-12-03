@@ -210,7 +210,9 @@ class Project:
         names none. Raise GuardError, having changed nothing, when the record
         is kept on a store a removal is not carried out on, when an earlier
         removal is not complete, or when the record has changed since the
-        removal was prepared."""
+        removal was prepared. Once the journal is in place the service is
+        closed for good; if the removal then stops short, the error is raised
+        and opening the record completes it."""
         service = self.service
         if service is None:
             raise GuardError("the project's record is not open; open it and prepare the "
@@ -220,18 +222,31 @@ class Project:
         if replace is None:
             raise GuardError(f"a pack is not removed from a record kept in "
                              f"{'Cyoda' if store == 'cyoda' else store}. Nothing was changed")
-        # Under the service's lock no call changes the record: a call under
-        # way ends first, and one that comes later finds the ledger closed.
-        with service._lock:
-            if os.path.lexists(self.arf / removals.JOURNAL):
+        journal = self.arf / removals.JOURNAL
+        # While the service is held no call changes the record: a call under
+        # way ends first. From the moment the journal is in place, the service
+        # and its ledger are closed for good, and the removal goes on to its
+        # end; a removal that stops short is completed when the record opens.
+        with service.held():
+            if os.path.lexists(journal):
                 raise GuardError(removals.PENDING)
             held = len(service.ledger.export())
             if held != len(removal.events) - 1 + removal.summary["events"]:
                 raise GuardError("the record has changed since this removal was prepared. "
                                  "Nothing was changed; prepare the removal again")
-            removals.write_journal(self.arf, removal, store)
-            service.ledger.close()
-            self.service = None
+            try:
+                removals.write_journal(self.arf, removal, store)
+            except Exception as exc:
+                if not os.path.lexists(journal):
+                    raise
+                log.warning("writing the journal of the removal of pack %r ended in an error "
+                            "once the journal was in place (%s); the removal goes on",
+                            removal.pack, exc)
+            finally:
+                if os.path.lexists(journal):
+                    service.close()
+                    service.ledger.close()
+                    self.service = None
         remaining = removals.complete(self.root, self.arf, replace)
         self._forget_runs(removal.removed.get("Run", []))
         return remaining if remaining is not None else []

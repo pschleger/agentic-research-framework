@@ -378,15 +378,32 @@ def journal_events(arf: Path) -> list[dict]:
 def replace_file_log(arf: Path) -> None:
     """Put the journal's new log in the place of the file store's log,
     `arf/ledger/events.jsonl`: written beside it and synced, moved into
-    place in one step, and the directory synced."""
+    place in one step, and the directory synced. A new log an interruption
+    left beside it is deleted first. When the log already is the new one,
+    nothing more is done; otherwise the journal is checked against it first
+    (see `check_against_log`)."""
     arf = Path(arf)
-    data = (arf / JOURNAL / EVENTS_FILE).read_bytes()
     log_path = arf / "ledger" / "events.jsonl"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, partial = tempfile.mkstemp(dir=log_path.parent, prefix=f".{log_path.name}.")
+    beside = f".{log_path.name}."
+    with os.scandir(log_path.parent) as entries:
+        left = [Path(e.path) for e in entries if e.name.startswith(beside)
+                and not e.is_dir(follow_symlinks=False)]
+    for path in left:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+    journal = pending(arf)
+    if journal is None:
+        raise ValueError(f"no removal's journal is in {arf / JOURNAL}")
+    events = journal_events(arf)
+    stored = _stored_events(log_path)
+    if stored == events:
+        return
+    check_against_log(arf, journal, events, stored)
+    fd, partial = tempfile.mkstemp(dir=log_path.parent, prefix=beside)
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            f.write(b"".join(event_line(e) for e in events))
             f.flush()
             os.fsync(f.fileno())
         os.replace(partial, log_path)
@@ -395,6 +412,41 @@ def replace_file_log(arf: Path) -> None:
             os.unlink(partial)
         raise
     _sync_directory(log_path.parent)
+
+
+def _stored_events(log_path: Path) -> list[dict]:
+    """The events of the file store's log, complete lines only."""
+    try:
+        data = log_path.read_bytes()
+    except FileNotFoundError:
+        return []
+    try:
+        return [json.loads(line) for line in data.split(b"\n")[:-1] if line.strip()]
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"the record's log {log_path} cannot be read: {exc}") from exc
+
+
+def check_against_log(arf: Path, journal: dict, events: list[dict], stored: list[dict]) -> None:
+    """Raise ValueError, naming the journal, unless the journal's new log
+    `events` was made from the stored log `stored`: its events before
+    `first_changed` are the stored ones, and every later event but the last
+    is a stored event, apart from `seq` and `prev`, in the stored order."""
+    def bare(event: dict) -> dict:
+        return {k: v for k, v in event.items() if k not in ("seq", "prev")}
+
+    where = Path(arf) / JOURNAL
+    first = journal["first_changed"]
+    if not 1 <= first <= len(events) or first - 1 > len(stored) or (
+            events[:first - 1] != stored[:first - 1]):
+        raise ValueError(f"the removal's journal in {where} does not match the record's log: "
+                         f"its events before seq {first} are not the log's")
+    later = iter(bare(event) for event in stored[first - 1:])
+    for event in events[first - 1:-1]:
+        wanted = bare(event)
+        if not any(found == wanted for found in later):
+            raise ValueError(f"the removal's journal in {where} does not match the record's "
+                             f"log: its event {event.get('seq')} is not one of the log's, in "
+                             "the log's order")
 
 
 def delete_files(root: Path, journal: dict, keep: Iterable[str] = ()) -> list[str]:
@@ -408,10 +460,12 @@ def delete_files(root: Path, journal: dict, keep: Iterable[str] = ()) -> list[st
     is in `keep` is not deleted; an artifact directory it empties goes."""
     root = Path(root)
     arf = root / ".arf"
-    remaining = []
+    remaining, parents = [], {}
     for given in journal["paths"]:
         if not _named_by(journal, given) or not _delete(root, root / given):
             remaining.append(given)
+        else:
+            parents[(root / given).parent] = None
     keep = set(keep)
     for sha in journal["artifacts"]:
         if sha in keep:
@@ -421,9 +475,14 @@ def delete_files(root: Path, journal: dict, keep: Iterable[str] = ()) -> list[st
             remaining.append(path.relative_to(root).as_posix() if path is not None else sha)
             continue
         folder = path.parent
+        parents[folder] = parents[folder.parent] = None
         if _unsafe(root, folder) is None:
             with contextlib.suppress(OSError):
                 os.rmdir(folder)  # only when it is empty
+    # What was deleted stays deleted before the journal goes.
+    for parent in parents:
+        if parent.is_dir() and _unsafe(root, parent) is None:
+            _sync_directory(parent)
     return remaining
 
 
@@ -436,7 +495,8 @@ def complete(root: Path, arf: Path,
     no removal is pending. Raise ValueError or ChainError, having changed
     nothing, when the new log does not verify, does not end in the removal
     of the journal's pack, does not replay, or holds a record the journal
-    names as removed."""
+    names as removed; `replace_log` refuses, the same way, a new log that was
+    not made from the stored one (see `check_against_log`)."""
     root, arf = Path(root), Path(arf)
     journal = pending(arf)
     if journal is None:
@@ -455,13 +515,18 @@ def complete(root: Path, arf: Path,
 
 
 def _clear_leftovers(arf: Path) -> None:
-    """Delete the directories a journal was written in or moved aside to, and
-    that an interruption left behind: `arf/.removal-*`, links left alone."""
+    """Delete what an interruption left behind under `arf/.removal-*`: the
+    directories a journal was written in or moved aside to, and anything
+    else by that name, a link itself and never what it points to."""
     with os.scandir(arf) as entries:
-        leftovers = [Path(e.path) for e in entries
-                     if e.name.startswith(LEFTOVER) and e.is_dir(follow_symlinks=False)]
-    for leftover in leftovers:
-        shutil.rmtree(leftover, ignore_errors=True)
+        leftovers = [(Path(e.path), e.is_dir(follow_symlinks=False)) for e in entries
+                     if e.name.startswith(LEFTOVER)]
+    for leftover, directory in leftovers:
+        if directory:
+            shutil.rmtree(leftover, ignore_errors=True)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(leftover)
 
 
 def _checked(journal: dict, events: list[dict]) -> MemoryLedger:

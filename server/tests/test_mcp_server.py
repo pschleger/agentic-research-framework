@@ -14,7 +14,8 @@ from pathlib import Path
 
 from arf.cyoda.process import process_info
 from arf.mcp_server import Session
-from arf.project import Project
+from arf.ledger import GuardError
+from arf.project import Project, StoreUnavailable
 from arf.tools import TOOLS
 
 from helpers import (MAIN, StdioServer, arf_mcp, decided, needs_cyoda, path_without_cyoda,
@@ -382,6 +383,7 @@ async def test_remove_pack_through_the_session(project, path):
                               decision=decided("remove the pack"))
         status = await ledger.ok("status")
         runs = await ledger.ok("query", kind="Run", fields=["id"])
+        decisions = await ledger.ok("query", kind="Decision", fields=["id"])
     log = [json.loads(line) for line in
            (project / ".arf" / "ledger" / "events.jsonl").read_text().splitlines()]
     assert out == {"pack": "toy-pack", "removed": log[-1]["removed"], "remaining_paths": [],
@@ -390,6 +392,7 @@ async def test_remove_pack_through_the_session(project, path):
     assert status["open_runs"] == [] and status["packs"] == []
     assert status["attached_run"] is None and status["last_run"] is None
     assert runs == [] and not (project / "packs" / "toy-pack").exists()
+    assert decisions == []  # the decision is in the removal event, not in a record
 
 
 def test_a_session_attached_to_a_removed_run_is_attached_to_none(project, monkeypatch):
@@ -465,6 +468,73 @@ def test_a_session_on_another_run_is_recorded_after_a_removal(project, monkeypat
     finally:
         p.close()
     assert message["run_id"] == kept
+
+
+def ended_toy_run(session):
+    run_id = session.call("start_run", {"pack": "toy-pack", "tier": "smoke",
+                                        "mode": "autonomous", "decision": decided(),
+                                        "_actor": MAIN})["run_id"]
+    session.call("end_run", {"run_id": run_id, "decision": decided("end it"), "_actor": MAIN})
+    return run_id
+
+
+REMOVE_TOY = {"pack": "toy-pack", "also": [], "decision": decided("remove the pack"),
+              "_actor": MAIN}
+
+
+def test_a_removal_that_fails_once_its_journal_exists_detaches_the_sessions(project,
+                                                                            monkeypatch):
+    """The journal is in place when the call fails: the record is closed, the
+    sessions on the removed run are attached to none, and the next call
+    completes the removal."""
+    from arf import removal
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project))
+    try:
+        run_id = ended_toy_run(session)
+        stale = session.project.service
+        real = removal.delete_files
+
+        def fails(*args, **kwargs):
+            raise OSError(5, "Input/output error")
+        monkeypatch.setattr(removal, "delete_files", fails)
+        with pytest.raises(OSError):
+            session.call("remove_pack", dict(REMOVE_TOY))
+        monkeypatch.setattr(removal, "delete_files", real)
+        assert session.attached == {} and session.project.service is None
+        with pytest.raises(GuardError, match="Call again"):
+            stale.log_message(run_id, "owner", "coordinator", b"too late")
+        assert session.call("status", {"_actor": MAIN})["open_runs"] == []
+        assert session.call("query", {"kind": "Run", "fields": ["id"], "_actor": MAIN}) == []
+    finally:
+        session.close()
+    assert not (project / "packs" / "toy-pack").exists()
+    assert not (project / ".arf" / "removal").exists()
+
+
+def test_a_record_that_does_not_reopen_after_a_removal_says_the_pack_was_removed(
+        project, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project))
+    try:
+        ended_toy_run(session)
+        real, failed = Project.open, []
+
+        def fails_once(self):
+            if self.service is None and not failed:
+                failed.append(True)
+                raise StoreUnavailable("the disk is not answering")
+            return real(self)
+        monkeypatch.setattr(Project, "open", fails_once)
+        with pytest.raises(StoreUnavailable) as refused:
+            session.call("remove_pack", dict(REMOVE_TOY))
+        text = str(refused.value)
+        assert "toy-pack was removed" in text and "could not be opened again" in text
+        assert "the disk is not answering" in text
+        status = session.call("status", {"_actor": MAIN})
+        assert status["open_runs"] == [] and status["packs"] == []
+    finally:
+        session.close()
 
 
 def test_help_starts_no_server(project):

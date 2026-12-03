@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from . import figures, removal
 from .holdings import artifact_hashes
@@ -43,6 +43,10 @@ REFEREE_ARTIFACT_KINDS = ("candidate", "check_output")
 # and the trace and reproduction of a defect filed against it.
 WORKER_ARTIFACT_KINDS = ("candidate", "check_output", "self_check_output", "blocker",
                          "defect_trace", "reproduce_output")
+
+# Why a call on a closed service is refused.
+CLOSED = ("the record this call reached has been closed and is opened again for the next call; "
+          "nothing was changed. Call again")
 
 RELATIONS = ("special_case", "weaker_claim", "generalization", "related_question")
 
@@ -74,6 +78,7 @@ def tool(*roles: str, changes: str | None = None) -> Callable:
                 role = getattr(actor, "role", None)
                 raise GuardError(f"{method.__name__} is not a tool for role {role!r}")
             with self._lock:
+                self._still_serving()
                 if changes is not None:
                     try:
                         named = signature.bind_partial(self, actor, *args, **kwargs).arguments
@@ -135,6 +140,25 @@ class LedgerService:
         self.project_dir = project_dir
         self.check_timeout = 600.0
         self._lock = threading.RLock()
+        self._closed = False
+
+    # ---- closing ------------------------------------------------------
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        """Hold the service: no call runs on it until the block ends, and a
+        call under way ends first. Not a tool."""
+        with self._lock:
+            yield
+
+    def close(self) -> None:
+        """Close the service for good: every later call is refused with
+        GuardError and changes nothing. The project closes it when the record
+        is replaced under it. Not a tool."""
+        with self._lock:
+            self._closed = True
+
+    def _still_serving(self) -> None:
+        _require(not self._closed, CLOSED)
 
     # ---- lookups ------------------------------------------------------
     def pack(self, name: str) -> Pack:
@@ -169,10 +193,11 @@ class LedgerService:
         change: the run it names, or the run of the attempt or branch target
         it names. None for a tool that changes no run's record, and when the
         arguments name no open run."""
-        argument = CHANGES.get(tool)
-        if argument is None or not isinstance(args.get(argument), str):
-            return None
         with self._lock:
+            self._still_serving()
+            argument = CHANGES.get(tool)
+            if argument is None or not isinstance(args.get(argument), str):
+                return None
             run = self._run_concerned(argument, args[argument])
         return run["id"] if run is not None and run["state"] == "open" else None
 
@@ -480,6 +505,7 @@ class LedgerService:
     def open_runs(self) -> list[dict]:
         """The runs the owner has not ended. Not a tool."""
         with self._lock:
+            self._still_serving()
             return [{"id": r["id"], "pack": r["pack"], "tier": r["tier"], "mode": r["mode"]}
                     for r in self.ledger.query("Run") if r["state"] == "open"]
 
@@ -708,6 +734,7 @@ class LedgerService:
         An expired attempt takes no candidate. Not a tool: the entry point that
         serves the tools calls it."""
         with self._lock:
+            self._still_serving()
             now = self.clock()
             due = [a["id"] for a in self.ledger.query("Attempt", state="open")
                    if a.get("expires_at") is not None and a["expires_at"] <= now]
@@ -1093,6 +1120,7 @@ class LedgerService:
     # ---- service internals --------------------------------------------
     def log_message(self, run_id: str, sender: str, recipient: str, content: bytes) -> str:
         with self._lock:
+            self._still_serving()
             digest = self.ledger.put_artifact(content)
             return self.ledger.create("Message", {
                 "run_id": run_id, "sender": sender, "recipient": recipient,
@@ -1104,6 +1132,7 @@ class LedgerService:
         """Record usage read from a transcript: the tokens of the API messages
         `message_ids`, which the record names so that none is counted again."""
         with self._lock:
+            self._still_serving()
             return self.ledger.create("Usage", {
                 "run_id": run_id, "agent_id": agent_id, "role": role, "tokens": tokens,
                 "wall_clock_s": wall_clock_s, "attempt_id": attempt_id,
@@ -1116,6 +1145,7 @@ class LedgerService:
         filters = {"transcript": transcript} if run_id is None else {
             "transcript": transcript, "run_id": run_id}
         with self._lock:
+            self._still_serving()
             counted = {message for usage in self.ledger.query("Usage", **filters)
                        for message in usage.get("message_ids") or ()}
             return counted | self.ledger.counted(transcript) if run_id is None else counted
@@ -1123,6 +1153,7 @@ class LedgerService:
     def run_is_open(self, run_id: str) -> bool:
         """Whether `run_id` names a run the owner has not ended. Not a tool."""
         with self._lock:
+            self._still_serving()
             try:
                 return self.ledger.get("Run", run_id)["state"] == "open"
             except KeyError:

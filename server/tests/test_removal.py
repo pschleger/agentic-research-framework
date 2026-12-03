@@ -11,7 +11,7 @@ from arf import holdings, removal
 from arf.ledger import FileLedger
 from arf.ledger.eventstore import MemoryLedger, verify_chain
 from arf.ledger.interface import KINDS, GuardError
-from arf.project import Project
+from arf.project import Project, StoreUnavailable
 from arf.registry import PackRegistry
 from arf.service import LedgerService
 from arf.ui import areas
@@ -669,11 +669,14 @@ def test_a_journal_path_of_another_shape_is_not_deleted(project_with_two_packs, 
     victim = tmp_path / "victim"
     victim.mkdir()
     (victim / "keep.txt").write_text("keep")
+    (victim / target).mkdir()
+    (victim / target / "keep.txt").write_text("keep")
     for made in (f"runs/{other}", "checkers", f"a/b/{target}"):
         (root / made).mkdir(parents=True, exist_ok=True)
+    (root / "linked").symlink_to(victim)  # a parent that is a link
     hostile = [str(victim), "../victim", f"packs/{OTHER}", f"runs/{other}", "checkers",
                f"packs/{TOY}/../{OTHER}", f"a/b/{target}", ".arf/ledger", f"packs/{target}",
-               f"runs/{target}", ""]
+               f"runs/{target}", "", ".", ".arf", "runs", "packs", f"linked/{target}"]
     journal_path = arf / "removal" / "journal.json"
     journal = json.loads(journal_path.read_text())
     journal["paths"] += hostile
@@ -682,8 +685,11 @@ def test_a_journal_path_of_another_shape_is_not_deleted(project_with_two_packs, 
     remaining = removal.complete(root, arf, replace_file(arf))
     assert sorted(remaining) == sorted(hostile + ["../../x"])
     assert (victim / "keep.txt").read_text() == "keep"
-    for kept in (f"packs/{OTHER}", f"runs/{other}", "checkers", f"a/b/{target}", ".arf/ledger"):
+    assert (victim / target / "keep.txt").read_text() == "keep"
+    for kept in (f"packs/{OTHER}", f"runs/{other}", "checkers", f"a/b/{target}", ".arf/ledger",
+                 ".arf", "runs", "packs"):
         assert (root / kept).is_dir(), kept
+    assert (root / "linked").is_symlink()
     assert holdings.artifact_path(arf, SEVEN).is_file()
     assert not os.path.lexists(root / "packs" / TOY)
 
@@ -784,3 +790,171 @@ def test_a_journal_moved_aside_is_a_removal_done(project_with_two_packs):
     removal.write_journal(arf, prepared(project, OTHER), "file")
     assert not os.path.lexists(arf / ".removal-done")
     assert sorted(p.name for p in arf.iterdir() if p.name.startswith(".removal")) == []
+
+
+
+# ---- once the journal exists ---------------------------------------------------
+
+def failing_once(monkeypatch, arf):
+    """Make the next sync of `arf` itself fail, as a disk might."""
+    real, failed = removal._sync_directory, []
+
+    def sync(path):
+        if os.fspath(path) == os.fspath(arf) and not failed:
+            failed.append(path)
+            raise OSError(5, "Input/output error")
+        real(path)
+    monkeypatch.setattr(removal, "_sync_directory", sync)
+    return failed
+
+
+def test_a_failure_after_the_journal_is_in_place_closes_the_record_and_completes(
+        project_with_two_packs, monkeypatch):
+    project, other = project_with_two_packs
+    arf = project.arf
+    stale = project.service
+    before = holdings.pack_records(stale.ledger, OTHER)
+    done = prepared(project)
+    failed = failing_once(monkeypatch, arf)
+    assert project.remove(done) == []
+    assert failed and project.service is None
+    with pytest.raises(GuardError, match="Call again"):
+        stale.log_message(other, "owner", "coordinator", b"after the failure")
+    assert read_log(arf) == done.events
+    svc = project.open()
+    for kind in KINDS:
+        assert by_id(holdings.pack_records(svc.ledger, OTHER)[kind]) == by_id(before[kind])
+    project.close()
+    assert_done(project, done)
+
+
+def test_a_completion_that_fails_leaves_the_record_closed_until_it_is_opened(
+        project_with_two_packs, monkeypatch):
+    project, other = project_with_two_packs
+    root, arf = project.root, project.arf
+    stale = project.service
+    done = prepared(project)
+    real = removal.delete_files
+
+    def fails(*args, **kwargs):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(removal, "delete_files", fails)
+    with pytest.raises(OSError):
+        project.remove(done)
+    monkeypatch.setattr(removal, "delete_files", real)
+    assert project.service is None and removal.pending(arf) is not None
+    with pytest.raises(GuardError, match="Call again"):
+        stale.log_message(other, "owner", "coordinator", b"after the failure")
+    assert (root / "packs" / TOY).is_dir()
+    project.close()
+    assert_done(project, done)
+
+
+def test_a_stale_service_is_refused_and_creates_nothing(project_with_two_packs):
+    project, other = project_with_two_packs
+    root = project.root
+    stale = project.service
+    run_id = holdings.pack_records(stale.ledger, TOY)["Run"][0]["id"]
+    done = prepared(project)
+    project.remove(done)
+    listing = sorted(str(p) for p in root.rglob("*"))
+    for call in (lambda: stale.export(COORD, run_id, root / "runs" / run_id / "export"),
+                 lambda: stale.run_state(COORD, other),
+                 lambda: stale.log_message(other, "owner", "coordinator", b"too late"),
+                 lambda: stale.record_usage(other, "worker-1", "worker", {"input": 1}, 1.0),
+                 lambda: stale.counted_messages("t1"), stale.open_runs, stale.expire_due,
+                 lambda: stale.run_is_open(other),
+                 lambda: stale.open_run_changed("open_attempt", {"run_id": other})):
+        with pytest.raises(GuardError, match="Call again"):
+            call()
+    assert sorted(str(p) for p in root.rglob("*")) == listing
+    assert not os.path.lexists(root / "runs" / run_id)
+    assert read_log(project.arf) == done.events
+
+
+def test_leftovers_of_any_kind_do_not_stop_a_removal(project_with_two_packs, tmp_path):
+    project, _ = project_with_two_packs
+    arf = project.arf
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    project.close()
+    (tmp_path / "elsewhere").write_text("keep")
+    (arf / ".removal-done").write_text("a file")
+    (arf / ".removal-link").symlink_to(tmp_path / "elsewhere")
+    assert_done(project, done)
+    assert not os.path.lexists(arf / ".removal-done")
+    assert not os.path.lexists(arf / ".removal-link")
+    assert (tmp_path / "elsewhere").read_text() == "keep"
+
+
+def test_an_interruption_before_the_journal_is_in_place_leaves_the_record(
+        project_with_two_packs):
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    old = read_log(arf)
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    # The process stopped before the journal's directory was moved into place.
+    os.rename(arf / "removal", arf / ".removal-k3x9q1")
+    project.close()
+    reopened = Project(root)
+    try:
+        assert reopened.open().ledger.export() == old
+        assert removal.plan(reopened.service.ledger, root, TOY)["refusals"] == []
+        again = reopened.service.remove_pack(OWNER, TOY, [], decided("remove the pack"))
+        assert reopened.remove(again) == []
+    finally:
+        reopened.close()
+    assert not [p for p in arf.iterdir() if p.name.startswith(".removal")]
+    assert (root / "packs" / OTHER).is_dir() and not os.path.lexists(root / "packs" / TOY)
+
+
+def test_a_new_log_left_beside_the_log_is_cleared(project_with_two_packs):
+    project, _ = project_with_two_packs
+    arf = project.arf
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    project.close()
+    # The process stopped after writing the new log beside the old, before the move.
+    beside = arf / "ledger" / ".events.jsonl.q8w2e5"
+    beside.write_bytes((arf / "removal" / "events.jsonl").read_bytes())
+    assert_done(project, done)
+    assert not os.path.lexists(beside)
+    assert sorted(p.name for p in (arf / "ledger").iterdir()) == ["events.jsonl"]
+
+
+def rewrite_journal_events(arf, change):
+    """Change the journal's new log with `change(events)` and chain it again."""
+    path = arf / "removal" / "events.jsonl"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    change(events)
+    path.write_text("".join(json.dumps(e, sort_keys=True) + "\n"
+                            for e in removal._chained(events)))
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_a_journal_whose_kept_event_differs_from_the_log_is_refused(project_with_two_packs,
+                                                                     where):
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    # The other pack's first event comes after the toy pack's first.
+    for run in project.service.ledger.query("Run", pack=OTHER, state="open"):
+        end(project.service, run["id"])
+    done = prepared(project, OTHER)
+    assert done.first_changed > 2 and len(done.events) > done.first_changed + 1
+    removal.write_journal(arf, done, "file")
+    project.close()
+    old = read_log(arf)
+    # The last event kept as it was, or a later kept event, made to differ.
+    position = done.first_changed - 2 if where == "before" else done.first_changed
+
+    def alter(events):
+        events[position]["at"] = "2001-01-01T00:00:00Z"
+    rewrite_journal_events(arf, alter)
+    listing = sorted(str(p) for p in root.rglob("*"))
+    with pytest.raises(ValueError, match="removal"):
+        removal.complete(root, arf, replace_file(arf))
+    assert read_log(arf) == old
+    assert sorted(str(p) for p in root.rglob("*")) == listing
+    with pytest.raises(StoreUnavailable, match="does not match"):
+        Project(root).open()

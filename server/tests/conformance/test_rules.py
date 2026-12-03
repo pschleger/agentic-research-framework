@@ -44,7 +44,7 @@ def test_tool_table_matches_the_service():
     # Everything else public takes no actor: lookups and the service's own writes.
     assert public - set(ENTITLED) == {"pack", "log_message", "record_usage",
                                       "counted_messages", "open_runs", "expire_due",
-                                      "run_is_open", "open_run_changed"}
+                                      "run_is_open", "open_run_changed", "held", "close"}
 
 
 # The main session's stamp and a stamp for each of the plugin's agent types.

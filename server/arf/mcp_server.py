@@ -160,7 +160,9 @@ class Session:
     def _remove(self, removal: Removal) -> list[str]:
         """Carry `removal` out on the project, attach to no run every session
         attached to a removed run, and open the record again. Return the
-        paths that remain."""
+        paths that remain. When the record does not open again, say that the
+        pack was removed and why the record did not open; the next call opens
+        it."""
         with self._opening:
             opened = self.project.service
             try:
@@ -170,7 +172,14 @@ class Session:
                     gone = set(removal.removed.get("Run", ()))
                     for session_id in [s for s, run in self.attached.items() if run in gone]:
                         del self.attached[session_id]
-            self.project.open()
+            try:
+                self.project.open()
+            except Exception as exc:
+                left = (f"; these paths could not be deleted and remain: {', '.join(remaining)}"
+                        if remaining else "")
+                raise StoreUnavailable(
+                    f"pack {removal.pack} was removed{left}. The record could not be opened "
+                    f"again afterwards: {exc}. The next call opens it again") from exc
             return remaining
 
     def call(self, name: str, given: dict[str, Any]) -> Any:
