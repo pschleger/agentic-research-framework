@@ -4,8 +4,13 @@ prepared in full, and carrying it out.
 What belongs to a pack, and where its files are, is `holdings`' to say. A
 removal also offers, as candidates the owner may confirm, the working
 directories named exactly after one of the pack's run or target IDs, one or
-two levels below the project root, outside `runs/`, `packs/` and `.arf/`; a
-symbolic link is neither a candidate nor followed to find one.
+two levels below the project root, outside `runs/`, `packs/` and `.arf/`
+(whatever the case of their letters); a symbolic link is neither a candidate
+nor followed to find one. A removal is refused when a directory it would
+delete is the same file-system object as the source or the copies of
+another pack or the directory of a remaining run, compared by device and
+inode, not by name; and when another pack's name differs from the pack's
+only in the case of its letters.
 
 A removal is carried out through its journal, `.arf/removal/`:
 
@@ -163,6 +168,19 @@ def _assess(ledger, root: Path, pack: str, also: list,
         reason = _unsafe(root, path)
         if reason:
             reasons.append(reason)
+    others = sorted((set(holdings.pack_names(ledger)) | _names(root / "packs")
+                     | _names(arf / "packs")) - {pack})
+    for other in others:
+        if other.casefold() == pack.casefold():
+            reasons.append(f"pack {other!r} differs from {pack!r} only in the case of its "
+                           "letters, so on a file system that ignores case they have the same "
+                           "directories")
+    stays = _staying(root, others, remaining["Run"])
+    for path in [path for path, _ in on_disk] + [root / entry for entry in confirmed]:
+        same = stays.get(_identity(path))
+        if same is not None:
+            reasons.append(f"{_relative(root, path)} is the same directory as {same}, "
+                           "which stays")
     new = None
     if known:
         taken = {e["seq"] for e in pack_events}
@@ -236,13 +254,52 @@ def _ended(events: list[dict]) -> dict[str, str]:
             and (e.get("data") or {}).get("state") == "ended"}
 
 
+def _names(path: Path) -> set[str]:
+    """The names of the directories directly in `path`, links left out."""
+    return {entry.name for entry in _directories(path)}
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """The file-system object at `path`, a link itself and not what it points
+    to, by its device and inode; None when nothing is there."""
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _staying(root: Path, others: list[str], runs: list[dict]) -> dict[tuple[int, int], str]:
+    """What stays on disk, by file-system object: the source and the copies
+    of each pack of `others`, and the directory of each run of `runs`, each
+    named with what it belongs to."""
+    stays: dict[tuple[int, int], str] = {}
+    for other in others:
+        where = holdings.paths(root, other, [])
+        for path in (where["source"], where["copies"]):
+            if path is not None:
+                stays.setdefault(_identity(path), f"{_relative(root, path)}, of pack {other!r}")
+    for run in runs:
+        path = holdings.paths(root, run["pack"], [run["id"]])["runs"].get(run["id"])
+        if path is not None:
+            stays.setdefault(_identity(path), f"{_relative(root, path)}, of run {run['id']}")
+    stays.pop(None, None)
+    return stays
+
+
+def _not_searched(name: str) -> bool:
+    """Whether `name` is a top-level directory no candidate is looked for in,
+    in the case of any of its letters."""
+    return name.casefold() in {kept.casefold() for kept in NOT_SEARCHED}
+
+
 def _candidates(root: Path, ids: set[str]) -> list[str]:
     """The working directories named after one of `ids`, relative to `root`."""
     found = []
     if not ids:
         return found
     for first in _directories(root):
-        if first.name in NOT_SEARCHED:
+        if _not_searched(first.name):
             continue
         if first.name in ids:
             found.append(first.name)
@@ -611,7 +668,7 @@ def _named_by(journal: dict, given: str) -> bool:
     if given in fixed:
         return True
     ids = set(runs) | set(journal["removed"].get("Target", []))
-    return len(parts) <= 2 and parts[0] not in NOT_SEARCHED and parts[-1] in ids
+    return len(parts) <= 2 and not _not_searched(parts[0]) and parts[-1] in ids
 
 
 def _is_id(kind: str, record_id: str) -> bool:

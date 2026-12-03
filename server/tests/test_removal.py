@@ -17,8 +17,8 @@ from arf.service import LedgerService
 from arf.ui import areas
 from arf.ui.record import Record
 from arf.ui.source import UiProject
-from helpers import (COORD, OTHER, OWNER, TOY, W1, W2, add_pack, decided, end, review_run, toy_run,
-                     two_packs, work)
+from helpers import (COORD, OTHER, OWNER, TOY, W1, W2, add_pack, decided, end, frozen_run,
+                     reregister, review_run, submitted, toy_run, two_packs, work)
 
 SEVEN = hashlib.sha256(b"7").hexdigest()
 
@@ -263,6 +263,101 @@ def test_a_path_reached_through_a_link_is_refused(svc, tmp_path):
     (root / "runs").symlink_to(root / "kept")
     (reason,) = removal.plan(svc.ledger, root, TOY)["refusals"]
     assert reason == f"runs/{run_id} is reached through a symbolic link"
+
+
+def renamed_by_case(svc):
+    """A pack `Other-pack` that ran and ended, then renamed by the case of its
+    letters to `other-pack` and run again; on a file system that ignores
+    case, the two names reach the same directories."""
+    packs = root_of(svc) / "packs"
+    add_pack(svc, packs, "Other-pack")
+    end(svc, frozen_run(svc, pack="Other-pack")["run_id"])
+    os.rename(packs / "Other-pack", packs / "renaming")
+    os.rename(packs / "renaming", packs / "other-pack")
+    manifest = packs / "other-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace('name = "Other-pack"',
+                                                     'name = "other-pack"'))
+    reregister(svc, packs, "other-pack")
+    run = frozen_run(svc, pack="other-pack")
+    submitted(svc, run, b"7")
+    end(svc, run["run_id"])
+    return run["run_id"]
+
+
+def test_a_pack_differing_from_another_only_in_case_is_refused(svc):
+    renamed_by_case(svc)
+    root = root_of(svc)
+    listing = sorted(str(p) for p in root.rglob("*"))
+    got = removal.plan(svc.ledger, root, "Other-pack")
+    by_name = ("pack 'other-pack' differs from 'Other-pack' only in the case of its letters, "
+               "so on a file system that ignores case they have the same directories")
+    assert by_name in got["refusals"]
+    if (root / "packs" / "OTHER-PACK").is_dir():  # this file system ignores case
+        assert ("packs/Other-pack is the same directory as packs/other-pack, of pack "
+                "'other-pack', which stays") in got["refusals"]
+        assert ".arf/packs/Other-pack is the same directory as .arf/packs/other-pack, of pack "\
+               "'other-pack', which stays" in got["refusals"]
+    with pytest.raises(GuardError) as refused:
+        prepare(svc, pack="Other-pack")
+    assert str(refused.value) == "; ".join(got["refusals"])
+    # The other way round, the same.
+    assert ("pack 'Other-pack' differs from 'other-pack' only in the case of its letters, so on "
+            "a file system that ignores case they have the same directories"
+            in removal.plan(svc.ledger, root, "other-pack")["refusals"])
+    assert sorted(str(p) for p in root.rglob("*")) == listing
+    assert (root / "packs" / "other-pack" / "pack.toml").is_file()
+    assert (root / ".arf" / "packs" / "other-pack").is_dir()
+
+
+def test_a_path_that_is_the_same_directory_as_one_that_stays_is_refused(svc, monkeypatch):
+    """Compared by what the file system holds, not by name: here a file
+    system that gives one directory under two names is stood in for."""
+    other = two_packs(svc)
+    root = root_of(svc)
+    toy = holdings.pack_records(svc.ledger, TOY)
+    run_id, target = toy["Run"][0]["id"], toy["Target"][0]["id"]
+    (root / "checkers" / target).mkdir(parents=True)
+    for run in (run_id, other):
+        (root / "runs" / run).mkdir(parents=True)
+    aliases = {root / "packs" / TOY: root / "packs" / OTHER,
+               root / "runs" / run_id: root / "runs" / other,
+               root / "checkers" / target: root / ".arf" / "packs" / OTHER}
+    real = removal._identity
+    monkeypatch.setattr(removal, "_identity", lambda path: real(aliases.get(path, path)))
+    got = removal.plan(svc.ledger, root, TOY)
+    assert got["refusals"] == [
+        f"packs/{TOY} is the same directory as packs/{OTHER}, of pack {OTHER!r}, which stays",
+        f"runs/{run_id} is the same directory as runs/{other}, of run {other}, which stays"]
+    assert f"checkers/{target}" in got["candidates"]
+    with pytest.raises(GuardError) as refused:
+        prepare(svc, also=[f"checkers/{target}"])
+    assert str(refused.value) == "; ".join(got["refusals"] + [
+        f"checkers/{target} is the same directory as .arf/packs/{OTHER}, of pack {OTHER!r}, "
+        "which stays"])
+
+
+def test_the_top_level_directories_not_searched_are_named_in_any_case(svc):
+    two_packs(svc)
+    root = root_of(svc)
+    toy = holdings.pack_records(svc.ledger, TOY)
+    run_id, target = toy["Run"][0]["id"], toy["Target"][0]["id"]
+    # Another pack named like a removed run, and `packs/` stored as `Packs/`.
+    add_pack(svc, root / "packs", run_id)
+    os.rename(root / "packs", root / "Packs")
+    for made in (f"Runs/{run_id}", f".ARF/{target}", f"RUNS/{target}", f"checkers/{target}"):
+        (root / made).mkdir(parents=True)
+    got = removal.plan(svc.ledger, root, TOY)
+    assert got["candidates"] == [f"checkers/{target}"]
+    with pytest.raises(GuardError, match="not one of the candidate"):
+        prepare(svc, also=[f"Packs/{run_id}"])
+    # Nor does a journal that names them have them deleted.
+    named = [f"Packs/{run_id}", f"Runs/{run_id}", f".ARF/{target}", f"RUNS/{target}"]
+    journal = {"pack": TOY, "removed": {"Run": [run_id], "Target": [target]}, "paths": named,
+               "artifacts": []}
+    assert removal.delete_files(root, journal) == named
+    assert (root / "Packs" / run_id / "pack.toml").is_file()
+    for made in named[1:]:
+        assert (root / made).is_dir(), made
 
 
 def test_an_unknown_pack_is_refused(svc):
