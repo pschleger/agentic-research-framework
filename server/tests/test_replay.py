@@ -15,7 +15,7 @@ from arf.cyoda.ledger import CyodaLedger
 from arf.ledger import ChainError, FileLedger
 from arf.ledger.eventstore import event_hash
 from arf.project import Project
-from arf.replay import ExportRefused, main, replay
+from arf.replay import ExportRefused, load_export, main, replay
 from arf.service import LedgerService
 
 from helpers import (COORD, OWNER, W1, W2, W3, decided, even_drafts, freeze_toy, frozen_run,
@@ -140,6 +140,15 @@ def test_header_names_an_ended_run_with_its_score(project, tmp_path, capsys):
     assert capsys.readouterr().out.splitlines()[0] == (
         f"Run {run_id}, pack toy-pack, tier smoke: ended, final score 6 covering 1 of 2 "
         "instances")
+
+
+def test_a_hidden_run_replays_as_hidden(project, tmp_path):
+    svc = project.open()
+    run_id = recorded_run(svc)
+    svc.end_run(OWNER, run_id, decided("end the run"))
+    svc.set_hidden(OWNER, run_id, True, decided("hide the run"))
+    svc.export(COORD, run_id, tmp_path / "export")
+    assert load_export(tmp_path / "export").run["hidden"] is True
 
 
 def test_run_without_checks_says_so(project, tmp_path, capsys):

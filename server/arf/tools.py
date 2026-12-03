@@ -25,7 +25,7 @@ ROLE_OF_AGENT_TYPE = {
 }
 # The tools that carry out a decision of the owner's.
 OWNER_TOOLS = frozenset({"start_run", "freeze_checker", "accept_result", "approve_branch",
-                         "set_mode", "end_run"})
+                         "set_mode", "end_run", "set_hidden"})
 
 STRING = {"type": "string"}
 NUMBER = {"type": "number"}
@@ -215,6 +215,9 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
     ("end_run", "End a run, which fixes its score.",
      _schema({"run_id": STRING, "decision": DECISION}),
      lambda s, a, x, c: s.end_run(a, x["run_id"], x["decision"])),
+    ("set_hidden", "Hide an ended run from the case UI's views, or show it again.",
+     _schema({"run_id": STRING, "hidden": BOOLEAN, "decision": DECISION}),
+     lambda s, a, x, c: s.set_hidden(a, x["run_id"], x["hidden"], x["decision"])),
     # coordinator
     ("run_state", "Show a run's state, targets, attempts, best scores and score.",
      _schema({"run_id": STRING}),

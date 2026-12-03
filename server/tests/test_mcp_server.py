@@ -182,6 +182,17 @@ async def test_full_run_over_stdio(project, path):
     assert status["open_runs"] == []
 
 
+async def test_hiding_an_ended_run_does_not_move_the_session(project, path):
+    async with arf_mcp(project, path) as ledger:
+        ended = await started(ledger)
+        await ledger.ok("end_run", run_id=ended["run_id"], decision=decided("end it"))
+        open_run = await started(ledger)
+        await ledger.ok("set_hidden", run_id=ended["run_id"], hidden=True,
+                        decision=decided("hide it"))
+        status = await ledger.ok("status")
+    assert status["attached_run"]["id"] == open_run["run_id"]
+
+
 async def test_a_new_server_resumes_the_run(project, path):
     """A new session is attached to no run. It is told the last run worked
     on, and run_state attaches it."""

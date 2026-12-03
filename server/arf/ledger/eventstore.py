@@ -45,6 +45,7 @@ UPDATABLE: dict[tuple[str, str], set[str]] = {
     ("Run", "final_score"): {"human_owner"},
     ("Run", "covered"): {"human_owner"},
     ("Run", "instances"): {"human_owner"},
+    ("Run", "hidden"): {"human_owner"},
     ("Attempt", "review_slots"): {"coordinator", "service"},
     ("Attempt", "claim"): {"worker"},
     ("Attempt", "notes"): {"worker"},

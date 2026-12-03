@@ -440,6 +440,21 @@ class LedgerService:
         return {"run_id": run_id, "final_score": score, **coverage, "final_best": best,
                 "decision_id": self._record_decision(actor, "end_run", decision, run_id, run_id)}
 
+    @tool("human_owner")
+    def set_hidden(self, actor: Actor, run_id: str, hidden: bool, decision: dict) -> dict:
+        """Hide an ended run from the case UI's views, or show it again. The
+        one change allowed on an ended run."""
+        _decision_given("set_hidden", decision)
+        _require(type(hidden) is bool, "hidden must be true or false")
+        run = self._get("Run", run_id)
+        _require(run["state"] == "ended", f"run {run_id} is open; end the run first, then hide it")
+        _require(not (hidden and run.get("hidden", False)), f"run {run_id} is already hidden")
+        _require(hidden or run.get("hidden", False), f"run {run_id} is not hidden")
+        self.ledger.update("Run", run_id, {"hidden": hidden}, actor)
+        return {"run_id": run_id, "hidden": hidden,
+                "decision_id": self._record_decision(
+                    actor, "hide_run" if hidden else "show_run", decision, run_id, run_id)}
+
     def open_runs(self) -> list[dict]:
         """The runs the owner has not ended. Not a tool."""
         with self._lock:
