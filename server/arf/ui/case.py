@@ -64,7 +64,7 @@ def run_ids(ledger, event: dict) -> set[str]:
         return set()
 
 
-def _belonging(ledger) -> Callable[[dict], set[str]]:
+def belonging(ledger) -> Callable[[dict], set[str]]:
     seen: dict[tuple[str, str], set[str]] = {}
 
     def of(event: dict) -> set[str]:
@@ -82,7 +82,7 @@ def events(record: Record, after: int = 0, run_id: str | None = None,
     `before`, newest first. `more` says whether the page stopped short. `runs`
     names, by `seq`, the runs each returned event belongs to. With `skip_hidden`,
     events whose runs are all hidden are left out, unless `run_id` is given."""
-    belongs = _belonging(record.ledger)
+    belongs = belonging(record.ledger)
     hidden = ({r["id"] for r in record.ledger.query("Run") if r.get("hidden") is True}
               if skip_hidden and run_id is None else set())
     limit = max(limit, 1)
@@ -178,7 +178,7 @@ def _cost(record: Record, run: dict, facts: "_Facts") -> dict:
             agent["tokens"][kind] = agent["tokens"].get(kind, 0) + count
         agent["wall_clock_s"] += u.get("wall_clock_s", 0.0)
     # From the run's own start: a scoring target it shares was created before.
-    belongs = _belonging(record.ledger)
+    belongs = belonging(record.ledger)
     started = _seconds(facts.at(run["id"]))
     last = max(_seconds(e["at"]) for e in record.events if run["id"] in belongs(e))
     return {"by_role": {role: {**by_type, "wall_clock_s": figs["wall_clock_s"][role]}

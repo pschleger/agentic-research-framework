@@ -2,8 +2,10 @@
 from arf import figures
 from arf.ui import areas, views
 from arf.ui.record import Record
+from arf.ledger.interface import ATTEMPT_STATES
 from arf.service import SERVICE
-from helpers import COORD, W1, claimed, frozen_run, review_run, toy_run
+from arf.ui import case
+from helpers import COORD, W1, add_pack, claimed, frozen_run, review_run, toy_run
 from make_demo import hidden_run, verified_run
 
 
@@ -122,3 +124,47 @@ def test_no_runs_gives_no_rows_and_a_zero_total():
         "pack": None, "cases": 0, "running": 0, "covered": 0, "instances": 0, "accepted": 0,
         "dead_ends": 0, "defects": 0, "tokens": None, "agent_time_s": 0,
         "first_at": None, "last_at": None}
+
+
+def test_dead_ends_are_attempt_states():
+    assert set(areas.DEAD_ENDS) <= set(ATTEMPT_STATES)
+
+
+def test_two_packs_have_their_own_rows_and_a_total_over_them(svc, packs_root):
+    add_pack(svc, packs_root, "other-pack")
+    toy_run(svc)  # ended, with usage
+    review_run(svc, "other-pack")  # open, no usage
+    hidden = hidden_run(svc)  # a toy-pack run, last
+    record = record_of(svc)
+
+    def span(run_ids):
+        times = [e["at"] for e in record.events if case.run_ids(record.ledger, e) & run_ids]
+        return min(times), max(times)
+
+    toy_ids = {r["id"] for r in record.ledger.query("Run", pack="toy-pack")}
+    other_ids = {r["id"] for r in record.ledger.query("Run", pack="other-pack")}
+    result = stats(svc)
+    assert [r["pack"] for r in result["packs"]] == ["other-pack", "toy-pack"]
+    other, toy = result["packs"]
+    assert (other["cases"], other["running"], toy["cases"], toy["running"]) == (1, 1, 1, 0)
+    assert (other["first_at"], other["last_at"]) == span(other_ids)
+    assert (toy["first_at"], toy["last_at"]) == span(toy_ids - {hidden})
+    assert toy["first_at"] < other["first_at"] and toy["last_at"] < other["last_at"]
+    with_hidden = row(stats(svc, include_hidden=True))
+    assert (with_hidden["first_at"], with_hidden["last_at"]) == span(toy_ids)
+    assert with_hidden["last_at"] > toy["last_at"]
+
+    total = result["total"]
+    for field in ("cases", "running", "covered", "instances", "accepted", "dead_ends", "defects"):
+        assert total[field] == other[field] + toy[field], field
+    assert other["tokens"] is None and toy["tokens"] > 0 and total["tokens"] == toy["tokens"]
+    assert total["agent_time_s"] == other["agent_time_s"] + toy["agent_time_s"]
+    assert (total["first_at"], total["last_at"]) == (toy["first_at"], other["last_at"])
+
+    # A pack copy missing for one pack's run leaves only that row's coverage None, and the total's.
+    lost = areas.statistics(record, lambda run: None if run["pack"] == "other-pack"
+                            else svc._run_pack(run))
+    lost_other, lost_toy = lost["packs"]
+    assert lost_other["covered"] is None and lost_toy["covered"] == toy["covered"]
+    assert lost["total"]["covered"] is None and lost["total"]["instances"] is None
+    assert lost["total"]["tokens"] == toy["tokens"]

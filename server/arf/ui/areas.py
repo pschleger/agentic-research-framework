@@ -22,13 +22,14 @@ def statistics(record: Record, pack_of: Callable[[dict], Pack | None],
     hidden = sum(1 for r in runs if r.get("hidden") is True)
     counted = [r for r in runs if include_hidden or r.get("hidden") is not True]
     pack_by_run = {r["id"]: r["pack"] for r in counted}
-    belongs = case._belonging(ledger)
+    belongs = case.belonging(ledger)
     span: dict[str, list[str]] = {}  # pack -> its events' times, first and last
     for event in record.events:
         for pack in {pack_by_run[run] for run in belongs(event) if run in pack_by_run}:
             seen = span.setdefault(pack, [event["at"], event["at"]])
             seen[0], seen[1] = min(seen[0], event["at"]), max(seen[1], event["at"])
 
+    defects = ledger.query("Defect")
     roles: dict[str, dict] = {}
     rows = []
     for name in sorted({r["pack"] for r in counted}):
@@ -59,7 +60,7 @@ def statistics(record: Record, pack_of: Callable[[dict], Pack | None],
             **reach,
             "accepted": sum(1 for a in attempts if a["state"] == "accepted"),
             "dead_ends": sum(1 for a in attempts if a["state"] in DEAD_ENDS),
-            "defects": sum(len(ledger.query("Defect", attempt_id=a["id"])) for a in attempts),
+            "defects": sum(1 for d in defects if d["attempt_id"] in {a["id"] for a in attempts}),
             "tokens": tokens if used else None,
             "agent_time_s": wall, "first_at": first, "last_at": last})
     return {"packs": rows, "total": _total(rows),
@@ -77,6 +78,6 @@ def _total(rows: list[dict]) -> dict:
             "covered": summed("covered"), "instances": summed("instances"),
             "accepted": summed("accepted"), "dead_ends": summed("dead_ends"),
             "defects": summed("defects"), "tokens": sum(used) if used else None,
-            "agent_time_s": sum(row["agent_time_s"] for row in rows),
+            "agent_time_s": sum((row["agent_time_s"] for row in rows), 0.0),
             "first_at": min(firsts) if firsts else None,
             "last_at": max(lasts) if lasts else None}

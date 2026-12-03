@@ -278,11 +278,11 @@ def toy_run(svc):
     return run["run_id"]
 
 
-def review_run(svc):
+def review_run(svc, pack="toy-pack"):
     """A run on the toy pack's review tier: one attempt refuted by a defect
     the service reproduces, another verified after two passing reviews and
     accepted. The run is left open. Return the run's ID."""
-    run = svc.start_run(OWNER, "toy-pack", "review", "autonomous", decided("start the run"))
+    run = svc.start_run(OWNER, pack, "review", "autonomous", decided("start the run"))
     author_and_freeze(svc, run)
 
     flawed = work(svc, run, "r1", W1, b"7")
@@ -574,3 +574,12 @@ class StdioServer:
         self.process.wait()
         for stream in (self.process.stdin, self.process.stdout):
             stream.close()
+
+
+def add_pack(svc, packs_root, name="other-pack"):
+    """Register a renamed copy of the toy pack as a second pack."""
+    pack = packs_root / name
+    shutil.copytree(packs_root / TOY, pack)
+    manifest = pack / "pack.toml"
+    manifest.write_text(manifest.read_text().replace('name = "toy-pack"', f'name = "{name}"'))
+    reregister(svc, packs_root, name)

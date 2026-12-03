@@ -1,26 +1,18 @@
-import shutil
-
 from arf import holdings
 from arf.ledger.interface import KINDS
-from helpers import (COORD, OWNER, TOY, decided, even_drafts, frozen_run, open_branch, reregister,
-                     submitted, toy_run)
+from helpers import (COORD, OWNER, TOY, add_pack, decided, even_drafts, frozen_run, open_branch,
+                     review_run, submitted, toy_run)
 
 OTHER = "other-pack"
-
-
-def add_other_pack(svc, packs_root):
-    pack = packs_root / OTHER
-    shutil.copytree(packs_root / TOY, pack)
-    manifest = pack / "pack.toml"
-    manifest.write_text(manifest.read_text().replace('name = "toy-pack"', f'name = "{OTHER}"'))
-    reregister(svc, packs_root, OTHER)
 
 
 def two_packs(svc, packs_root):
     """Interleaved work on two packs: a finished toy run, an open run on the other pack
     with an attempt and a branch target with drafts, then a second toy run."""
-    add_other_pack(svc, packs_root)
+    add_pack(svc, packs_root, OTHER)
     toy_run(svc)
+    review_run(svc)
+    review_run(svc, OTHER)
     other = frozen_run(svc, pack=OTHER)
     submitted(svc, other)
     branch = open_branch(svc, other)
@@ -58,6 +50,7 @@ def test_a_packs_records_are_its_runs_targets_and_what_hangs_from_them(svc, pack
     assert all(m["run_id"] in toy_runs for m in mine["Message"] + mine["Usage"])
     assert branch in {t["id"] for t in theirs["Target"]} and theirs["Usage"] and theirs["Message"]
     for kind in KINDS:
+        assert mine[kind] and theirs[kind], kind  # no kind is left empty on either side
         assert not set(ids(mine[kind])) & set(ids(theirs[kind]))
         assert sorted(ids(mine[kind]) + ids(theirs[kind])) == ids(ledger.query(kind)), kind
 
