@@ -8,7 +8,9 @@ the workflow transition `to_<state>`. The entities are derived from the log.
 An operation whose event is stored has happened, even if its entity could not
 be written; such an entity is counted as behind and `resync()` brings it up to
 date. When it is unknown whether an event was stored, the ledger takes no
-more writes until it is opened again (LedgerHalted).
+more writes until it is opened again (LedgerHalted). A closed ledger takes
+no more writes either: a pack's removal replaces the log under it (see
+arf.cyoda.removal).
 
 An event or record is written as JSON text with every non-ASCII character
 escaped, so that Cyoda keeps it exactly. Text too large for one write is kept
@@ -25,8 +27,8 @@ import time
 from typing import Any, Callable
 
 from ..ledger.eventstore import ChainError, EventLedger, MemoryLedger, event_hash
-from ..ledger.filestore import ArtifactFiles
-from ..ledger.interface import KINDS
+from ..ledger.filestore import CLOSED, ArtifactFiles
+from ..ledger.interface import KINDS, GuardError
 from .client import CyodaClient, CyodaError
 from .instance import DEFINITIONS
 
@@ -90,50 +92,95 @@ def read_content(client: CyodaClient, data: dict[str, Any]) -> str:
     return text
 
 
+def store_content(client: CyodaClient, text: str, subject: str, metadata: dict[str, Any],
+                  chunk_threshold: int) -> dict[str, Any]:
+    """The content fields of an entity that holds `text`. Text whose JSON
+    would carry more than `chunk_threshold` bytes is stored first, in edge
+    messages no larger than that, and the fields name them in order."""
+    fields = {"record": text, "chunks": [], "chunk_count": 0, "length": len(text),
+              "sha256": _sha256(text)}
+    if len(json.dumps(text)) <= chunk_threshold:
+        return fields
+    size = max(1, chunk_threshold // 2)  # escaping at most doubles a piece
+    chunks = [client.create_message(subject, text[start:start + size],
+                                    {**metadata, "chunk": number})
+              for number, start in enumerate(range(0, len(text), size))]
+    return {**fields, "record": "", "chunks": chunks, "chunk_count": len(chunks)}
+
+
+def event_data(client: CyodaClient, event: dict[str, Any], chunk_threshold: int) -> dict[str, Any]:
+    """The data of the Event entity that holds `event`, its chunks stored
+    first if it needs any."""
+    return {"seq": event["seq"], "prev": event["prev"], "kind": event["kind"],
+            "ledger_id": event["id"],
+            **store_content(client, json.dumps(event, sort_keys=True), "arf.Event",
+                            {"seq": event["seq"]}, chunk_threshold)}
+
+
+def stored_event(client: CyodaClient, entity: dict[str, Any]) -> dict[str, Any]:
+    """The event an Event entity holds. Raises ChainError if it cannot be
+    read, or is not the event of the entity's seq."""
+    data = entity["data"]
+    try:
+        event = json.loads(read_content(client, data))
+    except ValueError as exc:
+        raise ChainError(f"Event entity {entity['meta']['id']} does not hold JSON "
+                         f"({exc})") from exc
+    if not isinstance(event, dict) or event.get("seq") != data.get("seq"):
+        raise ChainError(f"Event entity {entity['meta']['id']} does not hold "
+                         f"event {data.get('seq')}")
+    return event
+
+
+def resync_entities(client: CyodaClient, events: list[dict[str, Any]],
+                    chunk_threshold: int = DEFAULT_CHUNK_THRESHOLD) -> tuple[int, int]:
+    """Bring every record's entity up to date with the event log `events`,
+    as a ledger opened on that log does (see `CyodaLedger.resync`), without
+    reading the log from Cyoda. Returns how many entities it changed and how
+    many it left behind."""
+    given = _GivenLog(client, events, chunk_threshold)
+    return given.resynced, given.behind()
+
+
 class CyodaLedger(ArtifactFiles, EventLedger):
     def __init__(self, client: CyodaClient, artifacts_root: str | pathlib.Path,
                  chunk_threshold: int = DEFAULT_CHUNK_THRESHOLD,
                  clock: Callable[[], float] = time.time) -> None:
-        self.client = client
         self.artifacts_root = pathlib.Path(artifacts_root)
         self.artifacts_root.mkdir(parents=True, exist_ok=True)
+        self._open(client, chunk_threshold, clock)
+
+    def _open(self, client: CyodaClient, chunk_threshold: int,
+              clock: Callable[[], float]) -> None:
+        """Load and replay the event log, then resync the record entities."""
+        self.client = client
         self.chunk_threshold = chunk_threshold
         self._mirror: dict[Key, dict[str, Any]] = {}  # each record's entity, as last seen
         self._behind: set[Key] = set()
         self._unlisted: set[str] = set()  # kinds whose entities could not be listed
         self._halted: str | None = None  # why the ledger takes no more writes
-        super().__init__(clock)
+        self._closed = False
+        EventLedger.__init__(self, clock)
         self.resynced = self.resync()  # how many entities loading brought up to date
+
+    def close(self) -> None:
+        """Take no more writes: every later write is refused with
+        GuardError and changes nothing."""
+        self._closed = True
+
+    def put_artifact(self, data: bytes) -> str:
+        if self._closed:
+            raise GuardError(CLOSED)
+        return super().put_artifact(data)
 
     # ---- content ------------------------------------------------------
     def _content(self, text: str, subject: str, metadata: dict[str, Any]) -> dict[str, Any]:
-        """The content fields that hold `text`. Text whose JSON would carry
-        more than `chunk_threshold` bytes is stored first, in edge messages
-        no larger than that, and the fields name them in order."""
-        fields = {"record": text, "chunks": [], "chunk_count": 0, "length": len(text),
-                  "sha256": _sha256(text)}
-        if len(json.dumps(text)) <= self.chunk_threshold:
-            return fields
-        size = max(1, self.chunk_threshold // 2)  # escaping at most doubles a piece
-        chunks = [self.client.create_message(subject, text[start:start + size],
-                                             {**metadata, "chunk": number})
-                  for number, start in enumerate(range(0, len(text), size))]
-        return {**fields, "record": "", "chunks": chunks, "chunk_count": len(chunks)}
+        """The content fields that hold `text` (see `store_content`)."""
+        return store_content(self.client, text, subject, metadata, self.chunk_threshold)
 
     # ---- events -------------------------------------------------------
     def _load_events(self) -> list[dict[str, Any]]:
-        events = []
-        for entity in self.client.list("Event"):
-            data = entity["data"]
-            try:
-                event = json.loads(read_content(self.client, data))
-            except ValueError as exc:
-                raise ChainError(f"Event entity {entity['meta']['id']} does not hold JSON "
-                                 f"({exc})") from exc
-            if not isinstance(event, dict) or event.get("seq") != data.get("seq"):
-                raise ChainError(f"Event entity {entity['meta']['id']} does not hold "
-                                 f"event {data.get('seq')}")
-            events.append(event)
+        events = [stored_event(self.client, entity) for entity in self.client.list("Event")]
         events.sort(key=lambda e: e["seq"])
         for position, event in enumerate(events, start=1):
             if event["seq"] != position:
@@ -146,14 +193,12 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         which commits it. A create whose answer was lost, or that cyoda-go
         refused because the seq is taken, is settled by reading back what the
         log holds at that seq."""
+        if self._closed:
+            raise GuardError(CLOSED)
         if self._halted is not None:
             raise LedgerHalted(self._halted)
-        text = json.dumps(event, sort_keys=True)
         try:
-            self.client.create("Event", {
-                "seq": event["seq"], "prev": event["prev"], "kind": event["kind"],
-                "ledger_id": event["id"],
-                **self._content(text, "arf.Event", {"seq": event["seq"]})})
+            self.client.create("Event", event_data(self.client, event, self.chunk_threshold))
         except CyodaError as exc:
             if exc.status != 0 and exc.code != "UNIQUE_VIOLATION":
                 raise  # refused, and nothing was stored
@@ -315,3 +360,16 @@ class CyodaLedger(ArtifactFiles, EventLedger):
         self._mirror[key] = {"id": entity["id"],
                              "state": record["state"] if transition else entity["state"],
                              "data": data}
+
+
+class _GivenLog(CyodaLedger):
+    """The record entities of a given event log: the log is replayed from
+    memory, not read from Cyoda, and nothing is written but entities."""
+
+    def __init__(self, client: CyodaClient, events: list[dict[str, Any]],
+                 chunk_threshold: int) -> None:
+        self._given = events
+        self._open(client, chunk_threshold, time.time)
+
+    def _load_events(self) -> list[dict[str, Any]]:
+        return self._given

@@ -142,6 +142,17 @@ class CyodaClient:
             path += f"/{_quote(transition)}"
         self.request("PUT", path, data)
 
+    def delete(self, entity_id: str) -> None:
+        """Delete the entity. Cyoda keeps its history."""
+        self.request("DELETE", f"/entity/{_quote(entity_id)}")
+
+    def delete_where(self, model: str, condition: dict[str, Any]) -> int:
+        """Delete every entity of `model` that matches `condition` (the search
+        condition DSL), in one transaction: all of them or none. Returns how
+        many were deleted."""
+        answer = self.request("DELETE", f"/entity/{_quote(model)}/{MODEL_VERSION}", condition)
+        return answer["deleteResult"]["numberOfEntititesRemoved"]
+
     def list(self, model: str) -> list[dict[str, Any]]:
         """Every entity of `model`. All pages are read at one consistency time,
         so they agree with each other."""
@@ -176,3 +187,13 @@ class CyodaClient:
     def get_message(self, message_id: str) -> dict[str, Any]:
         """The message: its `header`, `metaData` and `content`."""
         return self.request("GET", f"/message/{_quote(message_id)}")
+
+    def delete_messages(self, message_ids: list[str]) -> None:
+        """Delete the messages, in one call that is not a transaction: if it
+        fails, some may be deleted. A message that is not there is not an
+        error."""
+        if not message_ids:
+            return
+        answer = self.request("DELETE", "/message", list(message_ids))
+        if not all(batch.get("success") is True for batch in answer):
+            raise CyodaError(200, json.dumps(answer))

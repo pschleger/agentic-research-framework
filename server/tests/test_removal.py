@@ -17,10 +17,9 @@ from arf.service import LedgerService
 from arf.ui import areas
 from arf.ui.record import Record
 from arf.ui.source import UiProject
-from helpers import (COORD, OWNER, TOY, W1, W2, add_pack, decided, frozen_run, review_run,
-                     submitted, toy_run, work)
+from helpers import (COORD, OTHER, OWNER, TOY, W1, W2, add_pack, decided, end, review_run, toy_run,
+                     two_packs, work)
 
-OTHER = "other-pack"
 SEVEN = hashlib.sha256(b"7").hexdigest()
 
 
@@ -43,25 +42,6 @@ def CLOCK():
 
 def root_of(svc):
     return svc.project_dir
-
-
-def end(svc, run_id):
-    svc.end_run(OWNER, run_id, decided("end the run"))
-
-
-def two_packs(svc):
-    """Interleaved work on two packs: the toy pack's runs ended, the other
-    pack's review run left open. Return the other pack's open run's ID."""
-    add_pack(svc, root_of(svc) / "packs", OTHER)
-    toy_run(svc)
-    toy_review = review_run(svc)
-    other = review_run(svc, OTHER)
-    end(svc, toy_review)
-    toy = frozen_run(svc)
-    submitted(svc, frozen_run(svc, pack=OTHER), b"7", worker=W1)
-    submitted(svc, toy, b"8", instance="i3")
-    end(svc, toy["run_id"])
-    return other
 
 
 def prepare(svc, pack=TOY, also=(), decision=None, actor=OWNER):

@@ -583,3 +583,26 @@ def add_pack(svc, packs_root, name="other-pack"):
     manifest = pack / "pack.toml"
     manifest.write_text(manifest.read_text().replace('name = "toy-pack"', f'name = "{name}"'))
     reregister(svc, packs_root, name)
+
+
+OTHER = "other-pack"
+
+
+def end(svc, run_id):
+    svc.end_run(OWNER, run_id, decided("end the run"))
+
+
+def two_packs(svc):
+    """Interleaved work on two packs in the project at `svc.project_dir`: the
+    toy pack's runs ended, the other pack's review run left open. Return the
+    other pack's open run's ID."""
+    add_pack(svc, svc.project_dir / "packs", OTHER)
+    toy_run(svc)
+    toy_review = review_run(svc)
+    other = review_run(svc, OTHER)
+    end(svc, toy_review)
+    toy = frozen_run(svc)
+    submitted(svc, frozen_run(svc, pack=OTHER), b"7", worker=W1)
+    submitted(svc, toy, b"8", instance="i3")
+    end(svc, toy["run_id"])
+    return other

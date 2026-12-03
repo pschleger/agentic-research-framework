@@ -324,15 +324,17 @@ def log_of(project):
     return (project / ".arf" / "ledger" / "events.jsonl").read_bytes()
 
 
-def test_a_removal_on_a_cyoda_record_is_refused_before_anything_is_written(project, no_cyoda):
+def test_a_removal_on_a_store_this_process_has_not_open_is_refused_before_anything_is_written(
+        project, no_cyoda):
     p = Project(project)
     try:
         svc = p.open()
         ended_run(svc)
         done = prepared(svc, "toy-pack")
+        # The record says Cyoda, and this process runs no Cyoda instance for it.
         (project / ".arf" / "store").write_text("cyoda\n")
         before = log_of(project)
-        with pytest.raises(GuardError, match="Cyoda"):
+        with pytest.raises(GuardError, match="not open in this process. Nothing was changed"):
             p.remove(done)
         assert log_of(project) == before
         assert not os.path.lexists(project / ".arf" / "removal")
@@ -341,7 +343,7 @@ def test_a_removal_on_a_cyoda_record_is_refused_before_anything_is_written(proje
         p.close()
 
 
-def test_an_interrupted_removal_on_cyoda_stops_opening(project, no_cyoda):
+def test_an_interrupted_removal_on_cyoda_without_cyoda_changes_nothing(project, no_cyoda):
     p = Project(project)
     try:
         svc = p.open()
@@ -351,7 +353,7 @@ def test_an_interrupted_removal_on_cyoda_stops_opening(project, no_cyoda):
         p.close()
     (project / ".arf" / "store").write_text("cyoda\n")
     before = log_of(project)
-    with pytest.raises(StoreUnavailable, match="interrupted"):
+    with pytest.raises(StoreUnavailable, match="not on PATH"):
         Project(project).open()
     assert log_of(project) == before and removal.pending(project / ".arf") is not None
     assert (project / "packs" / "toy-pack").is_dir()
