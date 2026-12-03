@@ -215,7 +215,9 @@ td.num, th.num { text-align: right; }
 td.num { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; word-spacing: -.25em; }
 td .meta { margin-top: 2px; }
 td .ids { white-space: nowrap; }
-.ids .tag { margin-left: 4px; vertical-align: middle; }
+/* A tag beside the case's name keeps to the name's 20 px line, so the row
+   keeps its height. */
+.row-link + .tag { margin: -2px 0 -2px 8px; vertical-align: top; }
 td.num .meta { font-family: var(--sans); word-spacing: 0; }
 td .attempts { min-width: 168px; margin-top: 4px; }
 time { white-space: nowrap; }

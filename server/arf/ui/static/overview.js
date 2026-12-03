@@ -28,7 +28,7 @@ export function render(root, cases, project) {
     return;
   }
   const said = el("p", { class: "lede" });
-  const say = () => said.replaceChildren(lede(running, shownOf(completed)));
+  const say = () => said.replaceChildren(lede(running, completed));
   say();
   root.append(said);
   root.append(el("section", { "aria-labelledby": "running" },
@@ -48,11 +48,16 @@ function empty(title, ...sentence) {
   return el("div", { class: "empty" }, el("h2", {}, title), el("p", {}, sentence));
 }
 
+// The opening sentence. Where every completed case is hidden, it says how
+// many; otherwise the Completed section's switch tells of them.
 function lede(running, completed) {
   const ready = running.filter((c) => c.ready.length).length;
   const waiting = ready ? `, ${ready} ready for your decision` : "";
   const now = running.length ? `${running.length} running${waiting}.` : "None running.";
-  return `${now} ${completed.length || "None"} completed.`;
+  const shown = shownOf(completed).length;
+  const hidden = completed.length - shown;
+  const done = shown ? `${shown} completed.` : hidden ? `None completed (${hidden} hidden).` : "None completed.";
+  return `${now} ${done}`;
 }
 
 function heading(id, text, count) {
@@ -143,8 +148,9 @@ function row(c, named) {
     href: href(c),
     cells: [
       [el("a", { href: href(c), class: "row-link" }, c.pack),
+       c.hidden ? hiddenTag() : null,
        el("div", { class: "meta ids" }, el("span", { class: "mono" }, c.id),
-          c.hidden ? [" ", hiddenTag()] : null, ` · tier ${c.tier} · ${c.mode} mode`),
+          ` · tier ${c.tier} · ${c.mode} mode`),
        c.pack_missing ? el("div", { class: "meta" }, missingPack(c)) : null],
       outcome(c),
       [number(c.score),

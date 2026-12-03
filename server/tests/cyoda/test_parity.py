@@ -10,7 +10,7 @@ from arf.ledger import FileLedger
 from arf.ledger.eventstore import ChainError
 from arf.ledger.interface import KINDS
 from arf.service import LedgerService
-from helpers import needs_cyoda, review_run, toy_run
+from helpers import OWNER, decided, needs_cyoda, review_run, toy_run
 
 pytestmark = needs_cyoda
 
@@ -42,6 +42,13 @@ def test_toy_run_on_cyoda_replays_through_the_file_ledger(svc, tmp_path):
 def test_review_run_on_cyoda_replays_through_the_file_ledger(svc, tmp_path):
     review_run(svc)
     assert_replays_through_the_file_ledger(svc, tmp_path)
+
+
+def test_hidden_run_on_cyoda_replays_through_the_file_ledger(svc, tmp_path):
+    run_id = toy_run(svc)
+    svc.set_hidden(OWNER, run_id, True, decided("hide the run"))
+    assert_replays_through_the_file_ledger(svc, tmp_path)
+    assert svc.ledger.get("Run", run_id)["hidden"] is True
 
 
 def test_tampered_cyoda_export_fails_replay(svc, tmp_path):

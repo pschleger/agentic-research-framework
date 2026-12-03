@@ -107,7 +107,7 @@ Everything a run records is in `.arf/` in the project: the ledger, every artifac
 
 Your messages in a session reach the ledger through `.arf/inbox.jsonl` while that session's ledger service runs. They are recorded from the moment the session starts or resumes a run; what you wrote in the session before that is passed over. If the ledger service restarts during a run, the messages you send before the coordinator's next step on the run are recorded with that step. The file is emptied as it is read, and when the last session's ledger service ends.
 
-One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended nothing more can be done in it, and it can still be reported on, exported and replayed.
+One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended nothing more can be done in it, apart from hiding it from the case UI or showing it again, and it can still be reported on, exported and replayed.
 
 ## Looking at cases in the browser
 

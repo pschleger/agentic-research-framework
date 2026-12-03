@@ -136,7 +136,7 @@ Each role sees only its own tools, with short descriptions, because tool definit
 | Referee | `my_assignment`, `submit_review`, `file_defect`, `query`, `open_output` |
 | Checker author | `target_spec`, `submit_checker` |
 
-The six tools that carry out an owner's decision take a `decision` argument: `question`, the question put to the owner; `answer`, the owner's reply exactly as given (the option chosen, or their own words); `shown`, what they were shown; and `options`, the choices offered, in order, when the question was put as a choice. The service stores it as a Decision record with the action. A call without a question and an answer, or with `options` that are not a list of strings, is refused with a message saying to ask the owner first.
+The seven tools that carry out an owner's decision take a `decision` argument: `question`, the question put to the owner; `answer`, the owner's reply exactly as given (the option chosen, or their own words); `shown`, what they were shown; and `options`, the choices offered, in order, when the question was put as a choice. The service stores it as a Decision record with the action. A call without a question and an answer, or with `options` that are not a list of strings, is refused with a message saying to ask the owner first.
 
 `open_output` returns stored content in full to a caller who may read it: a worker or referee the outputs of an attempt it works on, the coordinator also logged messages and checker drafts. A referee's `query` covers attempts, artifacts, check runs and targets, never a peer's review or defect, so that reviews stay independent.
 
@@ -187,7 +187,7 @@ Checker authors for a branch work from that definition alone, and their drafts a
 
 ### The owner's decisions
 
-Six decisions are the owner's: starting a run, freezing a checker, accepting a result, approving a branch target, changing the collaboration mode, and ending the run. The coordinator brings each to the owner as a question in plain language, and for each it gives what a person needs to decide:
+Seven decisions are the owner's: starting a run, freezing a checker, accepting a result, approving a branch target, changing the collaboration mode, ending the run, and hiding or showing an ended case. The coordinator brings each to the owner as a question in plain language, and for each it gives what a person needs to decide:
 
 - **what is being decided**, in a sentence, and what follows from each answer;
 - **what each option is**: for a checker draft, its language and length, the approach it takes, and how to read it in full; for a result, the claim, the instance, the score and how it compares with what was known;

@@ -193,10 +193,12 @@ function replace(place) {
 }
 
 // Whether a control in the content is in use, or text in it is selected: a
-// render would then close the control or drop the selection.
+// render would then close the control or drop the selection. A checkbox has
+// nothing open to close, and its focus is restored by id, so it does not count.
 function inUse() {
   const active = document.activeElement;
-  if (active && main.contains(active) && active.matches("select, input, textarea")) return true;
+  if (active && main.contains(active)
+      && active.matches("select, input:not([type=checkbox]), textarea")) return true;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed) return false;
   return main.contains(selection.anchorNode) || main.contains(selection.focusNode);
