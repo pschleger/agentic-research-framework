@@ -69,6 +69,24 @@ def test_cases_lists_the_running_and_the_completed_case(ui):
     assert [c["id"] for c in cases["completed"]] == [ui.runs["ended"]]
 
 
+def test_the_record_epoch_is_told_with_the_project_and_the_events(ui):
+    status, _, body = ui("/api/project")
+    epoch = as_json(body)["record_epoch"]
+    assert status == 200 and isinstance(epoch, int)
+    assert as_json(ui("/api/events")[2])["record_epoch"] == epoch
+
+
+def test_the_record_epoch_changes_when_the_record_is_rewritten(ui):
+    log = ui.root / ".arf" / "ledger" / "events.jsonl"
+    epoch = as_json(ui("/api/project")[2])["record_epoch"]
+    lines = log.read_bytes().splitlines(keepends=True)
+    log.write_bytes(b"".join(lines[:6]))
+    ui.project._read_at = None  # the refresh is due
+    page = as_json(ui("/api/events")[2])
+    assert page["last_seq"] == 6 and page["record_epoch"] != epoch
+    assert as_json(ui("/api/project")[2])["record_epoch"] == page["record_epoch"]
+
+
 def test_the_project_is_described(ui):
     status, _, body = ui("/api/project")
     assert status == 200 and as_json(body)["name"] == ui.root.name

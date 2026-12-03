@@ -41,6 +41,7 @@ class UiProject:
         self._instance: CyodaInstance | None = None
         self._client: CyodaClient | None = None
         self._disk: dict[Path, tuple[float, int | None]] = {}
+        self._epoch = 0  # how many times the record was read again from the start
 
     # ---- what the project is -----------------------------------------------
     def _store(self) -> str | None:
@@ -73,9 +74,17 @@ class UiProject:
             instance = "unavailable" if problem is not None else self._reading
         return {"name": self.root.name, "path": str(self.root),
                 "record": (self.arf / "store").exists(), "store": store,
-                "instance": instance, "problem": problem, "read_problem": self._read_problem}
+                "instance": instance, "problem": problem, "read_problem": self._read_problem,
+                "record_epoch": self.record_epoch}
 
     # ---- the record ----------------------------------------------------------
+    @property
+    def record_epoch(self) -> int:
+        """How many times the record was read again from the start because it
+        was no longer an extension of the one held. A page that keeps events
+        across reads drops them when this changes."""
+        return self._epoch
+
     def ports(self) -> list[int] | None:
         return self._ports()
 
@@ -143,7 +152,16 @@ class UiProject:
 
     def record(self) -> Record:
         """The record as of at most a second ago. Raise if the project's Cyoda
-        instance cannot be read; the next call tries again."""
+        instance cannot be read; the next call tries again.
+
+        The held record is extended by the events stored after it. The fetch
+        starts at the held record's last event, which must come back as it is
+        held: if it is missing or differs, the stored record is no longer an
+        extension of the held one (it was rewritten, as when a pack is
+        removed) and is read again from the start, and `record_epoch` counts
+        that. A damaged record is held as its sound prefix; the damaged rest
+        comes back with the same last event, so it is not read in full each
+        time."""
         now = self.clock()
         if self._read_at is not None and now - self._read_at < REFRESH_S:
             return self._record
@@ -151,13 +169,25 @@ class UiProject:
         if store not in ("file", "cyoda") or self._missing(store) is not None:
             return self._record
         try:
-            new = self._fetch(store, self._record.last_seq)
-            self._record = self._record.extended(new)
+            self._record = self._read(store)
             self._read_problem = None
         except ChainError as exc:
             self._read_problem = str(exc)
         self._read_at = now
         return self._record
+
+    def _read(self, store: str) -> Record:
+        held = self._record
+        last = held.last_seq
+        if last == 0:
+            return held.extended(self._fetch(store, 0))
+        new = self._fetch(store, last - 1)
+        if new and new[0] == held.events[-1]:
+            return held.extended(new[1:])
+        record = Record.from_events(self._fetch(store, 0))
+        self._epoch += 1
+        self._disk.clear()
+        return record
 
     # ---- files ---------------------------------------------------------------
     def pack(self, run: dict) -> Pack | None:

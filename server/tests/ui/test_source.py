@@ -12,9 +12,11 @@ from arf.cyoda import instance as instance_module
 from arf.cyoda.instance import CyodaInstance
 from arf.cyoda.process import boot_id, process_info
 from arf.inbox import announce, leave
+from arf.ledger.eventstore import event_hash
 from arf.project import Project
+from arf.ui import source
 from arf.ui.source import UiProject
-from helpers import Clock, free_ports, needs_cyoda, path_without_cyoda
+from helpers import OWNER, Clock, decided, free_ports, needs_cyoda, path_without_cyoda
 from make_demo import make_demo
 
 
@@ -94,6 +96,164 @@ def test_the_read_problem_clears_when_the_log_reads_again(demo):
     log.write_bytes(good)
     clock.now += 2
     ui.record()
+    assert ui.status()["read_problem"] is None
+
+
+# ---- a record rewritten under the UI --------------------------------------------
+
+def _log(root):
+    return root / ".arf" / "ledger" / "events.jsonl"
+
+
+def _lines(root):
+    return [json.loads(line) for line in _log(root).read_bytes().splitlines()]
+
+
+def _write(root, events):
+    _log(root).write_bytes(b"".join(json.dumps(e).encode() + b"\n" for e in events))
+
+
+def _rewritten(events, at):
+    """`events` with event `at` changed and every later event chained to the
+    change."""
+    out = [dict(e) for e in events]
+    out[at - 1]["at"] = "2001-01-01T00:00:00Z"
+    for i in range(at, len(out)):
+        out[i]["prev"] = event_hash(out[i - 1])
+    return out
+
+
+def _spy(monkeypatch):
+    afters = []
+    real = source.file_events
+    monkeypatch.setattr(source, "file_events", lambda arf, after=0: afters.append(after) or real(arf, after))
+    return afters
+
+
+def test_a_shorter_record_is_read_again(demo):
+    root, _ = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    held = ui.record()
+    events = _lines(root)
+    assert held.last_seq == len(events) > 6
+    _write(root, _rewritten(events[:6], 3))
+    clock.now += 2
+    assert ui.record().last_seq == 6
+    assert ui.status()["read_problem"] is None and ui.record().problem is None
+
+
+def test_a_record_of_equal_length_with_other_events_is_read_again(demo):
+    root, _ = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    held = ui.record()
+    events = _lines(root)
+    other = _rewritten(events, len(events) - 2)
+    _write(root, other)
+    clock.now += 2
+    record = ui.record()
+    assert record.last_seq == held.last_seq and record.events == other
+    assert record.problem is None
+
+
+def test_a_longer_rewritten_record_is_read_again_at_once(demo):
+    root, ids = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    held = ui.record()
+    Project(root).open().end_run(*_owner_end(ids["open"]))
+    longer = _lines(root)
+    assert len(longer) > held.last_seq
+    other = _rewritten(longer, 4)
+    _write(root, other)
+    clock.now += 2
+    record = ui.record()
+    assert record.events == other and record.last_seq == len(longer)
+    assert record.problem is None and ui.status()["read_problem"] is None
+
+
+def test_a_record_that_only_grew_is_extended(demo, monkeypatch):
+    root, ids = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    held = ui.record()
+    afters = _spy(monkeypatch)
+    epoch = ui.status()["record_epoch"]
+    svc = Project(root).open()
+    svc.end_run(*_owner_end(ids["open"]))
+    clock.now += 2
+    record = ui.record()
+    assert record.last_seq > held.last_seq
+    assert all(a is b for a, b in zip(record.events, held.events))  # not parsed again
+    assert afters == [held.last_seq - 1]
+    assert ui.status()["record_epoch"] == epoch
+
+
+def test_a_damaged_log_is_not_read_in_full_on_every_call(demo, monkeypatch):
+    root, _ = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    events = _lines(root)
+    _write(root, events[:8] + [{**events[8], "prev": "x"}] + events[9:])
+    held = ui.record()
+    assert held.problem and held.last_seq < 9
+    afters = _spy(monkeypatch)
+    epoch = ui.status()["record_epoch"]
+    for _ in range(3):
+        clock.now += 2
+        again = ui.record()
+        assert again.last_seq == held.last_seq and again.problem
+    assert 0 not in afters and ui.status()["record_epoch"] == epoch
+
+
+def test_the_epoch_changes_when_the_record_is_read_again(demo):
+    root, _ = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    ui.record()
+    epoch = ui.status()["record_epoch"]
+    _write(root, _rewritten(_lines(root)[:6], 3))
+    clock.now += 2
+    ui.record()
+    assert ui.status()["record_epoch"] != epoch
+
+
+def test_what_is_kept_of_the_disk_goes_with_a_record_read_again(demo):
+    root, _ = demo
+    clock = Clock()
+    ui = UiProject(root, clock)
+    ui.record()
+    target = root / "runs"
+    target.mkdir()
+    (target / "a").write_bytes(b"12345")
+    assert ui.disk(target) == 5
+    (target / "a").write_bytes(b"1")
+    clock.now += 2
+    assert ui.disk(target) == 5  # kept for ten seconds
+    _write(root, _rewritten(_lines(root)[:6], 3))
+    ui.record()
+    assert ui.disk(target) == 1
+
+
+def test_after_a_removal_the_ui_shows_the_new_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    root = tmp_path / "demo"
+    ids = make_demo(root, two_packs=True)
+    clock = Clock()
+    ui = UiProject(root, clock)
+    before = ui.record()
+    assert ui.record().ledger.get("Run", ids["review"])
+    project = Project(root)
+    svc = project.open()
+    for run in ("review", "open"):
+        svc.end_run(OWNER, ids[run], decided("end the run"))
+    done = svc.remove_pack(OWNER, "toy-pack", [], decided("remove the pack"))
+    project.remove(done)
+    clock.now += 2
+    record = ui.record()
+    assert record.last_seq < before.last_seq and record.problem is None
+    assert {r["pack"] for r in record.ledger.query("Run")} == {"other-pack"}
     assert ui.status()["read_problem"] is None
 
 

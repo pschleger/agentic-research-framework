@@ -32,7 +32,7 @@ let kept = { id: null };
 function choices(id) {
   if (kept.id !== id) {
     kept = { id, selected: null, grouping: "instance", timelines: new Set(), opened: new Set(),
-             events: new Map(), more: false, arrived: true, view: null };
+             events: new Map(), more: false, epoch: null, arrived: true, view: null };
   }
   return kept;
 }
@@ -83,6 +83,15 @@ function places(c, ui) {
 
 export function render(root, c, project, arrived) {
   const ui = choices(c.summary.id);
+  // Events loaded of a record since rewritten are dropped.
+  const rewritten = ui.epoch !== null && ui.epoch !== project.record_epoch ||
+    (ui.events.size > 0 && Math.max(...ui.events.keys()) > project.last_seq);
+  if (rewritten) {
+    ui.events.clear();
+    ui.more = false;
+    ui.opened.clear();
+  }
+  ui.epoch = project.record_epoch;
   know(ui, c.record.events);
   ui.selected = chosen(c, ui);
   const at = places(c, ui);

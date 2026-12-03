@@ -226,6 +226,7 @@ async function show({ arrived = false } = {}) {
     if (ticket !== state.shown) return;
     state.project = project;
     state.lastSeq = project.last_seq;
+    state.epoch = project.record_epoch;
     state.failure = null;
     renderStatus();
     renderBanners();
@@ -284,7 +285,8 @@ async function poll() {
         grew = true;
         after = Math.max(after, ...answer.events.map((e) => e.seq));
       } while (answer.more);
-      if ((grew || answer.last_seq < state.lastSeq) && !inUse()) await show();
+      const rewritten = answer.last_seq < state.lastSeq || answer.record_epoch !== state.epoch;
+      if ((grew || rewritten) && !inUse()) await show();
     }
   } catch (error) {
     failed(error);

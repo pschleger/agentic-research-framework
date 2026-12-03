@@ -8,8 +8,9 @@ import { eventColumns, eventRows } from "./events-table.js";
 // Load the page of events before the oldest known.
 export async function older(view) {
   const { ui, c } = view;
-  const before = Math.min(...ui.events.keys());
+  const [before, epoch] = [Math.min(...ui.events.keys()), ui.epoch];
   const page = await api(`/api/events?run=${encodeURIComponent(c.summary.id)}&before=${before}`);
+  if (ui.epoch !== epoch) return;  // the record was rewritten while the page was read
   for (const e of page.events) ui.events.set(e.seq, e);
   ui.more = page.more;
 }

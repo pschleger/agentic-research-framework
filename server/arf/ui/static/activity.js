@@ -11,9 +11,9 @@ import { hiddenSwitch, hiddenTag, showHidden } from "./hidden.js";
 // What the page keeps for its lifetime: the case chosen (null for all), the
 // query the loaded events answer, those events and their cases by `seq`, the
 // rows opened, whether older events remain, how often the events were dropped,
-// and the last render's `draw`.
+// the record's epoch they were read in, and the last render's `draw`.
 const kept = { chosen: null, query: null, events: new Map(), runs: new Map(), opened: new Set(),
-               more: false, dropped: 0, draw: null };
+               more: false, dropped: 0, epoch: null, draw: null };
 
 // The query for the page's choices: the chosen case's events, else every
 // event, those of hidden cases only with the switch on.
@@ -43,9 +43,18 @@ export async function load() {
 }
 
 // Take the newest page into the events loaded. Events of another query are
-// dropped first. A page that leaves a gap drops the events loaded, and with
-// them any older page still being read.
-function take(data) {
+// dropped first, and so are all of them when the record was read again from
+// the start (its epoch changed) or ends below the newest event loaded: they
+// are of a record that was rewritten. A page that leaves a gap drops the
+// events loaded, and with them any older page still being read.
+function take(data, project) {
+  const rewritten = kept.epoch !== null && kept.epoch !== project.record_epoch ||
+    (kept.events.size > 0 && Math.max(...kept.events.keys()) > data.newest.last_seq);
+  if (rewritten) {
+    drop();
+    kept.opened.clear();
+  }
+  kept.epoch = project.record_epoch;
   if (kept.query !== data.query) {
     drop();
     kept.query = data.query;
@@ -87,7 +96,7 @@ export function render(root, data, project) {
   // gives way to all cases.
   if (kept.chosen !== null && hidden.has(kept.chosen) && !showHidden()) kept.chosen = null;
   if (data.query === query()) {
-    take(data);
+    take(data, project);
   } else {
     drop();
     reread();
