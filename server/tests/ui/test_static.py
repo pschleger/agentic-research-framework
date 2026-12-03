@@ -33,6 +33,20 @@ def test_the_page_has_no_inline_script_style_or_handler():
         assert not re.search(r"""setAttribute\(\s*["'](style|on[a-z]+)["']""", f.read_text()), f
 
 
+def test_the_switch_for_hidden_cases_is_served_to_both_views():
+    assert (STATIC / "hidden.js").is_file()
+    for name in ("overview.js", "case.js"):
+        assert re.search(r"""\bfrom\s+["']\./hidden\.js["']""", (STATIC / name).read_text()), name
+
+
+def test_the_scripts_set_no_style_or_handler_through_el():
+    """`el()` refuses both at run time; this finds them before a page throws."""
+    files = list(STATIC.glob("*.js"))
+    assert STATIC / "hidden.js" in files
+    for f in files:
+        assert not re.search(r"""[{,]\s*["']?(style|on[a-z]+)["']?\s*:""", f.read_text()), f
+
+
 def test_the_fonts_ship_with_their_licence():
     fonts = STATIC / "fonts"
     assert len(list(fonts.glob("*.woff2"))) == 4 and (fonts / "LICENSE.txt").is_file()

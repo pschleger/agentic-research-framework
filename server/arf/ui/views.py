@@ -104,6 +104,7 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
         "defects": sum(len(ledger.query("Defect", attempt_id=a["id"])) for a in attempts),
         "ready": ready(ledger, run, best),
         "pack_missing": pack is None,
+        "hidden": run.get("hidden") is True,  # a record without the field is not hidden
     }
 
 

@@ -188,6 +188,18 @@ a.fig:focus-visible { outline-offset: 4px; }
   transition: background-color var(--quick); }
 .select select:hover { background: var(--layer-hover); }
 .select .icon { position: absolute; right: 12px; pointer-events: none; }
+/* The controls at the right of a section head, and the checkbox among them:
+   a native box in primary ink with its label, 32 px high like the select. The
+   pair shows its focus as one, as a card or a row does. */
+.controls { display: flex; align-items: center; gap: 16px; }
+.check { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; }
+.check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--text-primary);
+  cursor: pointer; }
+.check label { cursor: pointer; }
+@supports selector(:has(a)) {
+  .check:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .check input:focus-visible { outline: none; }
+}
 
 /* ---- data tables ---- */
 .table-wrap { overflow-x: auto; }
@@ -203,6 +215,7 @@ td.num, th.num { text-align: right; }
 td.num { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; word-spacing: -.25em; }
 td .meta { margin-top: 2px; }
 td .ids { white-space: nowrap; }
+.ids .tag { margin-left: 4px; vertical-align: middle; }
 td.num .meta { font-family: var(--sans); word-spacing: 0; }
 td .attempts { min-width: 168px; margin-top: 4px; }
 time { white-space: nowrap; }

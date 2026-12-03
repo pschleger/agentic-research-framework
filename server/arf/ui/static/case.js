@@ -12,6 +12,7 @@ import { path } from "./case-path.js";
 import { decisions } from "./case-decisions.js";
 import { cost } from "./case-cost.js";
 import { record, older } from "./case-record.js";
+import { hiddenTag } from "./hidden.js";
 
 const SECTIONS = [["result", "Result", result], ["evidence", "Evidence", evidence],
                   ["path", "Path", path], ["decisions", "Decisions", decisions],
@@ -146,6 +147,7 @@ export function render(root, c) {
   const page = el("div", { class: "case" },
     el("a", { class: "crumb", href: "/" }, icon("arrow-left"), "Cases"),
     head(c),
+    c.summary.hidden ? hiddenLine(c.summary.id) : null,
     c.summary.pack_missing ? el("p", { class: "lede" }, MISSING_PACK) : null,
     tabs(c));
   for (const [id, , build] of SECTIONS) {
@@ -180,7 +182,7 @@ function head(c) {
       el("p", { class: "sub" }, el("span", { class: "mono" }, s.id),
          ` · tier ${s.tier} · ${s.mode} mode · ${reviews}`),
       el("div", { class: "tags" }, tag(ended ? "ended" : "running"),
-         s.ready.length ? tag("ready") : null),
+         s.hidden ? hiddenTag() : null, s.ready.length ? tag("ready") : null),
       strip(s.attempt_states, true)),
     el("div", { class: "figs" },
       figure(number(s.score), (ended ? "final score" : "score so far") + named, "#result"),
@@ -188,6 +190,12 @@ function head(c) {
              "instances covered", "#result"),
       figure(span, ended ? "from start to end" : "since the start", "#cost"),
       figure(tokens(s.tokens), "tokens", "#cost")));
+}
+
+// What a hidden case's page says under its header: the way to show it again.
+function hiddenLine(id) {
+  return el("p", { class: "lede" }, "This case is hidden from the overview. ",
+            el("code", {}, `/arf:hide-case ${id} --show`), " in a session shows it again.");
 }
 
 function tabs(c) {
