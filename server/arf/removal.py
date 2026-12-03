@@ -429,24 +429,38 @@ def _stored_events(log_path: Path) -> list[dict]:
 def check_against_log(arf: Path, journal: dict, events: list[dict], stored: list[dict]) -> None:
     """Raise ValueError, naming the journal, unless the journal's new log
     `events` was made from the stored log `stored`: its events before
-    `first_changed` are the stored ones, and every later event but the last
-    is a stored event, apart from `seq` and `prev`, in the stored order."""
+    `first_changed` are the stored ones, every later event but the last is a
+    stored event, apart from `seq` and `prev`, in the stored order, and every
+    stored event it leaves out is on a record the journal names as removed."""
     def bare(event: dict) -> dict:
         return {k: v for k, v in event.items() if k not in ("seq", "prev")}
 
     where = Path(arf) / JOURNAL
+    mismatch = f"the removal's journal in {where} does not match the record's log"
     first = journal["first_changed"]
     if not 1 <= first <= len(events) or first - 1 > len(stored) or (
             events[:first - 1] != stored[:first - 1]):
-        raise ValueError(f"the removal's journal in {where} does not match the record's log: "
-                         f"its events before seq {first} are not the log's")
-    later = iter(bare(event) for event in stored[first - 1:])
+        raise ValueError(f"{mismatch}: its events before seq {first} are not the log's")
+    removed = {(kind, record_id) for kind, ids in journal["removed"].items()
+               for record_id in ids}
+
+    def left_out(event: dict) -> None:
+        if (event.get("kind"), event.get("id")) not in removed:
+            raise ValueError(f"{mismatch}: it leaves out the log's event {event.get('seq')}, "
+                             "which is on no removed record")
+
+    rest, at = stored[first - 1:], 0
     for event in events[first - 1:-1]:
         wanted = bare(event)
-        if not any(found == wanted for found in later):
-            raise ValueError(f"the removal's journal in {where} does not match the record's "
-                             f"log: its event {event.get('seq')} is not one of the log's, in "
-                             "the log's order")
+        while at < len(rest) and bare(rest[at]) != wanted:
+            left_out(rest[at])
+            at += 1
+        if at == len(rest):
+            raise ValueError(f"{mismatch}: its event {event.get('seq')} is not one of the "
+                             "log's, in the log's order")
+        at += 1
+    for event in rest[at:]:
+        left_out(event)
 
 
 def delete_files(root: Path, journal: dict, keep: Iterable[str] = ()) -> list[str]:
@@ -489,20 +503,24 @@ def delete_files(root: Path, journal: dict, keep: Iterable[str] = ()) -> list[st
 def complete(root: Path, arf: Path,
              replace_log: Callable[[dict, list[dict]], None]) -> list[str] | None:
     """Complete the removal whose journal is in `arf`, for the project at
-    `root`: check the journal's new log, put it in the place of the stored
-    one with `replace_log(journal, events)`, delete the files, and remove the
-    journal. Return the paths that remain (see `delete_files`), or None when
+    `root`: check the journal's new log, make the journal durable, put the
+    new log in the place of the stored one with `replace_log(journal,
+    events)`, delete the files, and remove the journal. Return the paths that remain (see `delete_files`), or None when
     no removal is pending. Raise ValueError or ChainError, having changed
     nothing, when the new log does not verify, does not end in the removal
     of the journal's pack, does not replay, or holds a record the journal
-    names as removed; `replace_log` refuses, the same way, a new log that was
-    not made from the stored one (see `check_against_log`)."""
+    names as removed; and OSError, having changed nothing, when the journal
+    cannot be made durable. `replace_log` refuses, the same way, a new log
+    that was not made from the stored one (see `check_against_log`)."""
     root, arf = Path(root), Path(arf)
     journal = pending(arf)
     if journal is None:
         return None
     events = journal_events(arf)
     after = _checked(journal, events)
+    # The journal is durable before anything changes.
+    _sync_directory(arf / JOURNAL)
+    _sync_directory(arf)
     replace_log(journal, events)
     remaining = delete_files(root, journal, keep=holdings.named_hashes(
         {kind: after.query(kind) for kind in KINDS}))

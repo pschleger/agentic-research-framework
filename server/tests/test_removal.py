@@ -958,3 +958,83 @@ def test_a_journal_whose_kept_event_differs_from_the_log_is_refused(project_with
     assert sorted(str(p) for p in root.rglob("*")) == listing
     with pytest.raises(StoreUnavailable, match="does not match"):
         Project(root).open()
+
+
+def test_a_journal_that_drops_a_kept_event_is_refused(project_with_two_packs):
+    project, other = project_with_two_packs
+    root, arf = project.root, project.arf
+    usage = project.service.record_usage(other, "worker-9", "worker", {"input": 1}, 1.0,
+                                         message_ids=["m9"], transcript="t9")
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    project.close()
+    old = read_log(arf)
+
+    def drop(events):
+        events[:] = [e for e in events if (e["kind"], e["id"]) != ("Usage", usage)]
+    rewrite_journal_events(arf, drop)
+    listing = sorted(str(p) for p in root.rglob("*"))
+    with pytest.raises(ValueError, match="removal"):
+        removal.complete(root, arf, replace_file(arf))
+    assert read_log(arf) == old
+    assert sorted(str(p) for p in root.rglob("*")) == listing
+    with pytest.raises(StoreUnavailable, match="does not match"):
+        Project(root).open()
+
+
+def test_removals_interrupted_one_after_another_complete(project_with_two_packs):
+    """A second removal after a first, and a pack that has only a source,
+    each completed on open from its journal."""
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    third = root / "packs" / "third"
+    shutil.copytree(root / "packs" / TOY, third)
+    (third / "pack.toml").write_text((third / "pack.toml").read_text().replace(
+        'name = "toy-pack"', 'name = "third"'))
+    first = prepared(project)
+    removal.write_journal(arf, first, "file")
+    project.close()
+    assert_done(project, first)
+    svc = project.open()
+    for run in svc.ledger.query("Run", pack=OTHER, state="open"):
+        end(svc, run["id"])
+    second = prepared(project, OTHER)
+    removal.write_journal(arf, second, "file")
+    project.close()
+    assert_done(project, second)
+    project.open()
+    only_source = prepared(project, "third")
+    assert only_source.removed == {} and only_source.paths == ["packs/third"]
+    removal.write_journal(arf, only_source, "file")
+    project.close()
+    removal.replace_file_log(arf)
+    assert_done(project, only_source)
+    assert [e["id"] for e in only_source.events if e["op"] == "remove_pack"] == [
+        TOY, OTHER, "third"]
+
+
+def test_a_journal_not_yet_durable_stops_the_completion_before_anything_changes(
+        project_with_two_packs, monkeypatch):
+    project, other = project_with_two_packs
+    root, arf = project.root, project.arf
+    stale = project.service
+    old = read_log(arf)
+    done = prepared(project)
+    real = removal._sync_directory
+
+    def fails(path):
+        if os.fspath(path) in (os.fspath(arf), os.fspath(arf / "removal")):
+            raise OSError(5, "Input/output error")
+        real(path)
+    monkeypatch.setattr(removal, "_sync_directory", fails)
+    with pytest.raises(OSError):
+        project.remove(done)
+    monkeypatch.setattr(removal, "_sync_directory", real)
+    assert project.service is None and removal.pending(arf) is not None
+    assert read_log(arf) == old
+    for path in done.paths:
+        assert os.path.lexists(root / path), path
+    with pytest.raises(GuardError, match="Call again"):
+        stale.log_message(other, "owner", "coordinator", b"too late")
+    project.close()
+    assert_done(project, done)
