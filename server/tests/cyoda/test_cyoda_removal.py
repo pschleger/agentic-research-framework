@@ -17,6 +17,7 @@ from arf.cyoda.instance import MODELS
 from arf.cyoda.ledger import (DEFAULT_CHUNK_THRESHOLD, CyodaLedger, changed_records, event_data,
                               read_content)
 from arf.ledger import GuardError
+from arf.ledger.eventstore import ChainError
 from arf.ledger.interface import KINDS
 from arf.project import Project
 from arf.registry import PackRegistry
@@ -67,9 +68,9 @@ def journaled(svc, pack=TOY):
                            client=svc.ledger.client)
 
 
-def replacer(client, chunk_threshold=DEFAULT_CHUNK_THRESHOLD):
-    return lambda journal, events: cyoda_removal.replace_log(client, journal, events,
-                                                             chunk_threshold)
+def replacer(client, arf, chunk_threshold=DEFAULT_CHUNK_THRESHOLD):
+    return lambda journal, events: cyoda_removal.replace_log(
+        client, journal, events, chunk_threshold, arf=arf)
 
 
 def by_id(rows):
@@ -135,7 +136,7 @@ def test_a_removal_in_cyoda_leaves_a_record_without_the_pack(make):
     # A remaining record whose last event moves to a new seq.
     assert any(last_seq(record.old, (kind, r["id"])) != last_seq(done.events, (kind, r["id"]))
                for kind, rows in record.remaining.items() for r in rows)
-    assert removal.complete(record.root, record.arf, replacer(record.client)) == []
+    assert removal.complete(record.root, record.arf, replacer(record.client, record.arf)) == []
     assert_removed(record)
     assert removal.pending(record.arf) is None
     assert not os.path.lexists(record.root / "packs" / TOY)
@@ -144,14 +145,14 @@ def test_a_removal_in_cyoda_leaves_a_record_without_the_pack(make):
 
 def test_it_replays_through_the_file_ledger_afterwards(make, tmp_path):
     record = journaled(make())
-    removal.complete(record.root, record.arf, replacer(record.client))
+    removal.complete(record.root, record.arf, replacer(record.client, record.arf))
     again = CyodaLedger(record.client, record.arf / "artifacts")
     assert_replays_through_the_file_ledger(SimpleNamespace(ledger=again), tmp_path)
 
 
 def test_replace_log_twice_changes_nothing(make, monkeypatch):
     record = journaled(make(SMALL))
-    replace = replacer(record.client, SMALL)
+    replace = replacer(record.client, record.arf, SMALL)
     replace(record.journal, record.done.events)
     before = snapshot(record.client)
     calls = watch_writes(record.client, monkeypatch)
@@ -213,12 +214,13 @@ def test_an_interrupted_replacement_is_completed_by_running_it_again(make, monke
     fresh = copy.copy(record.client)  # the next process's own client
     history = stopping(record.client, monkeypatch, STOPS[stop_after])
     with pytest.raises(Stopped):
-        removal.complete(record.root, record.arf, replacer(record.client, SMALL))
+        removal.complete(record.root, record.arf, replacer(record.client, record.arf, SMALL))
     assert removal.pending(record.arf) is not None
+    assert (record.arf / "removal" / "begun").is_file()  # marked before the first change
     if stop_after == "event_chunks_deleted":
         assert [name for name, _ in history] == ["delete_messages"]
     monkeypatch.undo()
-    assert removal.complete(record.root, record.arf, replacer(fresh, SMALL)) == []
+    assert removal.complete(record.root, record.arf, replacer(fresh, record.arf, SMALL)) == []
     record.client = fresh
     assert_removed(record, SMALL)
 
@@ -231,7 +233,7 @@ def test_large_events_and_records_lose_their_chunks(make):
     record_chunks = [c for kind, ids in done.removed.items() for e in client.list(kind)
                      if e["data"]["ledger_id"] in ids for c in e["data"]["chunks"]]
     assert event_chunks and record_chunks
-    removal.complete(record.root, record.arf, replacer(client, SMALL))
+    removal.complete(record.root, record.arf, replacer(client, record.arf, SMALL))
     for message in event_chunks + record_chunks:
         with pytest.raises(CyodaError) as missing:
             client.get_message(message)
@@ -249,7 +251,7 @@ def test_the_ledger_goes_on_after_a_removal(make):
     svc = make()
     record = journaled(svc)
     client, n = record.client, len(record.done.events)
-    removal.complete(record.root, record.arf, replacer(client))
+    removal.complete(record.root, record.arf, replacer(client, record.arf))
     again = LedgerService(CyodaLedger(client, record.arf / "artifacts"), svc.packs,
                           project_dir=record.root)
     again.log_message(record.other, "owner", "coordinator", b"carry on")
@@ -280,7 +282,7 @@ def test_a_journal_not_made_from_the_stored_log_is_refused(make, monkeypatch):
     assert first > 2
     before = snapshot(client)
     calls = watch_writes(client, monkeypatch)
-    replace = replacer(client)
+    replace = replacer(client, record.arf)
     # A kept event before the first change, or a kept event after it, differs.
     for position in (first - 2, first):
         with pytest.raises(ValueError, match="does not match the record's log"):
@@ -299,13 +301,13 @@ def test_a_replacement_under_way_refuses_a_journal_not_made_from_the_log(make, m
     assert done.first_changed > 2
     stopping(client, monkeypatch, STOPS[stop_after])
     with pytest.raises(Stopped):
-        replacer(client)(record.journal, done.events)
+        replacer(client, record.arf)(record.journal, done.events)
     monkeypatch.undo()
     before = snapshot(client)
     with pytest.raises(ValueError, match="does not match the record's log: its events before"):
-        replacer(client)(record.journal, altered(done.events, done.first_changed - 2))
+        replacer(client, record.arf)(record.journal, altered(done.events, done.first_changed - 2))
     assert snapshot(client) == before
-    replacer(client)(record.journal, done.events)
+    replacer(client, record.arf)(record.journal, done.events)
     assert_removed(record)
 
 
@@ -318,8 +320,93 @@ def test_old_and_new_events_together_are_refused(make):
     client.create("Event", event_data(client, done.events[first - 1], DEFAULT_CHUNK_THRESHOLD))
     before = snapshot(client)
     with pytest.raises(ValueError, match="holds both events of the removal's new log and others"):
-        replacer(client)(record.journal, done.events)
+        replacer(client, record.arf)(record.journal, done.events)
     assert snapshot(client) == before
+
+
+def test_an_unreadable_old_event_before_the_replacement_has_begun_is_refused(make,
+                                                                             monkeypatch):
+    record = journaled(make(SMALL), OTHER)
+    client, done = record.client, record.done
+    first = done.first_changed
+    chunked = [e for e in client.list("Event") if e["data"]["seq"] >= first
+               and e["data"]["chunks"]]
+    assert chunked
+    client.delete_messages([chunked[-1]["data"]["chunks"][0]])  # lost, not by a removal
+    before = snapshot(client)
+    calls = watch_writes(client, monkeypatch)
+    # Neither a journal not made from the log nor the right one is carried out.
+    for events in (altered(done.events, first + 1), done.events):
+        with pytest.raises(ValueError, match="cannot be checked against the record's log"):
+            replacer(client, record.arf, SMALL)(record.journal, events)
+    assert calls == [] and snapshot(client) == before
+    assert not os.path.lexists(record.arf / "removal" / "begun")
+
+
+def test_new_events_on_a_replacement_not_marked_as_begun_are_refused(make, monkeypatch):
+    record = journaled(make())
+    client, done = record.client, record.done
+    stopping(client, monkeypatch, STOPS["some_events_created"])
+    with pytest.raises(Stopped):
+        replacer(client, record.arf)(record.journal, done.events)
+    monkeypatch.undo()
+    (record.arf / "removal" / "begun").unlink()
+    before = snapshot(client)
+    with pytest.raises(ValueError, match="has not begun"):
+        replacer(client, record.arf)(record.journal, done.events)
+    assert snapshot(client) == before
+
+
+def test_a_replacement_marked_as_begun_before_anything_changed_completes(make):
+    record = journaled(make(SMALL))
+    (record.arf / "removal" / "begun").write_bytes(b"")  # the process stopped right after
+    assert removal.complete(record.root, record.arf,
+                            replacer(record.client, record.arf, SMALL)) == []
+    assert_removed(record, SMALL)
+    assert not os.path.lexists(record.arf / "removal")
+
+
+def test_a_stale_duplicate_entity_of_a_remaining_record_goes(make):
+    record = journaled(make())
+    client, done = record.client, record.done
+    # A remaining record changed by an event that comes after its new last seq.
+    chosen = next((kind, r["id"], seq) for kind, rows in record.remaining.items() for r in rows
+                  for seq in [e["seq"] for e in record.old
+                              if (kind, r["id"]) in changed_records(e)][:-1]
+                  if seq > last_seq(done.events, (kind, r["id"])))
+    kind, record_id, seq = chosen
+    (entity,) = [e for e in client.list(kind) if e["data"]["ledger_id"] == record_id]
+    client.create(kind, {**entity["data"], "seq": seq})  # as a create whose answer was lost
+    assert removal.complete(record.root, record.arf, replacer(client, record.arf)) == []
+    assert_removed(record)  # one entity per record, and nothing behind
+    (kept,) = [e for e in client.list(kind) if e["data"]["ledger_id"] == record_id]
+    assert kept["data"]["seq"] == last_seq(done.events, (kind, record_id))
+
+
+@pytest.mark.parametrize("seq", [None, "late"])
+def test_an_event_entity_without_an_integer_seq_is_a_broken_log(make, monkeypatch, seq):
+    record = journaled(make())
+    client = record.client
+    before = snapshot(client)
+    listing = client.list
+
+    def damaged(model):
+        found = listing(model)
+        if model == "Event":
+            stray = copy.deepcopy(found[0])
+            if seq is None:
+                del stray["data"]["seq"]
+            else:
+                stray["data"]["seq"] = seq
+            found = found + [stray]
+        return found
+
+    monkeypatch.setattr(client, "list", damaged)
+    with pytest.raises(ChainError, match="integer seq"):
+        replacer(client, record.arf)(record.journal, record.done.events)
+    monkeypatch.undo()
+    assert snapshot(client) == before
+    assert not os.path.lexists(record.arf / "removal" / "begun")
 
 
 # ---- through Project, on an instance of its own --------------------------------

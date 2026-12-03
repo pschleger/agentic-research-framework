@@ -13,6 +13,8 @@ A removal is carried out through its journal, `.arf/removal/`:
                     "paths", "artifacts"}: the pack, the store the record is
                     kept on, and `Removal`'s fields of the same names
     events.jsonl    the new log, one event per line as the file store keeps it
+    begun           present once a replacement of the log that is not one step
+                    (Cyoda's, see arf.cyoda.removal) has begun changing it
 
 The journal is written in full, beside its place, and moved there in one
 step before anything changes. Then the stored log is replaced by the new one,
@@ -55,6 +57,9 @@ JOURNAL = "removal"
 JOURNAL_FILE = "journal.json"
 EVENTS_FILE = "events.jsonl"
 FORMAT = 1
+# The mark, in the journal's directory, that a store's replacement of its
+# log has begun.
+BEGUN = "begun"
 # The prefix of the directories under `.arf/` that a journal is written in
 # before it is moved into place, and moved aside to once it is complete.
 LEFTOVER = f".{JOURNAL}-"
@@ -412,6 +417,19 @@ def replace_file_log(arf: Path) -> None:
             os.unlink(partial)
         raise
     _sync_directory(log_path.parent)
+
+
+def mark_begun(arf: Path) -> None:
+    """Mark, in the journal's directory under `arf`, that the replacement of
+    the stored log has begun: the mark is synced, and the directory."""
+    directory = Path(arf) / JOURNAL
+    _write_synced(directory / BEGUN, b"")
+    _sync_directory(directory)
+
+
+def has_begun(arf: Path) -> bool:
+    """Whether the replacement of the stored log is marked as begun."""
+    return os.path.lexists(Path(arf) / JOURNAL / BEGUN)
 
 
 def _stored_events(log_path: Path) -> list[dict]:

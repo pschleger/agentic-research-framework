@@ -166,7 +166,8 @@ class Project:
             return lambda journal, events: removals.replace_file_log(self.arf)
         if store == "cyoda" and self._cyoda is not None:
             client = self._cyoda.client()
-            return lambda journal, events: cyoda_removal.replace_log(client, journal, events)
+            return lambda journal, events: cyoda_removal.replace_log(client, journal, events,
+                                                                     arf=self.arf)
         return None
 
     def _pending_removal(self, store: str) -> dict | None:
