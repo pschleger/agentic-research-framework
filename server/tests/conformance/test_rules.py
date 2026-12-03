@@ -29,7 +29,8 @@ TOOL_TABLE = {
     "start_run": {"human_owner"}, "freeze_checker": {"human_owner"},
     "accept_result": {"human_owner"}, "approve_branch": {"human_owner"},
     "set_mode": {"human_owner"}, "end_run": {"human_owner"},
-    "set_hidden": {"human_owner"},
+    "set_hidden": {"human_owner"}, "remove_pack": {"human_owner"},
+    "removal_plan": {"coordinator", "human_owner"},
     "open_output": {"coordinator", "human_owner", "worker", "referee"},
     "export": {"coordinator"}, "report": {"coordinator"},
 }

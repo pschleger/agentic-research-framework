@@ -1,26 +1,67 @@
-"""Removing a pack from a project: what a removal would take, and the removal
-prepared in full. Nothing here writes or deletes.
+"""Removing a pack from a project: what a removal would take, the removal
+prepared in full, and carrying it out.
 
 What belongs to a pack, and where its files are, is `holdings`' to say. A
 removal also offers, as candidates the owner may confirm, the working
 directories named exactly after one of the pack's run or target IDs, one or
-two levels below the project root, outside `runs/` and `.arf/`; a symbolic
-link is neither a candidate nor followed to find one."""
+two levels below the project root, outside `runs/`, `packs/` and `.arf/`; a
+symbolic link is neither a candidate nor followed to find one.
+
+A removal is carried out through its journal, `.arf/removal/`:
+
+    journal.json    {"format": 1, "pack", "store", "first_changed", "removed",
+                    "paths", "artifacts"}: the pack, the store the record is
+                    kept on, and `Removal`'s fields of the same names
+    events.jsonl    the new log, one event per line as the file store keeps it
+
+The journal is written in full, beside its place, and moved there in one
+step before anything changes. Then the stored log is replaced by the new one,
+the files are deleted, and last the journal is moved aside in one step and
+deleted. Each step can be taken again with the same result, so a removal
+that was interrupted is completed by taking every step again (`complete`);
+until the journal is moved aside, the removal is not done, and the project's
+record does not open without completing it.
+
+Deleting takes nothing on trust from the journal, which is a file on disk:
+each path is checked again to be one a removal of the journal's pack can
+name, and to be inside the project and reached through no symbolic link, at
+the moment it is deleted. A link is never followed, inside a directory being
+deleted or above it. An artifact file a record of the new log names is not
+deleted."""
 from __future__ import annotations
 
+import contextlib
 import copy
+import json
 import os
+import shutil
+import stat
+import tempfile
 import time
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable
 
 from . import holdings
-from .ledger.eventstore import MemoryLedger, event_hash
+from .ledger.eventstore import MemoryLedger, event_hash, verify_chain
+from .ledger.filestore import event_line
 from .ledger.interface import KINDS, Actor, GuardError
 
 # The top-level directories no candidate is looked for in.
-NOT_SEARCHED = (".arf", "runs")
+NOT_SEARCHED = (".arf", "runs", "packs")
+
+# The journal's directory under `.arf/`, and its files.
+JOURNAL = "removal"
+JOURNAL_FILE = "journal.json"
+EVENTS_FILE = "events.jsonl"
+FORMAT = 1
+# The prefix of the directories under `.arf/` that a journal is written in
+# before it is moved into place, and moved aside to once it is complete.
+LEFTOVER = f".{JOURNAL}-"
+
+# Why a removal is refused while an earlier one is not complete.
+PENDING = ("an earlier removal is not complete: its journal is in .arf/removal/. Opening the "
+           "project's record again completes it")
 
 
 @dataclass
@@ -98,6 +139,8 @@ def _assess(ledger, root: Path, pack: str, also: list,
     artifact_files = [holdings.artifact_path(arf, sha) for sha in artifacts]
 
     reasons = []
+    if os.path.lexists(arf / JOURNAL):
+        reasons.append(PENDING)
     if not known:
         reasons.append(f"no pack named {pack!r} is in the record or in the project")
     for run in runs:
@@ -122,7 +165,8 @@ def _assess(ledger, root: Path, pack: str, also: list,
             new = MemoryLedger(_chained([e for e in events if e["seq"] not in taken]),
                                clock=clock or time.time)
         except (GuardError, KeyError, ValueError) as exc:
-            reasons.append(f"the events that remain without {pack} do not replay: {exc}")
+            reasons.append(f"the events that remain without {pack} do not replay: "
+                           f"{_message(exc)}")
 
     counted: dict[str, set[str]] = {}
     for usage in records["Usage"]:
@@ -152,6 +196,13 @@ def _assess(ledger, root: Path, pack: str, also: list,
         "counter": _counter(ledger, events),
         "counted": {t: sorted(ids) for t, ids in sorted(counted.items())},
     }
+
+
+def _message(exc: Exception) -> str:
+    """What `exc` says: a KeyError's message as it was given, not quoted again."""
+    if isinstance(exc, KeyError) and exc.args:
+        return str(exc.args[0])
+    return str(exc)
 
 
 def _chained(events: list[dict]) -> list[dict]:
@@ -248,3 +299,258 @@ def _bytes(path: Path) -> int | None:
         return total
     except OSError:
         return None
+
+
+# ---- carrying a removal out ------------------------------------------------
+
+def write_journal(arf: Path, removal: Removal, store: str) -> None:
+    """Write `removal`'s journal, for a record kept on `store`, into
+    `arf/removal/`: both files into a new directory beside it, each synced,
+    then the directory moved into place in one step. Raise GuardError when
+    a journal is there already."""
+    arf = Path(arf)
+    target = arf / JOURNAL
+    if os.path.lexists(target):
+        raise GuardError(PENDING)
+    journal = {"format": FORMAT, "pack": removal.pack, "store": store,
+               "first_changed": removal.first_changed, "removed": removal.removed,
+               "paths": removal.paths, "artifacts": removal.artifacts}
+    _clear_leftovers(arf)
+    partial = Path(tempfile.mkdtemp(dir=arf, prefix=LEFTOVER))
+    try:
+        _write_synced(partial / EVENTS_FILE, b"".join(event_line(e) for e in removal.events))
+        _write_synced(partial / JOURNAL_FILE,
+                      (json.dumps(journal, sort_keys=True) + "\n").encode("utf-8"))
+        _sync_directory(partial)
+        os.rename(partial, target)
+    except BaseException:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
+    _sync_directory(arf)
+
+
+def pending(arf: Path) -> dict | None:
+    """The journal of a removal not yet complete, or None when there is
+    none. Raise ValueError when the journal cannot be read or is not one."""
+    directory = Path(arf) / JOURNAL
+    if not os.path.lexists(directory):
+        return None
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"{directory} is not a directory")
+    try:
+        journal = json.loads((directory / JOURNAL_FILE).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"the removal's journal {directory / JOURNAL_FILE} cannot be read: "
+                         f"{exc}") from exc
+    if not _is_journal(journal):
+        raise ValueError(f"{directory / JOURNAL_FILE} is not a removal's journal")
+    return journal
+
+
+def _is_journal(journal: object) -> bool:
+    def strings(value: object) -> bool:
+        return isinstance(value, list) and all(isinstance(v, str) for v in value)
+    return (isinstance(journal, dict)
+            and journal.get("format") == FORMAT
+            and isinstance(journal.get("pack"), str)
+            and isinstance(journal.get("store"), str)
+            and type(journal.get("first_changed")) is int
+            and isinstance(journal.get("removed"), dict)
+            and all(isinstance(k, str) and strings(v) for k, v in journal["removed"].items())
+            and strings(journal.get("paths")) and strings(journal.get("artifacts")))
+
+
+def journal_events(arf: Path) -> list[dict]:
+    """The new log the journal holds. Raise ValueError when it cannot be
+    read, and ChainError when its chain is broken."""
+    path = Path(arf) / JOURNAL / EVENTS_FILE
+    try:
+        with path.open("rb") as f:
+            events = [json.loads(line.decode("utf-8")) for line in f if line.strip()]
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"the removal's new log {path} cannot be read: {exc}") from exc
+    if not all(isinstance(event, dict) for event in events):
+        raise ValueError(f"the removal's new log {path} holds a line that is not an event")
+    verify_chain(events)
+    return events
+
+
+def replace_file_log(arf: Path) -> None:
+    """Put the journal's new log in the place of the file store's log,
+    `arf/ledger/events.jsonl`: written beside it and synced, moved into
+    place in one step, and the directory synced."""
+    arf = Path(arf)
+    data = (arf / JOURNAL / EVENTS_FILE).read_bytes()
+    log_path = arf / "ledger" / "events.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, partial = tempfile.mkstemp(dir=log_path.parent, prefix=f".{log_path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(partial, log_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(partial)
+        raise
+    _sync_directory(log_path.parent)
+
+
+def delete_files(root: Path, journal: dict, keep: Iterable[str] = ()) -> list[str]:
+    """Delete the journal's paths and artifact files from the project at
+    `root`, and return those that remain, as the journal gives them. A path
+    already gone is done. A path is not deleted, and remains, when it is not
+    one a removal of the journal's pack names (its source, its copies, its
+    runs' directories, or a working directory named after one of its run or
+    target IDs), when it is or is reached through a symbolic link or lies
+    outside the project, or when deleting it fails. An artifact whose hash
+    is in `keep` is not deleted; an artifact directory it empties goes."""
+    root = Path(root)
+    arf = root / ".arf"
+    remaining = []
+    for given in journal["paths"]:
+        if not _named_by(journal, given) or not _delete(root, root / given):
+            remaining.append(given)
+    keep = set(keep)
+    for sha in journal["artifacts"]:
+        if sha in keep:
+            continue
+        path = holdings.artifact_path(arf, sha)
+        if path is None or not _delete(root, path, directory=False):
+            remaining.append(path.relative_to(root).as_posix() if path is not None else sha)
+            continue
+        folder = path.parent
+        if _unsafe(root, folder) is None:
+            with contextlib.suppress(OSError):
+                os.rmdir(folder)  # only when it is empty
+    return remaining
+
+
+def complete(root: Path, arf: Path,
+             replace_log: Callable[[dict, list[dict]], None]) -> list[str] | None:
+    """Complete the removal whose journal is in `arf`, for the project at
+    `root`: check the journal's new log, put it in the place of the stored
+    one with `replace_log(journal, events)`, delete the files, and remove the
+    journal. Return the paths that remain (see `delete_files`), or None when
+    no removal is pending. Raise ValueError or ChainError, having changed
+    nothing, when the new log does not verify, does not end in the removal
+    of the journal's pack, does not replay, or holds a record the journal
+    names as removed."""
+    root, arf = Path(root), Path(arf)
+    journal = pending(arf)
+    if journal is None:
+        return None
+    events = journal_events(arf)
+    after = _checked(journal, events)
+    replace_log(journal, events)
+    remaining = delete_files(root, journal, keep=holdings.named_hashes(
+        {kind: after.query(kind) for kind in KINDS}))
+    # Moved aside in one step, the journal is gone at once; then deleted.
+    _clear_leftovers(arf)
+    os.rename(arf / JOURNAL, arf / f"{LEFTOVER}done")
+    _sync_directory(arf)
+    _clear_leftovers(arf)
+    return remaining
+
+
+def _clear_leftovers(arf: Path) -> None:
+    """Delete the directories a journal was written in or moved aside to, and
+    that an interruption left behind: `arf/.removal-*`, links left alone."""
+    with os.scandir(arf) as entries:
+        leftovers = [Path(e.path) for e in entries
+                     if e.name.startswith(LEFTOVER) and e.is_dir(follow_symlinks=False)]
+    for leftover in leftovers:
+        shutil.rmtree(leftover, ignore_errors=True)
+
+
+def _checked(journal: dict, events: list[dict]) -> MemoryLedger:
+    """The new log replayed, once it is shown to be the journal's."""
+    pack = journal["pack"]
+    last = events[-1] if events else {}
+    if (last.get("op"), last.get("kind"), last.get("id")) != ("remove_pack", "Pack", pack):
+        raise ValueError(f"the removal's new log does not end in the removal of {pack}")
+    try:
+        after = MemoryLedger(events)
+    except (GuardError, KeyError, ValueError) as exc:
+        raise ValueError(f"the removal's new log does not replay: {_message(exc)}") from exc
+    for kind, ids in journal["removed"].items():
+        if kind not in KINDS:
+            raise ValueError(f"the removal's journal names records of no kind {kind!r}")
+        for record_id in ids:
+            if not _is_id(kind, record_id):
+                raise ValueError(f"the removal's journal names {record_id!r}, which is not "
+                                 f"an ID of a {kind}")
+            with contextlib.suppress(KeyError):
+                after.get(kind, record_id)
+                raise ValueError(f"the removal's journal names {kind} {record_id} as removed, "
+                                 "and its new log holds it")
+    summary = last["removed"]
+    for kind, field in (("Run", "runs"), ("Target", "targets")):
+        named = summary.get(field)
+        if not isinstance(named, list) or sorted(journal["removed"].get(kind, [])) != sorted(
+                str(i) for i in named):
+            raise ValueError(f"the removal's journal and its new log name different "
+                             f"{field} as removed")
+    return after
+
+
+def _named_by(journal: dict, given: str) -> bool:
+    """Whether `given` is a path a removal of the journal's pack names: its
+    source, its copies, a run's directory, or a working directory named after
+    one of its run or target IDs, relative and without `..`."""
+    parts = given.split("/")
+    if not given or "\0" in given or PurePosixPath(given).is_absolute() or any(
+            part in ("", ".", "..") for part in parts):
+        return False
+    runs = journal["removed"].get("Run", [])
+    where = holdings.paths(Path("."), journal["pack"], runs)
+    fixed = {path.as_posix() for path in
+             [where["source"], where["copies"], *where["runs"].values()] if path is not None}
+    if given in fixed:
+        return True
+    ids = set(runs) | set(journal["removed"].get("Target", []))
+    return len(parts) <= 2 and parts[0] not in NOT_SEARCHED and parts[-1] in ids
+
+
+def _is_id(kind: str, record_id: str) -> bool:
+    """Whether `record_id` has the form of a ledger ID of a `kind` record."""
+    prefix, _, number = record_id.rpartition("-")
+    return prefix == kind.lower() and number.isascii() and number.isdigit()
+
+
+def _delete(root: Path, path: Path, directory: bool = True) -> bool:
+    """Delete `path`, a directory (only if `directory`) or a regular file,
+    following no symbolic link; whether it is gone. It is checked as it is
+    just before it is deleted."""
+    try:
+        if not os.path.lexists(path):
+            return True
+        if _unsafe(root, path) is not None:
+            return False
+        mode = os.lstat(path).st_mode
+        if directory and stat.S_ISDIR(mode):
+            shutil.rmtree(path)
+        elif stat.S_ISREG(mode):
+            os.unlink(path)
+        else:
+            return False
+    except OSError:
+        pass
+    return not os.path.lexists(path)
+
+
+def _write_synced(path: Path, data: bytes) -> None:
+    with open(path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _sync_directory(path: Path) -> None:
+    """Make the entries of directory `path` durable."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)

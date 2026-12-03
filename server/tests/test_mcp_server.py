@@ -3,6 +3,7 @@ SDK's stdio client as Claude Code talks to it, with calls stamped as the
 plugin's hook stamps them."""
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import pytest
 from pathlib import Path
 
 from arf.cyoda.process import process_info
+from arf.mcp_server import Session
 from arf.project import Project
 from arf.tools import TOOLS
 
@@ -361,6 +363,108 @@ async def test_export_writes_into_the_run_folder(project, path):
     assert any(e["op"] == "create" and e["kind"] == "Run" for e in events)
     events_in_record = (project / ".arf" / "ledger" / "events.jsonl").read_text().splitlines()
     assert [json.loads(line) for line in events_in_record] == events
+
+
+async def test_remove_pack_through_the_session(project, path):
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+        text = await ledger.refused("remove_pack", pack="toy-pack", also=[],
+                                    decision=decided("remove the pack"))
+        assert f"run {run['run_id']} of toy-pack is open; end it first" in text
+        await ledger.ok("end_run", run_id=run["run_id"], decision=decided("end it"))
+        plan = await ledger.ok("removal_plan", pack="toy-pack")
+        assert plan["refusals"] == [] and [r["id"] for r in plan["runs"]] == [run["run_id"]]
+        for tool, args in (("removal_plan", {}), ("remove_pack", {"also": [],
+                                                                 "decision": decided()})):
+            text = await ledger.refused(tool, actor=WORKER, pack="toy-pack", **args)
+            assert f"{tool} is not a tool for role 'worker'" in text
+        out = await ledger.ok("remove_pack", pack="toy-pack", also=[],
+                              decision=decided("remove the pack"))
+        status = await ledger.ok("status")
+        runs = await ledger.ok("query", kind="Run", fields=["id"])
+    log = [json.loads(line) for line in
+           (project / ".arf" / "ledger" / "events.jsonl").read_text().splitlines()]
+    assert out == {"pack": "toy-pack", "removed": log[-1]["removed"], "remaining_paths": [],
+                   "events": len(log)}
+    assert out["removed"]["runs"] == [run["run_id"]] and log[-1]["op"] == "remove_pack"
+    assert status["open_runs"] == [] and status["packs"] == []
+    assert status["attached_run"] is None and status["last_run"] is None
+    assert runs == [] and not (project / "packs" / "toy-pack").exists()
+
+
+def test_a_session_attached_to_a_removed_run_is_attached_to_none(project, monkeypatch):
+    """Every session attached to a removed run is attached to none, and
+    nothing a session sends is recorded against a removed run, even for a
+    session that still names it."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    transcript = Path(__file__).parent / "fixtures" / "transcripts" / "main.jsonl"
+    session = Session(Project(project))
+    later = stamp(None, None, session_id="session-2")
+    caller = stamp(None, None, session_id="session-4")
+    try:
+        run_id = session.call("start_run", {"pack": "toy-pack", "tier": "smoke",
+                                            "mode": "autonomous", "decision": decided(),
+                                            "_actor": MAIN})["run_id"]
+        session.call("run_state", {"run_id": run_id, "_actor": later})
+        assert session.attached == {MAIN["session_id"]: run_id, "session-2": run_id}
+        session.call("end_run", {"run_id": run_id, "decision": decided("end it"),
+                                 "_actor": MAIN})
+        session.call("remove_pack", {"pack": "toy-pack", "also": [],
+                                     "decision": decided("remove the pack"), "_actor": MAIN})
+        assert session.attached == {}
+        session.attached["session-3"] = run_id
+        for session_id in (MAIN["session_id"], "session-2", "session-3"):
+            inbox_line(project, {"kind": "prompt", "session_id": session_id,
+                                 "prompt": "Are you still there?"})
+            inbox_line(project, {"kind": "usage", "session_id": session_id, "agent_id": None,
+                                 "agent_type": None, "transcript": str(transcript)})
+        assert session.call("status", {"_actor": caller})["attached_run"] is None
+        for kind in ("Message", "Usage"):
+            assert session.call("query", {"kind": kind, "fields": ["id"],
+                                          "_actor": caller}) == []
+    finally:
+        session.close()
+    p = Project(project)
+    try:
+        ledger = p.open().ledger
+        assert ledger.query("Message") == [] and ledger.query("Usage") == []
+    finally:
+        p.close()
+
+
+def test_a_session_on_another_run_is_recorded_after_a_removal(project, monkeypatch):
+    """The record opens again after a removal, so a session at work on
+    another pack's run goes on being recorded, its last turn included."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    other = project / "packs" / "other-pack"
+    shutil.copytree(project / "packs" / "toy-pack", other)
+    (other / "pack.toml").write_text((other / "pack.toml").read_text().replace(
+        'name = "toy-pack"', 'name = "other-pack"'))
+    session = Session(Project(project))
+    later = stamp(None, None, session_id="session-2")
+    try:
+        removed = session.call("start_run", {"pack": "toy-pack", "tier": "smoke",
+                                             "mode": "autonomous", "decision": decided(),
+                                             "_actor": MAIN})["run_id"]
+        session.call("end_run", {"run_id": removed, "decision": decided("end it"),
+                                 "_actor": MAIN})
+        kept = session.call("start_run", {"pack": "other-pack", "tier": "smoke",
+                                          "mode": "autonomous", "decision": decided(),
+                                          "_actor": later})["run_id"]
+        session.call("remove_pack", {"pack": "toy-pack", "also": [],
+                                     "decision": decided("remove the pack"), "_actor": MAIN})
+        assert session.attached == {"session-2": kept}
+        assert session.project.service is not None
+        inbox_line(project, {"kind": "prompt", "session_id": "session-2",
+                             "prompt": "Carry on with the other pack."})
+    finally:
+        session.close()
+    p = Project(project)
+    try:
+        (message,) = p.open().ledger.query("Message")
+    finally:
+        p.close()
+    assert message["run_id"] == kept
 
 
 def test_help_starts_no_server(project):

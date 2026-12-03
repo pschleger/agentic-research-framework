@@ -26,6 +26,12 @@ is a session carrying on with a run after its ledger server restarted.
 Such a call by the main session on another open run than the attached one
 moves the session to that run, except `end_run`; reads (`usage`, `export`,
 `report`, `query`, `open_output` and the like) never attach or move it.
+Once a pack is removed, every session attached to one of its runs is
+attached to none.
+
+`remove_pack` is carried out here, with no other call opening the project in
+between: the project closes the record, carries the removal out, and the
+record is opened again on the new log.
 
 While the project has `.arf/`, the process marks it as served, so that the
 plugin's hooks write to its inbox, and the last server to leave the project
@@ -52,6 +58,7 @@ from .cyoda.client import CyodaError
 from .cyoda.ledger import LedgerHalted
 from .ledger import Actor, GuardError
 from .project import Project, ProjectBusy, StoreUnavailable
+from .removal import Removal
 from .tools import (OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOLS, CallContext, arguments,
                     status_before_record)
 
@@ -150,6 +157,22 @@ class Session:
             service.expire_due()
             return service
 
+    def _remove(self, removal: Removal) -> list[str]:
+        """Carry `removal` out on the project, attach to no run every session
+        attached to a removed run, and open the record again. Return the
+        paths that remain."""
+        with self._opening:
+            opened = self.project.service
+            try:
+                remaining = self.project.remove(removal)
+            finally:
+                if opened is not None and self.project.service is None:  # it went ahead
+                    gone = set(removal.removed.get("Run", ()))
+                    for session_id in [s for s, run in self.attached.items() if run in gone]:
+                        del self.attached[session_id]
+            self.project.open()
+            return remaining
+
     def call(self, name: str, given: dict[str, Any]) -> Any:
         spec = TOOLS.get(name)
         if spec is None:
@@ -165,7 +188,8 @@ class Session:
             service = self._service(name, session_id, actor, given)
             args = arguments(spec, given, self.project.root)
             result = spec.call(service, actor, args,
-                               CallContext(attached_run=self.attached.get(session_id)))
+                               CallContext(attached_run=self.attached.get(session_id),
+                                           remove=self._remove))
         except (LedgerHalted, CyodaError) as exc:
             if not _stopped(exc):
                 raise

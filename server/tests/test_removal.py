@@ -1,7 +1,9 @@
-"""Preparing a pack's removal: what it would take, and the new log, before
-anything changes."""
+"""Removing a pack: what it would take, the new log prepared before anything
+changes, and the removal carried out through its journal."""
 import hashlib
+import json
 import os
+import shutil
 
 import pytest
 
@@ -9,13 +11,14 @@ from arf import holdings, removal
 from arf.ledger import FileLedger
 from arf.ledger.eventstore import MemoryLedger, verify_chain
 from arf.ledger.interface import KINDS, GuardError
+from arf.project import Project
 from arf.registry import PackRegistry
 from arf.service import LedgerService
 from arf.ui import areas
 from arf.ui.record import Record
 from arf.ui.source import UiProject
-from helpers import (COORD, OWNER, TOY, W1, add_pack, decided, frozen_run, review_run, submitted,
-                     toy_run)
+from helpers import (COORD, OWNER, TOY, W1, W2, add_pack, decided, frozen_run, review_run,
+                     submitted, toy_run, work)
 
 OTHER = "other-pack"
 SEVEN = hashlib.sha256(b"7").hexdigest()
@@ -181,15 +184,22 @@ def test_only_the_owner_prepares_a_removal(svc):
 
 def test_counted_messages_of_the_removed_runs_are_kept(svc):
     run_id = toy_run(svc)
+    add_pack(svc, root_of(svc) / "packs", OTHER)
+    other = review_run(svc, OTHER)
     svc.record_usage(run_id, "worker-1", "worker", {"input": 4}, 1.0,
                      message_ids=["m1", "m2"], transcript="t1")
     svc.record_usage(run_id, "worker-2", "worker", {"input": 4}, 1.0,
                      message_ids=["m3"], transcript="t2")
+    # A remaining run's usage on the same transcript stays its own.
+    svc.record_usage(other, "worker-1", "worker", {"input": 4}, 1.0,
+                     message_ids=["m9"], transcript="t1")
     done = prepare(svc)
     assert {t: sorted(m) for t, m in done.events[-1]["counted"].items()} == {
         "t1": ["m1", "m2"], "t2": ["m3"]}
     again = MemoryLedger(done.events)
     assert again.counted("t1") == {"m1", "m2"} and again.counted("t2") == {"m3"}
+    (kept,) = again.query("Usage", transcript="t1")
+    assert (kept["run_id"], kept["message_ids"]) == (other, ["m9"])
 
 
 def test_shared_artifacts_stay(svc):
@@ -211,8 +221,10 @@ def test_candidates_are_id_named_directories_only(svc, tmp_path):
     run_id = toy_run(svc)
     root = root_of(svc)
     target = holdings.pack_records(svc.ledger, TOY)["Target"][0]["id"]
+    # Another pack's source named like an ID is never offered.
     for made in (f"checkers/{target}", f"probes/{target}", run_id, f"runs/{run_id}",
-                 f".arf/x/{target}", f"deep/er/{target}", "checkers/other"):
+                 f".arf/x/{target}", f"deep/er/{target}", "checkers/other",
+                 f"packs/{run_id}", f"packs/{target}"):
         (root / made).mkdir(parents=True)
     (root / "plain").mkdir()
     (root / "plain" / target).write_text("a file, not a directory")
@@ -350,6 +362,16 @@ def test_events_that_do_not_replay_without_the_pack_are_refused(svc, monkeypatch
     assert str(refused.value) == reason
 
 
+def test_a_missing_record_in_the_replay_is_named_once_quoted(svc, monkeypatch):
+    two_packs(svc)
+
+    def missing(self, events):
+        raise KeyError("no Run with id 'run-000001'")
+    monkeypatch.setattr(MemoryLedger, "replay", missing)
+    (reason,) = removal.plan(svc.ledger, root_of(svc), TOY)["refusals"]
+    assert reason == f"the events that remain without {TOY} do not replay: no Run with id 'run-000001'"
+
+
 def test_preparing_changes_nothing(svc):
     two_packs(svc)
     root = root_of(svc)
@@ -362,3 +384,403 @@ def test_preparing_changes_nothing(svc):
     assert FileLedger(root / ".arf" / "ledger", artifacts_root=root / ".arf" / "artifacts"
                       ).export() == old
     assert os.path.isdir(root / "packs" / TOY)
+
+
+def test_a_pending_removal_refuses_another(svc):
+    two_packs(svc)
+    root = root_of(svc)
+    (root / ".arf" / "removal").mkdir(parents=True)
+    (reason,) = removal.plan(svc.ledger, root, TOY)["refusals"]
+    assert "earlier removal" in reason
+    with pytest.raises(GuardError) as refused:
+        prepare(svc)
+    assert str(refused.value) == reason
+
+
+# ---- the service's two tools -------------------------------------------------
+
+def test_the_coordinator_and_the_owner_read_the_plan(svc):
+    toy_run(svc)
+    root = root_of(svc)
+    assert svc.removal_plan(COORD, TOY) == removal.plan(svc.ledger, root, TOY)
+    assert svc.removal_plan(OWNER, TOY) == removal.plan(svc.ledger, root, TOY)
+    with pytest.raises(GuardError, match="removal_plan is not a tool for role 'worker'"):
+        svc.removal_plan(W1, TOY)
+
+
+def test_the_service_prepares_a_removal_and_changes_nothing(svc):
+    two_packs(svc)
+    root = root_of(svc)
+    old = svc.ledger.export()
+    listing = sorted(str(p) for p in root.rglob("*"))
+    decision = {**decided("remove the pack"), "shown": "the plan", "options": ["yes", "no"]}
+    done = svc.remove_pack(OWNER, TOY, [], decision)
+    assert isinstance(done, removal.Removal) and done.pack == TOY
+    assert done.events[-1]["decision"] == decision
+    assert svc.ledger.export() == old  # no Decision record: the decision is in the event
+    assert sorted(str(p) for p in root.rglob("*")) == listing
+    with pytest.raises(GuardError, match="ask the owner"):
+        svc.remove_pack(OWNER, TOY, [], {"question": "Remove it?"})
+    with pytest.raises(GuardError, match="remove_pack is not a tool for role 'coordinator'"):
+        svc.remove_pack(COORD, TOY, [], decided("remove the pack"))
+    with pytest.raises(GuardError, match="also"):
+        svc.remove_pack(OWNER, TOY, "checkers", decided("remove the pack"))
+    assert svc.ledger.export() == old
+
+
+# ---- carrying a removal out ----------------------------------------------------
+
+@pytest.fixture
+def opened(packs_root, monkeypatch):
+    """The project's record on the file store, opened through `Project`."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    project = Project(packs_root.parent)
+    project.open()
+    yield project
+    project.close()
+
+
+@pytest.fixture
+def project_with_two_packs(opened):
+    """Two packs' interleaved work (see `two_packs`) in an opened project,
+    each run of the toy pack with a report in `runs/<run id>`. Return the
+    project and the other pack's open run's ID."""
+    other = two_packs(opened.service)
+    for run in holdings.pack_records(opened.service.ledger, TOY)["Run"]:
+        (opened.root / "runs" / run["id"]).mkdir(parents=True)
+        (opened.root / "runs" / run["id"] / "REPORT.md").write_text("a report")
+    return opened, other
+
+
+def prepared(project, pack=TOY, also=()):
+    return project.service.remove_pack(OWNER, pack, list(also), decided("remove the pack"))
+
+
+def replace_file(arf):
+    return lambda journal, events: removal.replace_file_log(arf)
+
+
+def read_log(arf):
+    with (arf / "ledger" / "events.jsonl").open(encoding="utf-8") as f:
+        return [json.loads(line) for line in f]
+
+
+def tree(root):
+    """Every path under `root` with the bytes of each regular file."""
+    return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
+            for p in sorted(root.rglob("*"))}
+
+
+def assert_done(project, done):
+    """The record opens as the removal's new log, and the removal's files
+    and journal are gone."""
+    reopened = Project(project.root)
+    try:
+        assert reopened.open().ledger.export() == done.events
+    finally:
+        reopened.close()
+    for path in done.paths:
+        assert not os.path.lexists(project.root / path), path
+    for sha in done.artifacts:
+        assert not os.path.lexists(holdings.artifact_path(project.arf, sha)), sha
+    assert not os.path.lexists(project.arf / "removal")
+
+
+def test_a_removal_leaves_a_record_without_the_pack(project_with_two_packs):
+    project, other = project_with_two_packs
+    root, arf = project.root, project.arf
+    ledger = project.service.ledger
+    toy = holdings.pack_records(ledger, TOY)
+    before = holdings.pack_records(ledger, OTHER)
+    mine, theirs = holdings.named_hashes(toy), holdings.named_hashes(before)
+    assert mine - theirs and mine & theirs
+    done = prepared(project)
+    assert project.remove(done) == []
+    assert project.service is None
+    svc = project.open()
+    events = svc.ledger.export()
+    assert events == done.events
+    verify_chain(events)
+    after = holdings.pack_records(svc.ledger, OTHER)
+    for kind in KINDS:
+        assert by_id(after[kind]) == by_id(before[kind]), kind
+    held = {(kind, r["id"]) for kind, rows in toy.items() for r in rows}
+    assert not [e for e in events if (e["kind"], e["id"]) in held]
+    assert not os.path.lexists(root / "packs" / TOY)
+    assert not os.path.lexists(arf / "packs" / TOY)
+    for run in toy["Run"]:
+        assert not os.path.lexists(root / "runs" / run["id"])
+    assert (root / "packs" / OTHER).is_dir() and (arf / "packs" / OTHER).is_dir()
+    for sha in mine - theirs:
+        path = holdings.artifact_path(arf, sha)
+        assert not os.path.lexists(path)
+        assert not path.parent.exists() or any(path.parent.iterdir())
+    for sha in mine & theirs:
+        assert holdings.artifact_path(arf, sha).is_file()
+    assert not os.path.lexists(arf / "removal")
+    project.close()
+    assert_done(project, done)
+
+
+def test_confirmed_working_directories_go_and_others_stay(project_with_two_packs):
+    project, _ = project_with_two_packs
+    root = project.root
+    toy = holdings.pack_records(project.service.ledger, TOY)
+    target, run_id = toy["Target"][0]["id"], toy["Run"][0]["id"]
+    for made in (f"checkers/{target}", f"probes/{target}", f"{run_id}/{target}"):
+        (root / made).mkdir(parents=True)
+        (root / made / "notes.txt").write_text("work")
+    plan = project.service.removal_plan(COORD, TOY)
+    assert set(plan["candidates"]) == {f"checkers/{target}", f"probes/{target}", run_id,
+                                       f"{run_id}/{target}"}
+    # Both nested candidates confirmed: the inner one is gone with the outer.
+    done = prepared(project, also=[run_id, f"{run_id}/{target}", f"checkers/{target}"])
+    assert project.remove(done) == []
+    assert not os.path.lexists(root / "checkers" / target) and (root / "checkers").is_dir()
+    assert not os.path.lexists(root / run_id)
+    assert (root / "probes" / target / "notes.txt").read_text() == "work"
+
+
+def test_an_interruption_after_the_journal_is_completed_on_open(project_with_two_packs):
+    project, _ = project_with_two_packs
+    arf = project.arf
+    old = read_log(arf)
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    journal = removal.pending(arf)
+    assert journal == {"format": 1, "pack": TOY, "store": "file",
+                       "first_changed": done.first_changed, "removed": done.removed,
+                       "paths": done.paths, "artifacts": done.artifacts}
+    with (arf / "removal" / "events.jsonl").open(encoding="utf-8") as f:
+        assert [json.loads(line) for line in f] == done.events
+    project.close()  # the process stops here
+    assert read_log(arf) == old and (project.root / "packs" / TOY).is_dir()
+    assert_done(project, done)
+
+
+def test_an_interruption_after_the_log_is_replaced_is_completed_on_open(project_with_two_packs):
+    project, _ = project_with_two_packs
+    arf = project.arf
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    removal.replace_file_log(arf)
+    assert read_log(arf) == done.events
+    assert (project.root / "packs" / TOY).is_dir()
+    project.close()
+    assert_done(project, done)
+
+
+def test_an_interruption_while_deleting_files_is_completed_on_open(project_with_two_packs,
+                                                                     monkeypatch):
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    done = prepared(project)
+    real, calls = shutil.rmtree, []
+
+    def stops(path, *args, **kwargs):
+        calls.append(path)
+        if len(calls) == 2:
+            raise RuntimeError("the machine stopped")
+        real(path, *args, **kwargs)
+    monkeypatch.setattr(shutil, "rmtree", stops)
+    with pytest.raises(RuntimeError, match="the machine stopped"):
+        project.remove(done)
+    monkeypatch.setattr(shutil, "rmtree", real)
+    assert not os.path.lexists(root / done.paths[0])
+    assert os.path.lexists(root / done.paths[1])
+    assert removal.pending(arf) is not None and read_log(arf) == done.events
+    project.close()
+    assert_done(project, done)
+
+
+def test_completing_twice_changes_nothing(project_with_two_packs):
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    project.close()
+    journal = removal.pending(arf)
+    for _ in range(2):
+        removal.replace_file_log(arf)
+        assert removal.delete_files(root, journal) == []
+    assert read_log(arf) == done.events
+    before = tree(root)
+    assert removal.complete(root, arf, replace_file(arf)) == []
+    assert tree(root) == {k: v for k, v in before.items()
+                          if k != ".arf/removal" and not k.startswith(".arf/removal/")}
+    assert removal.complete(root, arf, replace_file(arf)) is None
+    assert read_log(arf) == done.events
+    assert_done(project, done)
+
+
+def test_a_file_that_cannot_be_deleted_is_reported_and_the_removal_stands(
+        project_with_two_packs, monkeypatch):
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    stuck = root / "packs" / TOY
+    done = prepared(project)
+    real = shutil.rmtree
+
+    def refuses(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(stuck):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        real(path, *args, **kwargs)
+    monkeypatch.setattr(shutil, "rmtree", refuses)
+    assert project.remove(done) == [f"packs/{TOY}"]
+    monkeypatch.setattr(shutil, "rmtree", real)
+    assert stuck.is_dir() and not os.path.lexists(arf / "packs" / TOY)
+    assert not os.path.lexists(arf / "removal")
+    assert project.open().ledger.export() == done.events
+
+
+def test_a_path_swapped_for_a_symlink_after_the_journal_is_not_followed(project_with_two_packs,
+                                                                          tmp_path):
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    run_id = holdings.pack_records(project.service.ledger, TOY)["Run"][0]["id"]
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    project.close()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (outside / "artifact").write_text("an artifact elsewhere")
+    shutil.rmtree(root / "runs" / run_id)
+    (root / "runs" / run_id).symlink_to(outside)
+    artifact = holdings.artifact_path(arf, done.artifacts[0])
+    artifact.unlink()
+    artifact.symlink_to(outside / "artifact")
+    remaining = removal.complete(root, arf, replace_file(arf))
+    assert sorted(remaining) == sorted([f"runs/{run_id}", artifact.relative_to(root).as_posix()])
+    assert (root / "runs" / run_id).is_symlink() and artifact.is_symlink()
+    assert (outside / "keep.txt").read_text() == "keep"
+    assert (outside / "artifact").read_text() == "an artifact elsewhere"
+    assert not os.path.lexists(arf / "removal")
+    assert read_log(arf) == done.events
+
+
+def test_a_journal_path_of_another_shape_is_not_deleted(project_with_two_packs, tmp_path):
+    project, other = project_with_two_packs
+    root, arf = project.root, project.arf
+    target = holdings.pack_records(project.service.ledger, TOY)["Target"][0]["id"]
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    project.close()
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("keep")
+    for made in (f"runs/{other}", "checkers", f"a/b/{target}"):
+        (root / made).mkdir(parents=True, exist_ok=True)
+    hostile = [str(victim), "../victim", f"packs/{OTHER}", f"runs/{other}", "checkers",
+               f"packs/{TOY}/../{OTHER}", f"a/b/{target}", ".arf/ledger", f"packs/{target}",
+               f"runs/{target}", ""]
+    journal_path = arf / "removal" / "journal.json"
+    journal = json.loads(journal_path.read_text())
+    journal["paths"] += hostile
+    journal["artifacts"] += ["../../x", SEVEN]  # SEVEN: a remaining record names it
+    journal_path.write_text(json.dumps(journal))
+    remaining = removal.complete(root, arf, replace_file(arf))
+    assert sorted(remaining) == sorted(hostile + ["../../x"])
+    assert (victim / "keep.txt").read_text() == "keep"
+    for kept in (f"packs/{OTHER}", f"runs/{other}", "checkers", f"a/b/{target}", ".arf/ledger"):
+        assert (root / kept).is_dir(), kept
+    assert holdings.artifact_path(arf, SEVEN).is_file()
+    assert not os.path.lexists(root / "packs" / TOY)
+
+
+def test_a_journal_naming_a_remaining_record_is_not_carried_out(project_with_two_packs):
+    project, other = project_with_two_packs
+    root, arf = project.root, project.arf
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    project.close()
+    old = read_log(arf)
+    journal_path = arf / "removal" / "journal.json"
+    journal = json.loads(journal_path.read_text())
+    journal["removed"]["Run"].append(other)
+    journal["paths"].append(f"runs/{other}")
+    journal_path.write_text(json.dumps(journal))
+    (root / "runs" / other).mkdir(parents=True)
+    with pytest.raises(ValueError, match=other):
+        removal.complete(root, arf, replace_file(arf))
+    assert read_log(arf) == old and (root / "runs" / other).is_dir()
+    assert (root / "packs" / TOY).is_dir() and removal.pending(arf) is not None
+
+
+def test_a_record_that_changed_after_the_removal_was_prepared_is_left_as_it_is(
+        project_with_two_packs):
+    project, other = project_with_two_packs
+    root, arf = project.root, project.arf
+    done = prepared(project)
+    project.service.log_message(other, "owner", "coordinator", b"one more thing")
+    before = read_log(arf)
+    with pytest.raises(GuardError, match="prepare"):
+        project.remove(done)
+    assert read_log(arf) == before and not os.path.lexists(arf / "removal")
+    assert (root / "packs" / TOY).is_dir() and project.service is not None
+
+
+def test_a_removal_pending_when_it_is_carried_out_is_refused(project_with_two_packs):
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    done = prepared(project)
+    (arf / "removal").mkdir()
+    before = read_log(arf)
+    with pytest.raises(GuardError, match="earlier removal"):
+        project.remove(done)
+    assert read_log(arf) == before and (root / "packs" / TOY).is_dir()
+
+
+def test_ids_after_a_removal_are_new(project_with_two_packs):
+    project, other = project_with_two_packs
+    ledger = project.service.ledger
+    toy = holdings.pack_records(ledger, TOY)
+    held = {(kind, r["id"]) for kind, rows in toy.items() for r in rows}
+    removed = max(id_number(record_id) for _, record_id in held)
+    kept = {r["id"] for kind in KINDS for r in ledger.query(kind) if (kind, r["id"]) not in held}
+    assert removed > max(id_number(record_id) for record_id in kept)
+    project.remove(prepared(project))
+    svc = project.open()
+    svc.start_run(OWNER, OTHER, "smoke", "autonomous", decided("start the run"))
+    svc.log_message(other, "owner", "coordinator", b"carry on")
+    new = {r["id"] for kind in KINDS for r in svc.ledger.query(kind)} - kept
+    assert len(new) >= 3
+    assert min(id_number(record_id) for record_id in new) > removed
+
+
+def test_the_open_run_of_another_pack_goes_on(project_with_two_packs):
+    project, other = project_with_two_packs
+    project.remove(prepared(project))
+    svc = project.open()
+    assert svc.ledger.get("Run", other)["state"] == "open"
+    attempt = work(svc, {"run_id": other}, "r1", W2, b"6")
+    assert svc.ledger.get("Attempt", attempt)["state"] == "candidate"
+
+
+def test_a_call_still_holding_the_closed_ledger_changes_nothing(project_with_two_packs):
+    project, other = project_with_two_packs
+    stale = project.service
+    done = prepared(project)
+    project.remove(done)
+    with pytest.raises(GuardError, match="closed"):
+        stale.log_message(other, "owner", "coordinator", b"too late")
+    assert read_log(project.arf) == done.events
+
+
+def test_a_journal_moved_aside_is_a_removal_done(project_with_two_packs):
+    project, _ = project_with_two_packs
+    root, arf = project.root, project.arf
+    done = prepared(project)
+    removal.write_journal(arf, done, "file")
+    project.close()
+    removal.replace_file_log(arf)
+    assert removal.delete_files(root, removal.pending(arf)) == []
+    os.rename(arf / "removal", arf / ".removal-done")  # the process stops before deleting it
+    assert removal.pending(arf) is None
+    assert_done(project, done)
+    svc = project.open()
+    for run in svc.ledger.query("Run", pack=OTHER, state="open"):
+        end(svc, run["id"])
+    removal.write_journal(arf, prepared(project, OTHER), "file")
+    assert not os.path.lexists(arf / ".removal-done")
+    assert sorted(p.name for p in arf.iterdir() if p.name.startswith(".removal")) == []

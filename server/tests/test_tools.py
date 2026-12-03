@@ -8,7 +8,7 @@ from arf.ledger import GuardError
 from arf.service import ENTITLED
 from arf.tools import OWNER_TOOLS, TOOLS, arguments, resolve_input
 
-from helpers import COORD, OWNER, W1, claimed, frozen_run
+from helpers import COORD, OWNER, W1, claimed, decided, frozen_run
 
 
 def test_every_service_tool_has_a_tool_spec():
@@ -126,3 +126,18 @@ def test_a_tool_call_reads_its_content_from_the_project(svc, tmp_path):
                       "last_run": None, "open_runs": [{"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
                                      "mode": "autonomous"}],
                       "packs": [{"name": "toy-pack"}]}
+
+
+def test_remove_pack_is_carried_out_only_by_the_server(svc, tmp_path):
+    """The service prepares a removal; carrying it out takes the project,
+    which only the server holds. Without it the call changes nothing."""
+    run = frozen_run(svc)
+    svc.end_run(OWNER, run["run_id"], decided("end the run"))
+    before = svc.ledger.export()
+    spec = TOOLS["remove_pack"]
+    args = arguments(spec, {"pack": "toy-pack", "also": [],
+                            "decision": decided("remove the pack")}, tmp_path)
+    with pytest.raises(GuardError, match="ledger server"):
+        spec.call(svc, OWNER, args)
+    assert svc.ledger.export() == before
+    assert (svc.project_dir / "packs" / "toy-pack").is_dir()

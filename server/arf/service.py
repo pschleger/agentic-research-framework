@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from . import figures
+from . import figures, removal
 from .holdings import artifact_hashes
 from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
@@ -455,6 +455,27 @@ class LedgerService:
         return {"run_id": run_id, "hidden": hidden,
                 "decision_id": self._record_decision(
                     actor, "hide_run" if hidden else "show_run", decision, run_id, run_id)}
+
+    @tool("coordinator", "human_owner")
+    def removal_plan(self, actor: Actor, pack: str) -> dict:
+        """What removing `pack` from the project would take, and the reasons
+        it would be refused now (see arf.removal.plan)."""
+        return removal.plan(self.ledger, self.project_dir, pack)
+
+    @tool("human_owner")
+    def remove_pack(self, actor: Actor, pack: str, also: list[str],
+                    decision: dict) -> removal.Removal:
+        """The removal of `pack`, with the candidate working directories
+        `also` the owner confirmed, prepared in full; the owner's decision is
+        recorded in its event, not in a Decision record, which would go with
+        the pack. Nothing changes: the project carries the removal out."""
+        _decision_given("remove_pack", decision)
+        _require(isinstance(also, list) and all(isinstance(entry, str) for entry in also),
+                 "also is a list of the candidate working directories' paths")
+        given = {key: decision[key] for key in ("question", "answer", "shown", "options")
+                 if key in decision}
+        return removal.prepare(self.ledger, self.project_dir, pack, also, given, actor,
+                               self.clock)
 
     def open_runs(self) -> list[dict]:
         """The runs the owner has not ended. Not a tool."""
