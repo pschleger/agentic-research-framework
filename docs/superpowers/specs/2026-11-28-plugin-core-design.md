@@ -86,10 +86,11 @@ This keeps honest agents in their lanes. It is not a barrier: a field in a tool 
 
 | Entity | Key fields and rules |
 | --- | --- |
-| Run | Scoring target and version, baseline and fixture revisions, required reviews, pack name and hash, `mode`, `mode_locked`, optional budget. Frozen at the start of the run. A run is open until the owner ends it; its score is fixed at that point. |
+| Run | Scoring target and version, baseline and fixture revisions, required reviews, pack name and hash, `mode`, `mode_locked`, optional budget. Frozen at the start of the run. A run is open until the owner ends it; its score is fixed at that point. A run started with the standing acceptance carries `standing_acceptance`, and a run that takes units from a source carries `stopped` once the source has said to stop. |
 | Target | As in the brief, with the workflow proposed, checker_frozen, active: freezing its checker makes a target checker_frozen, and a branch target is active once its checker is frozen and the owner has approved it. |
 | Checker | Pack-scoped, outside any run: target version, hash, command template, authors. |
-| Attempt | As in the brief, plus the instance it addresses. Each revision records its author. |
+| Attempt | As in the brief, plus the instance it addresses. Each revision records its author. For a pack with a publish step, the outcome of publishing (`publication`: when, the reference or none, the command's detail and exit). |
+| Unit | A unit of work a run took from its pack's source: the source's ID for it, its parameters, its text, its lease, the source's revision, its state (`held`, `published`, `handed_back`, `withdrawn`, `lapsed`), the reason and who gave it. Created only by the service. A run holds one unit at a time, and takes a unit's ID once. |
 | Artifact | As in the brief. |
 | CheckRun | As in the brief, plus checker exit code, environment digest and an optional numeric `score`. Created only by the service. |
 | Review | As in the brief. Created only by the referee it names. |
@@ -136,6 +137,8 @@ Each role sees only its own tools, with short descriptions, because tool definit
 | Referee | `my_assignment`, `submit_review`, `file_defect`, `query`, `open_output` |
 | Checker author | `target_spec`, `submit_checker` |
 
+`next_unit` takes the next unit of a run whose tier takes its instances from the pack's source and records it as an instance of the run, or answers when to ask again; `release_unit` hands the held unit back with one of the pack's reasons; `publish_again` runs the pack's publish step again for an accepted result whose publication holds no reference. `next_unit` and `release_unit` are refused on an ended run, `next_unit` also while the run holds a unit and on a run its source told to stop, and `end_run` is refused while the run holds a unit. A unit's text reaches agents marked as quoted material: `next_unit`, `run_state` and a worker's `my_brief` (as `source_text`) carry it so.
+
 The eight tools that carry out an owner's decision take a `decision` argument: `question`, the question put to the owner; `answer`, the owner's reply exactly as given (the option chosen, or their own words); `shown`, what they were shown; and `options`, the choices offered, in order, when the question was put as a choice. The service stores it as a Decision record with the action; `remove_pack` records it in the removal's own event, since a Decision record would go with the pack. A call without a question and an answer, or with `options` that are not a list of strings, is refused with a message saying to ask the owner first.
 
 `open_output` returns stored content in full to a caller who may read it: a worker or referee the outputs of an attempt it works on, the coordinator also logged messages and checker drafts. A referee's `query` covers attempts, artifacts, check runs and targets, never a peer's review or defect, so that reviews stay independent.
@@ -156,7 +159,18 @@ A pack may hold many problem instances, such as the cells of the covering-design
 
 **Held-out data.** A pack that holds data out names its location in `[heldout]`. The person keeps it where they choose and tells agents not to read it; the checker is given its path. The smoke tier holds nothing out.
 
-The manifest schema has these tables: `[pack]`, `[target]`, `[checker]` (command template, hash, exit-code-to-verdict map, optional score field, optional authors), `[self_test]`, `[tiers.<name>]` with instances, `[review]` (required count), `[score]`, `[inputs]`, `[heldout]`, `[access]`. `packs/covering-designs` conforms to it. `packs/event-totals` has a two-part checker (runner plus oracle) and is brought to the schema when that pack is taken up.
+The manifest schema has these tables: `[pack]`, `[target]`, `[checker]` (command template, hash, exit-code-to-verdict map, optional score field, optional authors), `[self_test]`, `[tiers.<name>]` with instances, `[review]` (required count), `[score]`, `[inputs]`, `[heldout]`, `[access]`, and the optional tables below. `packs/covering-designs` conforms to it. `packs/event-totals` has a two-part checker (runner plus oracle) and is brought to the schema when that pack is taken up.
+
+**Optional tables.** A pack whose units of work come from an outside source, whose results the owner may accept once for a whole run, or whose commands need a tree outside the pack, declares it in optional tables, and the core names nothing of any problem in them:
+
+- `[tiers.<name>] source = {...}` and `[source]`: a tier takes its instances from the source instead of listing them. `[source]` holds the `next`, `beat` and `release` commands the service runs, `beat_interval_s` (default 300), `timeout_s` (default 120), the `id` pattern, `[source.params]` with a pattern for each parameter a unit carries, the `reasons` a unit may be handed back with, and `env`. A unit whose ID or parameters do not match is refused before anything is recorded.
+- `[acceptance]`: `standing = true` permits the owner to give a standing acceptance at `start_run`.
+- `[publish]`: the `command` that publishes an accepted result, `timeout_s` (default 600) and `env`. It reports a reference; the publication succeeded when it does, whatever the exit code.
+- `[workspace]`: a `path` relative to the project directory, and an optional `revision` command; the directory is given to commands as `{workspace}`, is not copied into the pack's copy, and its revision is recorded with each check and unit.
+- `[precondition]`: a `command` that must exit 0 with one JSON object when a run starts; the answer is recorded with the run.
+- `[checker]` also takes `timeout_s` (default 600) and `env`.
+
+The service runs every command of these tables as an argv list, with the environment names the table lists besides `PATH` and `TMPDIR`.
 
 **Writing a pack.** The `pack` skill guides the owner and the coordinator through a new pack: the target statement and claim format, instances and tiers, fixtures with expected outputs, negative controls, and the manifest, ending with the validator. The checker itself is not written this way; it comes from the checker-first process in a run.
 
@@ -195,6 +209,8 @@ Eight decisions are the owner's: starting a run, freezing a checker, accepting a
 - **what was tested and how strong that evidence is**, including what was not tested;
 - **the pack's own review checklist** for a checker, where its specification has one;
 - **a recommendation and the reason for it**, with the uncertainty stated.
+
+**The standing acceptance.** When the pack permits it (`[acceptance] standing = true`), the start decision may include it: the question put to the owner asks for it, and `start_run` takes `standing_acceptance` true only on their yes. The Run and the Decision record it. The service then accepts each result its check verifies on the scoring target, for a unit that is held or lapsed, and records the decision the acceptance rests on; a unit takes one accepted result, and a result on a branch target is not accepted this way. The acceptance covers accepting and publishing only: every other decision stays the owner's, each put as usual. Where a pack names a publish step, it runs after the acceptance, whether the service or the owner accepted.
 
 Identifiers and hashes appear only as references beside this, never as the choice itself. The owner can answer in their own words, ask for more, or ask to see anything in full. The answer is recorded exactly as given, with the options offered, if any, as a Decision with the action taken on it (for a removal, in the removal's own event).
 

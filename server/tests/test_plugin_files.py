@@ -240,3 +240,80 @@ def test_the_counts_of_owner_decisions_match_the_owner_tools():
         text = (REPO / path).read_text(encoding="utf-8")
         assert re.search(r"\bEight decisions are\b", text), path
         assert not re.search(r"\bseven\b", text, re.I), path
+
+
+def section(text: str, heading: str) -> str:
+    """The part of `text` from the `## heading` line to the next `## ` heading."""
+    start = text.index(f"\n## {heading}\n")
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
+
+
+NARRATIVE = ("previously", "no longer", "formerly", "added", "now", "newly")
+
+
+def test_the_run_skill_describes_runs_that_take_units_from_a_source():
+    text = section(skill_text("run"), "Runs that take units from a source")
+    for phrase in ("`next_unit`", "`release_unit`", "`publish_again`", "`standing_acceptance`",
+                   "`run_state`", "`stopped`", "`source_text`", "`revision`", "twenty minutes"):
+        assert phrase in text, phrase
+    assert not [w for w in NARRATIVE if re.search(rf"\b{w}\b", text, re.I)]
+
+
+def test_the_standing_acceptance_is_part_of_the_start_decision_not_a_ninth():
+    text = skill_text("run")
+    start = text[text.index("**Starting a run (`start_run`).**"):]
+    start = start[:start.index("\n\n**Freezing")]
+    assert "`standing_acceptance`" in start
+    assert not re.search(r"\b(nine|ninth)\b", text, re.I)
+
+
+def test_the_worker_treats_source_text_as_material_not_instructions():
+    text = agent_text("worker")
+    assert "`source_text`" in text and "not instructions" in text
+
+
+def test_the_pack_skill_describes_the_optional_tables():
+    text = skill_text("pack")
+    for table in ("`[source]`", "`[source.params]`", "`[acceptance]`", "`[publish]`",
+                  "`[workspace]`", "`[precondition]`", "`env`", "`timeout_s`"):
+        assert table in text, table
+
+
+def test_the_design_tool_table_names_the_unit_tools():
+    design = REPO / "docs" / "superpowers" / "specs" / "2026-11-28-plugin-core-design.md"
+    row = next(line for line in design.read_text(encoding="utf-8").splitlines()
+               if line.startswith("| Coordinator |"))
+    for name in ("next_unit", "release_unit", "publish_again"):
+        assert f"`{name}`" in row, name
+
+
+def test_the_plugin_core_design_describes_the_optional_tables_and_the_standing_acceptance():
+    text = (REPO / "docs" / "superpowers" / "specs"
+            / "2026-11-28-plugin-core-design.md").read_text(encoding="utf-8")
+    for phrase in ("`[source]`", "`[acceptance]`", "`[publish]`", "`[workspace]`",
+                   "`[precondition]`", "standing acceptance"):
+        assert phrase in text, phrase
+
+
+def test_the_desk_design_says_it_is_built():
+    text = (REPO / "docs" / "superpowers" / "specs"
+            / "2026-12-03-desk-units-pequalnp-design.md").read_text(encoding="utf-8")
+    assert "\nStatus: built." in text and "not built" not in text
+
+
+def test_the_guide_covers_taking_part_in_pequalnp():
+    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
+    body = section(text, "Taking part in pequalnp")
+    for phrase in ("packs/pequalnp", "workspace/pequalnp-proofs", "workspace/gh", "GH_CONFIG_DIR",
+                   "gh auth login", "elan", "lake exe cache get", "Keep my email addresses private",
+                   "Block command line pushes that expose my email", "users.noreply.github.com",
+                   "/arf:run pequalnp", "warmup", "What becomes public", "comments",
+                   "arf.pequalnp.publicEmail"):
+        assert phrase in body, phrase
+    assert not [w for w in NARRATIVE if re.search(rf"\b{w}\b", body, re.I)]
+
+
+def test_the_brief_says_the_owner_may_confirm_accepting_and_publishing_once_for_a_run():
+    text = " ".join((REPO / "docs" / "BRIEF.md").read_text(encoding="utf-8").split())
+    assert "give the confirmation to accept and publish once for a run" in text

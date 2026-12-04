@@ -13,7 +13,7 @@ claude plugin install arf@arf --scope local
 
 `--scope project` instead shares the setting with collaborators through the project's repository.
 
-Then open Claude Code in the project and run `/arf:run <pack>`. [`docs/USING.md`](docs/USING.md) covers a first run, the decisions you will be asked to make, reports, replaying a result and writing a pack.
+Then open Claude Code in the project and run `/arf:run <pack>`. [`docs/USING.md`](docs/USING.md) covers a first run, the decisions you will be asked to make, reports, replaying a result, writing a pack and taking part in pequalnp.com.
 
 ## Layout
 
@@ -25,7 +25,8 @@ skills/                 run (the coordinator), status, pack, report, hide-case a
 hooks/                  hooks.json; stamp.py, which names the caller of each ledger call,
                         and inbox.py, which hands the owner's messages and agents' usage over
 docs/
-  USING.md              How to install, run, report, replay and write a pack
+  USING.md              How to install, run, report, replay, write a pack and take part in
+                        pequalnp
   BRIEF.md              The framework: case study, roles, acceptance rules, packs, ledger,
                         evaluation
   superpowers/          The plugin's design and implementation plans
@@ -37,6 +38,8 @@ docs/
 packs/
   covering-designs/     Pilot B: tests whether coordination improves a search
   event-totals/         Pilot A: a candidate second pack, where candidates are programs
+  pequalnp/             Takes the units pequalnp.com's desk hands out, proves each in Lean
+                        and sends it as a pull request
 server/                 The Python package, run with uv
   arf/mcp_server.py     arf-mcp: the ledger service as the session's stdio MCP server
   arf/project.py        The project's run record in .arf/, and its store
@@ -49,6 +52,8 @@ server/                 The Python package, run with uv
   arf/usage.py          Token usage from transcripts
   arf/pack.py           Pack manifests and arf-pack-validate
   arf/registry.py       The service's copies of packs
+  arf/units.py          A run's units from a pack's source: taking, the beat, handing back
+  arf/publish.py        The standing acceptance's settling and the pack's publish step
   arf/verifier.py       Runs a frozen checker on the exact bytes of a candidate
   arf/selftest.py       arf-selftest: runs a pack's fixtures against a checker
   arf/crosscheck.py     Compares two checker drafts case by case

@@ -32,7 +32,7 @@ The August sources document task-specific agent briefs. They give no implementat
 
 | Role | Responsibility |
 | --- | --- |
-| Human owner | Freezes the scoring target, baseline, budget and success criteria at the start of each run. Steers and collaborates with the coordinator. Freezes checkers, approves branch results for reporting, and owns the decision to accept or publish. These steps need the person's own confirmation and cannot be performed by a model. |
+| Human owner | Freezes the scoring target, baseline, budget and success criteria at the start of each run. Steers and collaborates with the coordinator. Freezes checkers, approves branch results for reporting, and owns the decision to accept or publish. These steps need the person's own confirmation and cannot be performed by a model; for a pack that permits it, the owner may give the confirmation to accept and publish once for a run, at its start. |
 | Coordinator | The owner's Claude Code session. Chooses what to try next and gives workers independent routes to the same goal. Opens a branch target when a useful pivot appears, and records why. |
 | Research workers | Subagents, each in its own working directory. Return an exact claim, a tested artifact or a reproducible reason to close the route. Record their work in the ledger before reporting. |
 | Referees | Run distinct checks on assumptions, boundary cases, implementation and prior art. Do not see peers' verdicts. A re-derivation worker gets only the claim and the allowed inputs. |
@@ -75,6 +75,8 @@ These rules apply to every pack, every target and every run. The rest of this br
 6. **Scope recorded.** Every accepted result records what its check covers: an exhaustive check covers a declared finite space, a test covers its inputs, and only a proof covers the general claim.
 7. **Strict checks go last.** Exploration stays cheap, with small controls and numerical probes. The expensive checks run on precisely stated claims that survived triage.
 
+A pack may permit a **standing acceptance**: the owner's start decision then includes accepting, and publishing, each result the service's check verifies on the scoring target, and the service records which decision each acceptance rests on. It does not change what counts as verified, and it covers accepting and publishing only; freezing a checker, approving a branch target, changing the mode and ending the run stay the owner's.
+
 ## 3. Problem packs and target drift
 
 ### A problem-agnostic core
@@ -93,6 +95,11 @@ The **core** holds the ledger and its workflow, the roles, the acceptance rules,
 | Allowed inputs | Data, tools, solvers and network policy |
 | Held-out data | Optional test data withheld from agents |
 | Access policy | What agents may read and run. The default is read and run, never write. |
+| Source of units | Optional. For a tier whose instances are handed out one at a time by an outside source, the commands that take a unit, keep its lease alive and hand it back, and the forms a unit's ID and parameters must take. A unit taken is an instance of the run. |
+| Standing acceptance | Optional. Permits the owner to give, at the start of a run, the confirmation to accept and publish each verified result. |
+| Publish step | Optional. The command that publishes an accepted result and reports a reference, such as a pull request's address. |
+| Workspace and precondition | Optional. A directory in the project outside the pack that its commands use, with its revision recorded; and a command that must pass before a run starts. |
+| Environment and time limits | Optional. The environment variables the pack's commands receive besides `PATH` and `TMPDIR`, and the time limits of its checks and commands. |
 
 **Agnosticism test.** Two packs of different shape must run on the same unchanged core. If either needs a change to the core, problem logic has leaked into it.
 
@@ -130,6 +137,7 @@ Long runs produce more attempts and artifacts than a coordinator's context can h
 | Defect | id, attempt_id, attempt_revision, root_cause, stage_caught, minimal_trace, failing_candidate. Filed by a referee or the ledger service, never by the attempt's author. Marked reproduced only by the ledger service. Deduplicated by root cause. |
 | Message | id, sender, recipient, content hash. Every brief to an agent and every message from the owner. |
 | Usage | agent, role, attempt, tokens by type, wall-clock time, transcript, message_ids |
+| Unit | id, run_id, unit, params, text, lease, revision, state (held, published, handed_back, withdrawn, lapsed), reason. A unit of work a run took from its pack's source; created only by the ledger service. |
 
 | Transition | Guard |
 | --- | --- |
@@ -143,7 +151,7 @@ Long runs produce more attempts and artifacts than a coordinator's context can h
 | open → expired | Timebox elapsed |
 | verified → refuted | A reproduced Defect filed after verification, and the coordinator closes the route |
 | verified → open | A reproduced Defect filed after verification, and the attempt is freed for revision |
-| verified → accepted | Manual only, by the human owner, and only while no reproduced Defect stands against the current revision |
+| verified → accepted | Only by the human owner, or by the service under the standing acceptance the owner gave when the run started; and only while no reproduced Defect stands against the current revision |
 
 **Binding rule.** At the moment of promotion to verified, a passing CheckRun and the required Reviews must all match the attempt as it stands:
 
