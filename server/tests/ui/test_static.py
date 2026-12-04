@@ -127,3 +127,25 @@ def test_the_case_page_names_its_six_sections():
 def test_no_pack_wording_in_the_page():
     for f in [*STATIC.rglob("*.js"), STATIC / "index.html", STATIC / "carbon.css"]:
         assert not re.search(r"blocks|covering", f.read_text(), re.I), f
+
+
+def test_a_units_state_is_a_tag_with_its_word():
+    text = (STATIC / "dom.js").read_text()
+    for state, label in (("held", "Working"), ("published", "Published"),
+                         ("handed_back", "Handed back"), ("withdrawn", "Withdrawn"),
+                         ("lapsed", "Lapsed")):
+        assert re.search(rf"""\b{state}: \["{label}", "[a-z]+"\]""", text), state
+
+
+def test_a_publications_reference_is_a_link_only_to_an_https_address_in_a_new_tab():
+    """A reference is text from a pack's command: a link only when it parses
+    as an https address, opening a new tab that cannot reach back to the page."""
+    text = (STATIC / "case-result.js").read_text()
+    assert re.search(r"new URL\(", text) and re.search(r"""\.protocol\s*===\s*["']https:["']""", text)
+    assert re.search(r"""target:\s*["']_blank["']""", text)
+    assert re.search(r"""rel:\s*["']noopener noreferrer["']""", text)
+
+
+def test_a_stopped_run_says_why_where_its_state_is_shown():
+    text = (STATIC / "case.js").read_text()
+    assert re.search(r"\bs\.stopped\b", text)

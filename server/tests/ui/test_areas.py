@@ -10,8 +10,9 @@ from arf.ui.source import UiProject
 from arf.ledger.interface import ATTEMPT_STATES
 from arf.service import SERVICE
 from arf.ui import case
-from helpers import COORD, OWNER, W1, add_pack, claimed, frozen_run, review_run, toy_run
-from make_demo import hidden_run, make_demo, verified_run
+from helpers import (COORD, OWNER, W1, add_pack, claimed, desk_run, frozen_run, proved,
+                     review_run, standing_run, take, toy_run)
+from make_demo import PUBLISHED, hidden_run, make_demo, verified_run
 
 
 def record_of(svc):
@@ -157,7 +158,7 @@ def test_no_runs_gives_no_rows_and_a_zero_total():
     assert result["total"] == {
         "pack": None, "cases": 0, "running": 0, "covered": 0, "instances": 0, "accepted": 0,
         "dead_ends": 0, "defects": 0, "tokens": None, "agent_time_s": None,
-        "first_at": None, "last_at": None}
+        "first_at": None, "last_at": None, "units": None}
 
 
 def test_dead_ends_are_attempt_states():
@@ -437,3 +438,33 @@ def test_a_record_holding_a_removal_event_reads_without_a_problem(svc, packs_roo
     assert row(areas.statistics(record, svc._run_pack))["pack"] == "toy-pack"
     result = areas.instance(record, UiProject(packs_root.parent))
     assert only_pack(result)["pack"] == "toy-pack"
+
+
+# ---- units -------------------------------------------------------------------
+def test_a_pack_whose_cases_take_units_counts_units_verified_of_units_taken(unit_demo):
+    project, _ = unit_demo
+    result = areas.statistics(project.record(), project.pack)
+    desk = row(result, "desk-pack")
+    assert desk["units"] == {"verified": 1, "taken": 6}
+    assert (desk["covered"], desk["instances"]) == (1, 6)
+    assert row(result)["units"] is None
+    assert result["total"]["units"] is None
+
+
+def test_the_total_counts_units_when_every_pack_counts_them(svc_desk):
+    run = standing_run(svc_desk)
+    proved(svc_desk, run, "u-1", b"7",
+           publish=[{"print": {"reference": PUBLISHED, "detail": "opened"}}])
+    take(svc_desk, run, "u-2")
+    result = areas.statistics(record_of(svc_desk), svc_desk._run_pack)
+    (desk,) = result["packs"]
+    assert desk["units"] == {"verified": 1, "taken": 2}
+    assert result["total"] == {**desk, "pack": None}
+
+
+def test_a_pack_with_a_case_that_lists_its_instances_counts_no_units(svc_desk):
+    sourced = standing_run(svc_desk)
+    take(svc_desk, sourced, "u-1")
+    desk_run(svc_desk, tier="plain")
+    (desk,) = stats(svc_desk)["packs"]
+    assert desk["units"] is None and desk["instances"] == 2

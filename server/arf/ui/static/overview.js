@@ -4,7 +4,7 @@
 // the switch shows them.
 
 import { DASH, el, figure, icon, moment, number, seconds, strip, table, tag, tokens,
-         duration, when } from "./dom.js";
+         duration, unitsVerified, when } from "./dom.js";
 import { hiddenSwitch, hiddenTag, showHidden } from "./hidden.js";
 
 // The completed table's choices, kept across re-renders. The pack chosen is
@@ -71,7 +71,10 @@ function href(c) {
   return `/case/${encodeURIComponent(c.id)}`;
 }
 
+// The instances covered, or for a case that takes units from its pack's
+// source, the units verified of the units taken.
 function coverage(c) {
+  if (c.units) return unitsVerified(c.units);
   return c.covered === null || c.instances === null ? DASH : `${c.covered} / ${c.instances}`;
 }
 
@@ -88,7 +91,7 @@ function card(c) {
     c.ready.length ? readyMark(c.ready) : null,
     el("div", { class: "figs" },
       figure(number(c.score), c.score_name ? `score so far · ${c.score_name}` : "score so far"),
-      figure(coverage(c), "instances covered"),
+      figure(coverage(c), c.units ? "units verified" : "instances covered"),
       figure(tokens(c.tokens), "tokens"),
       figure(number(c.agents_at_work), "agents at work")),
     c.pack_missing ? el("p", { class: "meta" }, missingPack(c)) : null,
@@ -158,7 +161,7 @@ function row(c, named) {
       outcome(c),
       [number(c.score),
        !named && c.score_name ? el("div", { class: "meta" }, c.score_name) : null],
-      coverage(c),
+      [coverage(c), c.units ? el("div", { class: "meta" }, "units verified") : null],
       strip(c.attempt_states),
       duration(seconds(c.started_at, c.ended_at)),
       tokens(c.tokens),

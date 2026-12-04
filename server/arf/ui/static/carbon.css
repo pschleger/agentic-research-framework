@@ -376,6 +376,8 @@ table.events.across tr.opens > td.cases { white-space: normal; }
 .target h3 .mono { font-size: 14px; font-weight: 400; }
 .target p { margin-top: 4px; max-width: 96ch; color: var(--text-secondary); }
 
+/* Why a unit ended unpublished keeps a measure of its own beside its state. */
+#result td .meta.written { min-width: 160px; }
 #decisions td:nth-child(3) { min-width: 240px; }
 #decisions td:nth-child(4) { white-space: nowrap; }
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from arf import figures
+from arf import figures, units
 from arf.ledger.interface import ATTEMPT_STATES
 from arf.pack import Pack
 from arf.ui.record import Record
@@ -76,7 +76,11 @@ def run_moment(event: dict) -> str | None:
 
 
 def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
-    """One case as the overview shows it."""
+    """One case as the overview shows it. For a run whose tier takes its
+    instances from the pack's source, `units` gives how many units it took
+    and how they stand (see arf.units.counts) and `stopped` what its source
+    said when it told the run to take no more units (None until then); both
+    are None for any other run."""
     ledger = record.ledger
     ended = run["state"] == "ended"
     created = ended_at = None
@@ -100,12 +104,15 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
     else:
         score = covered = instances = None
     tokens = figures.total_tokens(figures.usage(ledger, run["id"]))
+    sourced = units.sourced(pack, run)
     return {
         "id": run["id"], "pack": run["pack"], "tier": run["tier"], "mode": run["mode"],
         "state": run["state"], "started_at": created, "ended_at": ended_at,
         "score": score, "score_name": pack.per_instance if pack else None,
         "better": pack.better if pack else None,
         "covered": covered, "instances": instances,
+        "units": units.counts(ledger, run) if sourced else None,
+        "stopped": run.get("stopped") if sourced else None,
         "tokens": tokens,
         "agents_at_work": 0 if ended else _agents_at_work(ledger, attempts),
         "attempts_by_state": {s: n for s, n in counts.items() if n},

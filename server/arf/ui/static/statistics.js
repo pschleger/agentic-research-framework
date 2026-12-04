@@ -5,7 +5,8 @@
 // sums a role's tokens. Hidden cases are left out unless the switch shows them.
 
 import { api } from "./api.js";
-import { DASH, add, duration, el, moment, number, plain, table, tokens, when } from "./dom.js";
+import { DASH, add, duration, el, moment, number, plain, table, tokens, unitsVerified,
+         when } from "./dom.js";
 import { kindName, kindsOf, total } from "./case-cost.js";
 import { hiddenSwitch, showHidden } from "./hidden.js";
 
@@ -46,10 +47,15 @@ export function render(root, stats, project) {
 }
 
 // One sentence from the total row: the cases and packs counted, the instances
-// covered of the instances run (the overview's word), and the tokens used.
+// covered of the instances run (the overview's word), or the units verified of
+// the units taken where every case takes units from its pack's source, and
+// the tokens used.
 function lede(packs, all) {
   const done = [];
-  if (all.covered !== null && all.instances !== null) {
+  if (all.units) {
+    done.push("verified " + number(all.units.verified) + " of " +
+              counted(all.units.taken, "unit", "units"));
+  } else if (all.covered !== null && all.instances !== null) {
     done.push("covered " + number(all.covered) + " of " +
               counted(all.instances, "instance", "instances"));
   }
@@ -58,7 +64,10 @@ function lede(packs, all) {
     (done.length ? " " + done.join(" and ") : "") + ".";
 }
 
+// The instances covered, or the units verified of the units taken where
+// every case of the row takes units from its pack's source.
 function covered(row) {
+  if (row.units) return [unitsVerified(row.units), el("div", { class: "meta" }, "units verified")];
   return row.covered === null || row.instances === null ? DASH
     : number(row.covered) + " / " + number(row.instances);
 }

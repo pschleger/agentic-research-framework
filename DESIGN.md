@@ -378,12 +378,12 @@ A neutral gray page on which blue means "go here" or "you are here", and every o
 
 ### Secondary
 State fills, each paired with its ink. A tag takes the fill as ground and the ink as text.
-- **Green** (`ok-fill`, `ok-ink`): accepted, verified.
-- **Blue** (`work-fill`, `work-ink`): in review, candidate, running.
+- **Green** (`ok-fill`, `ok-ink`): accepted, verified; a published unit.
+- **Blue** (`work-fill`, `work-ink`): in review, candidate, running; a unit at work ("Working").
 - **Red** (`bad-fill`, `bad-ink`): refuted, defect, a pack's source missing.
 - **Yellow** (`wait-fill`, `wait-ink`, `wait-line`): ready for the owner's decision. The fill is near white, so it always carries the `wait-line` rule around it.
-- **Gray** (`idle-fill`, `idle-ink`): open, ended, and any state the page does not know; also the Hidden mark of a case, which is not a state of the record.
-- **Dark gray** (`dead-fill`, `dead-ink`): closed, expired.
+- **Gray** (`idle-fill`, `idle-ink`): open, ended, a withdrawn unit, a stopped run, and any state the page does not know; also the Hidden mark of a case, which is not a state of the record.
+- **Dark gray** (`dead-fill`, `dead-ink`): closed, expired; a unit handed back or lapsed.
 - **Purple** (`known-fill`, `known-ink`): known.
 - **Error** (`error-fill`, `error-line`): the error notice and a broken link of the evidence chain.
 
@@ -442,7 +442,7 @@ The page is a 48 px header bar over one centred column (max 1584 px, 32 px gutte
 Spacing follows Carbon's scale: 2, 4, 8, 12, 16, 24, 32, 40, 48, 96 px. A page head starts 32 px below the bar; a section heading has 40 px above and 16 px below; cards and panels pad 16 px and sit 16 px apart; figures stand 32 px apart; tags and legend entries 4 px.
 
 - **Overview:** the project's name with its path beneath, a lede, running cases as cards two across, then the completed table with its controls (the checkbox for hidden cases, the pack select) at the right of the section head.
-- **Case:** a back link, a head with name, tags and lead strip on the left and four figures on the right, a sticky row of line tabs, then six full-width sections in the order of the owner's questions. Evidence is two panels (1.55fr and 1fr). A hidden case says so in a Lede under its head, 24 px above the tabs.
+- **Case:** a back link, a head with name, tags and lead strip on the left and four figures on the right, a sticky row of line tabs, then six full-width sections in the order of the owner's questions. Evidence is two panels (1.55fr and 1fr). A hidden case says so in a Lede under its head, 24 px above the tabs; a stopped case (one whose source told it to take no more units) carries the Stopped tag after its state tag and gives what its source said in a Lede in the same place.
 - **Activity:** the area's name as h1, a lede, then one section, Events: its head with the controls (the checkbox for hidden cases, the case select) at the right, a line on the record's chain under the heading, the short table of the record's events across cases with its columns fixed, and the ghost button for older events 16 px below.
 - **Statistics:** the area's name as h1, a lede, then two full-width sections: By pack, a data table with the checkbox for hidden cases at the right of its head and a total row when there is more than one pack; and Tokens by role, a data table.
 - **Instance:** the area's name as h1, a lede, then two sections: Project, a facts table at most 72ch wide; and Packs, a data table of disclosure rows under one explanatory line, each row opening to an inner table of the pack's cases and the lines under it.
@@ -495,6 +495,7 @@ The page's main surface.
 - **Total row:** the last row of the Statistics table by pack, shown only with more than one pack. It is set off from the rows it sums by 8 px of ground above it, as a later group is; its first cell names it ("All packs") in semibold primary text, not a link, and its figures stay Mono figure. The row does not open.
 - **Tag in a cell:** a tag that follows the row's link or an id stands 8 px to its right on the same line, with -2 px above and below, so the 24 px tag keeps to the cell's 20 px line and the row keeps its height.
 - **Caption:** every table has one, visually hidden.
+- **Result of a run that takes units:** the first column is Unit, followed by State (the unit's tag, with why it was handed back, withdrawn or lapsed as a second line, at least 160 px wide), and the attempts' state is headed Attempt state; a Publication column before Evidence holds the reference as a Mono link that opens a new tab when it is an https address, as Mono text otherwise, shortened in the middle to 28 characters with the whole in its title, over the publication's time. The ratio a running card, a completed row, a case's head and Statistics give for such a run is the units verified of the units taken, labelled "units verified".
 
 ### Short table
 The record's events in Carbon's short row: 32 px header and rows (cells pad 6 px above and 5 px below), a 32 px toggle column. It is the table of a case's Record section and of Activity.
@@ -504,6 +505,7 @@ The record's events in Carbon's short row: 32 px header and rows (cells pad 6 px
 
 ### Tags
 A pill 24 px high with 8 px side padding and Label type, in one of seven tones (ok, work, bad, wait, idle, dead, known). The wait tag carries a warning icon and an inset 1 px rule in `wait-line`. A tag always holds a word, and may hold a count with it.
+- **Units:** a unit a run took from its pack's source shows its state as a tag in the tone of the attempt state it stands nearest: Working (held) in work, Published in ok, Handed back and Lapsed in dead (as closed and expired), Withdrawn in idle (the source's own doing). The tones repeat attempt states'; the word tells them apart. A run whose source said to stop carries Stopped in idle.
 - **Hidden:** the mark of a hidden case, the word "Hidden" in the idle tone. It stands directly after the case it marks: after the pack's name in a completed row, after the case's id in the Case column of Activity and in a pack's cases on Instance, and after the state tag in a case's head.
 
 ### Attempts strip

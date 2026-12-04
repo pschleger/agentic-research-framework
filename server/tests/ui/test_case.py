@@ -9,8 +9,9 @@ from arf.service import LedgerService
 from arf.ui import areas, case
 from arf.ui.record import Record
 from helpers import (COORD, OWNER, W1, Clock, claimed, decided, desk_run, even_drafts, frozen_run,
-                     open_branch, review_run, submitted, take, toy_run)
-from make_demo import hidden_run, verified_run
+                     open_branch, proved, review_run, standing_run, submitted, take, toy_run)
+from make_demo import (HANDED_BACK, LAPSED, PUBLISHED, STOPPED, WITHDRAWN, hidden_run,
+                       verified_run)
 
 
 def record_of(svc):
@@ -113,6 +114,7 @@ def test_evidence_gives_the_chain_behind_a_verified_attempt(svc):
     assert e["checker"]["sha256"] and e["checker"]["authors"] == ["author-1", "author-2"]
     assert e["checker"]["frozen_at"] and e["checker"]["id"].startswith("checker-")
     assert e["acceptance"]["decision_id"].startswith("decision-") and e["acceptance"]["at"]
+    assert e["acceptance"]["standing"] is False
     assert e["candidate"] == {"sha256": e["candidate"]["sha256"], "size": 1, "text": "6",
                               "truncated": False}
 
@@ -589,3 +591,65 @@ def test_a_sourced_runs_result_rows_are_its_units(svc_desk):
     stats = areas.statistics(record, svc_desk._run_pack)
     (desk,) = [r for r in stats["packs"] if r["pack"] == "desk-pack"]
     assert (desk["covered"], desk["instances"]) == (1, 2)
+
+
+def demo_case(project, run_id):
+    record = project.record()
+    run = record.ledger.get("Run", run_id)
+    return case.case(record, run_id, project.pack(run), project.artifact), record
+
+
+def test_a_sourced_runs_rows_carry_their_units_state_reason_and_publication(unit_demo):
+    project, runs = unit_demo
+    c, record = demo_case(project, runs["units"])
+    rows = c["result"]["rows"]
+    assert [(r["instance"], r["unit_state"], r["reason"]) for r in rows] == [
+        ("u-1", "published", None), ("u-2", "handed_back", HANDED_BACK),
+        ("u-3", "withdrawn", WITHDRAWN), ("u-4", "lapsed", LAPSED), ("u-5", "held", None)]
+    published = record.ledger.get("Attempt", rows[0]["attempt_id"])["publication"]
+    assert rows[0]["publication"] == {"reference": PUBLISHED, "at": published["at"]}
+    assert rows[0]["state"] == "accepted"
+    assert [r["publication"] for r in rows[1:]] == [None] * 4
+    assert rows[4]["attempt_states"] == {"open": 1}
+
+
+def test_a_sourced_runs_summary_carries_its_unit_counts_and_whether_it_stopped(unit_demo):
+    project, runs = unit_demo
+    c, _ = demo_case(project, runs["units"])
+    assert c["summary"]["units"] == {"taken": 5, "verified": 1, "published": 1,
+                                     "handed_back": 1, "withdrawn": 1, "lapsed": 1}
+    assert c["summary"]["stopped"] is None
+    stopped, _ = demo_case(project, runs["stopped"])
+    assert stopped["summary"]["stopped"] == STOPPED
+    assert stopped["summary"]["units"]["withdrawn"] == stopped["summary"]["units"]["taken"] == 1
+    (row,) = stopped["result"]["rows"]
+    assert (row["unit_state"], row["reason"]) == ("withdrawn", STOPPED)
+
+
+def test_a_listed_runs_rows_and_summary_carry_no_units(unit_demo):
+    project, runs = unit_demo
+    c, _ = demo_case(project, runs["review"])
+    assert c["summary"]["units"] is None and c["summary"]["stopped"] is None
+    for row in c["result"]["rows"]:
+        assert not {"unit_state", "reason", "publication"} & set(row)
+
+
+def test_a_publication_without_a_reference_is_given_without_one(svc_desk):
+    run = standing_run(svc_desk)
+    attempt, checked = proved(svc_desk, run, "u-1", b"7")
+    assert checked["state"] == "accepted"
+    c, _ = case_of(svc_desk, run["run_id"])
+    (row,) = c["result"]["rows"]
+    at = svc_desk.ledger.get("Attempt", attempt)["publication"]["at"]
+    assert (row["unit_state"], row["publication"]) == ("held", {"reference": None, "at": at})
+
+
+def test_a_result_accepted_under_the_standing_decision_names_that_decision(unit_demo):
+    project, runs = unit_demo
+    c, record = demo_case(project, runs["units"])
+    (e,) = c["evidence"]
+    (standing,) = record.ledger.query("Decision", run_id=runs["units"], action="start_run")
+    accepted = next(ev for ev in record.events
+                    if ev["id"] == e["attempt_id"] and ev.get("to") == "accepted")
+    assert e["acceptance"] == {"decision_id": standing["id"], "at": accepted["at"],
+                               "standing": True}
