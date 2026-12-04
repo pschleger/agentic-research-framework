@@ -5,8 +5,9 @@ Each test builds a stand-in world in a temporary directory: the proofs
 repository (`upstream.git`) and the owner's fork of it (`fork.git`), both
 local bare repositories; the owner's clone at
 `<project>/workspace/pequalnp-proofs`, whose configuration names its origin by
-a GitHub address and points that address, and the proofs repository's, at
-the local ones (git's `insteadOf`); a stand-in `tools/pnp.sh` committed in the
+a GitHub address; a front of the real git (standins/git) that points that
+address, and the proofs repository's, at the local ones for the commands that
+reach a remote; a stand-in `tools/pnp.sh` committed in the
 proofs repository (standins/pnp.py), whose answers from the desk a test
 scripts; and stand-in `gh`, `lake` and `elan` on a PATH the test builds, which
 holds no real `gh` or `lake`. HOME is a directory of the test's own. No test
@@ -27,6 +28,8 @@ import time
 import tomllib
 import urllib.error
 import urllib.parse
+
+import re
 
 import pytest
 
@@ -82,6 +85,12 @@ class World:
                        self.home / ".config" / "gh"):
             folder.mkdir(parents=True, exist_ok=True)
         (self.home / ".config" / "gh" / "login").write_text(LOGIN)
+        (self.control / "git.json").write_text(json.dumps({
+            "git": shutil.which("git", path="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"),
+            "rewrites": {str(self.fork): f"https://github.com/{LOGIN}/pequalnp-proofs.git",
+                         str(self.upstream): UPSTREAM}}))
+        shutil.copy(STANDINS / "git", self.bin / "git")
+        (self.bin / "git").chmod(0o755)
         shutil.copy(STANDINS / "gh", self.bin / "gh")
         shutil.copy(PACK / "fixtures" / "standin" / "lake", self.bin / "lake")
         (self.bin / "elan").write_text("#!/bin/sh\necho 'elan stand-in'\n")
@@ -106,10 +115,7 @@ class World:
         self.git("clone", "-q", str(self.fork), str(self.ws), cwd=self.root)
         for key, value in (("user.name", "Tester"),
                            ("user.email", "1+tester@users.noreply.github.com"),
-                           ("remote.origin.url", f"https://github.com/{LOGIN}/pequalnp-proofs.git"),
-                           (f"url.{self.fork}.insteadOf",
-                            f"https://github.com/{LOGIN}/pequalnp-proofs.git"),
-                           (f"url.{self.upstream}.insteadOf", UPSTREAM)):
+                           ("remote.origin.url", f"https://github.com/{LOGIN}/pequalnp-proofs.git")):
             self.git("config", "--local", key, value)
         return self
 
@@ -582,6 +588,26 @@ def test_publish_writes_the_candidate_submits_and_returns_to_main(world):
                      cwd=world.root) == f"A\t{FILE}"
 
 
+def test_publish_keeps_what_the_units_file_held(world):
+    take(world)
+    skeleton = (world.ws / FILE).read_text()
+    code, answer = publish(world, proof())
+    assert code == 0, answer
+    (kept,) = (world.ws / ".pnp" / "set-aside").glob(f"{UNIT}-*.draft")
+    assert kept.read_text() == skeleton
+
+
+def test_publish_writes_through_no_symlink(world, tmp_path):
+    take(world)
+    target = tmp_path / "outside.lean"
+    target.write_text("kept\n")
+    (world.ws / FILE).unlink()
+    (world.ws / FILE).symlink_to(target)
+    code, answer = publish(world, proof())
+    assert code == 1 and "symlink" in answer["detail"] and world.prs() == [], answer
+    assert target.read_text() == "kept\n"
+
+
 def test_publish_again_finds_the_open_pull_request(world):
     take(world)
     assert publish(world, proof())[1]["reference"] == PULL_1
@@ -645,6 +671,60 @@ def test_publish_checks_the_account_again_before_sending(world):
     assert world.prs() == [] and world.script_calls("submit") == []
     assert not world.git("--git-dir", str(world.fork), "branch", "--list", UNIT, cwd=world.root)
     assert world.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+@pytest.mark.parametrize("key,value", [("remote.origin.pushurl",
+                                        "https://github.com/someone-else/pequalnp-proofs.git"),
+                                       ("url./tmp/x.pushInsteadOf", "https://github.com/"),
+                                       ("core.hooksPath", "/tmp/hooks"),
+                                       ("committer.name", "Someone")])
+def test_publish_refuses_git_configuration_that_redirects_or_hides(world, key, value):
+    take(world)
+    world.git("config", "--local", key, value)
+    code, answer = publish(world, proof())
+    assert code == 1 and answer["reference"] is None, answer
+    assert key.split(".")[0] in answer["detail"]
+    assert world.prs() == [] and world.script_calls("submit") == []
+
+
+def test_publish_commits_as_the_checked_identity(world):
+    take(world)
+    code, answer = publish(world, proof())
+    assert code == 0, answer
+    who = world.git("--git-dir", str(world.fork), "log", "-1", "--format=%an|%ae|%cn|%ce|%s", UNIT,
+                    cwd=world.root)
+    assert who == f"Tester|1+tester@users.noreply.github.com|Tester|1+tester@users.noreply.github.com|{UNIT}"
+
+
+def test_publish_refuses_a_branch_whose_commit_someone_else_made(world):
+    take(world)
+    world.git("checkout", "-q", "-b", UNIT)
+    (world.ws / FILE).write_text(proof())
+    world.git("add", FILE)
+    world.git("-c", "user.name=W", "-c", "user.email=w@example.invalid", "commit", "-qm", UNIT)
+    world.git("checkout", "-q", "main")
+    code, answer = publish(world, proof())
+    assert code == 1 and "branch" in answer["detail"] and world.prs() == [], answer
+
+
+def test_a_closed_pull_request_is_not_a_publication(world):
+    take(world)
+    (world.control / "prs.json").write_text(json.dumps([{
+        "url": PULL_1, "headRefName": UNIT, "headRepositoryOwner": {"login": LOGIN},
+        "state": "CLOSED"}]))
+    code, answer = publish(world, proof())
+    assert code == 1 and answer["reference"] is None and "closed" in answer["detail"], answer
+    assert PULL_1 in answer["detail"]
+    assert not [c for c in world.calls("gh-calls.jsonl") if c["argv"][:2] == ["pr", "create"]]
+
+
+def test_a_merged_pull_request_is_the_reference(world):
+    take(world)
+    (world.control / "prs.json").write_text(json.dumps([{
+        "url": PULL_1, "headRefName": UNIT, "headRepositoryOwner": {"login": LOGIN},
+        "state": "MERGED"}]))
+    code, answer = publish(world, proof())
+    assert code == 0 and answer["reference"] == PULL_1 and "merged" in answer["detail"], answer
 
 
 def test_publish_refuses_a_branch_of_the_units_name_it_did_not_make(world):
@@ -732,8 +812,8 @@ def test_a_theorem_with_another_statement_is_malformed(world):
     code, answer = check(world, unit, proof(module="PEqualNP.Outside.L_meta_99"))
     assert code == 3 and answer["verdict"] == "malformed"
     two = proof() + f"\ntheorem {MODULE} : ({STATEMENT}) := fun n => Nat.add_zero n\n"
-    code, answer = check(world, unit, two)
-    assert code == 3 and answer["verdict"] == "malformed"
+    code, answer = check(world, unit, two)  # Lean's build refuses a second declaration
+    assert code == 1 and answer["verdict"] == "unmet", answer
 
 
 def test_an_extra_axiom_is_malformed(world):
@@ -824,27 +904,57 @@ def test_a_statement_hidden_in_the_units_namespace_is_refused(world):
     unit = take(world)
     code, answer = check(world, unit, HIDDEN)
     assert code == 3 and answer["verdict"] == "malformed" and answer["proved"] == 0, answer
-    assert "variable" in answer["reason"]
+    stated_inside = f"""import Mathlib
+
+theorem {MODULE} : True := trivial
+
+namespace {MODULE}
+theorem {MODULE} : ({STATEMENT}) := fun n => Nat.add_zero n
+end {MODULE}
+"""
+    code, answer = check(world, unit, stated_inside)
+    assert code == 3 and answer["verdict"] == "malformed", answer
+    assert "does not have the unit's statement" in answer["reason"]
 
 
 def test_a_planted_instance_is_refused(world):
     unit = take(world)
     code, answer = check(world, unit, PLANTED)
     assert code == 3 and answer["verdict"] == "malformed", answer
-    assert "instance" in answer["reason"]
+    assert "does not have the unit's statement" in answer["reason"]
 
 
-@pytest.mark.parametrize("line", ["open Nat", "def two : ℕ := 2", "set_option maxHeartbeats 400000 in",
-                                  "private theorem helper : True := trivial",
-                                  "example : True := trivial", "noncomputable section",
-                                  "universe u", "abbrev N := ℕ", "local notation \"x\" => 1"])
-def test_a_candidate_is_imports_its_helpers_and_one_theorem(world, line):
+ALLOWED = f"""import Mathlib
+
+open Nat
+
+namespace {MODULE}
+variable (m : ℕ)
+def two : ℕ := 2
+private theorem add_zero' (n : ℕ) : n + 0 = n := Nat.add_zero n
+end {MODULE}
+
+set_option maxHeartbeats 400000 in
+theorem {MODULE} : ({STATEMENT}) := fun n => Nat.add_zero n
+"""
+
+
+def test_what_the_sites_rules_allow_is_allowed(world):
     unit = take(world)
-    word = line.split()[0]
+    code, answer = check(world, unit, ALLOWED)
+    assert code == 0 and answer["verdict"] == "accepted", answer
+
+
+@pytest.mark.parametrize("line", ["theorem t : True := by bv_decide",
+                                  "theorem t : IO Unit := pure ()",
+                                  "theorem t : True := by polyrith",
+                                  "infixl:65 \" +' \" => HAdd.hAdd"])
+def test_the_sites_format_rules_are_checked_again(world, line):
+    unit = take(world)
     code, answer = check(world, unit, proof(before=f"\nnamespace {MODULE}\n{line}\nend {MODULE}\n"))
     assert code in (1, 3) and answer["proved"] == 0, answer
     if code == 3:
-        assert word in answer["reason"]
+        assert "format rules" in answer["reason"]
 
 
 def test_helper_lemmas_in_the_units_own_namespace_are_allowed(world):
@@ -853,14 +963,13 @@ def test_helper_lemmas_in_the_units_own_namespace_are_allowed(world):
     assert code == 0 and answer["verdict"] == "accepted", answer
 
 
-def test_helpers_outside_the_units_namespace_or_after_the_theorem_are_refused(world):
+def test_the_statement_is_read_from_the_last_theorem_named_after_the_module(world):
     unit = take(world)
-    outside = proof(before="\ntheorem helper : True := trivial\n")
-    code, answer = check(world, unit, outside)
-    assert code == 3 and "namespace" in answer["reason"], answer
-    after = proof() + f"\nnamespace {MODULE}\ntheorem late : True := trivial\nend {MODULE}\n"
-    code, answer = check(world, unit, after)
-    assert code == 3 and "follow" in answer["reason"], answer
+    later = proof() + (f"\nnamespace {MODULE}\ntheorem {MODULE} : (∀ n : ℕ, 0 + n = n) := "
+                       f"fun n => Nat.zero_add n\nend {MODULE}\n")
+    code, answer = check(world, unit, later)
+    assert code == 3 and answer["verdict"] == "malformed", answer
+    assert "does not state the unit's statement" in answer["reason"]
 
 
 def test_the_theorem_must_have_the_statement_elaborated_where_the_candidate_is_absent(world):
@@ -869,6 +978,12 @@ def test_the_theorem_must_have_the_statement_elaborated_where_the_candidate_is_a
     code, answer = check(world, unit, changed)
     assert code == 3 and answer["verdict"] == "malformed", answer
     assert "statement" in answer["reason"] and "type mismatch" in answer["output"]
+
+
+def test_a_module_that_cannot_be_imported_is_an_error(world):
+    unit = take(world)
+    code, answer = check(world, unit, proof(body="fun n => standin_import_error n\n"))
+    assert code == 5 and answer["verdict"] == "error", answer
 
 
 def test_a_statement_that_does_not_elaborate_alone_is_an_error(world):
@@ -887,15 +1002,23 @@ def test_the_statement_is_checked_in_files_outside_the_workspace(world):
     leans = [c for c in calls if c["argv"][:2] == ["env", "lean"]]
     assert len(leans) == 2
     statement_file, check_file = leans[0]["argv"][-1], leans[1]["argv"][-1]
+    statement = re.fullmatch(r"ArfUnitStatement_[0-9a-f]{16}", os.path.basename(statement_file)[:-5])
+    check_name = re.fullmatch(r"ArfCheck_[0-9a-f]{16}", os.path.basename(check_file)[:-5])
+    assert statement and check_name
+    statement, check_name = statement.group(0), check_name.group(0)
     assert leans[0]["argv"][2:6] == ["-R", os.path.dirname(statement_file), "-o",
                                      statement_file[:-len(".lean")] + ".olean"]
     assert not statement_file.startswith(str(world.ws)) and not check_file.startswith(str(world.ws))
     assert leans[1]["lean_path"].split(os.pathsep)[0] == os.path.dirname(statement_file)
     assert leans[0]["source"] == ("import Mathlib\n\nset_option autoImplicit false\n\n"
-                                  f"def ArfUnitStatement : Prop := ({STATEMENT})\n")
-    assert leans[1]["source"] == (f"import ArfUnitStatement\nimport {MODULE}\n\n"
-                                  f"example : ArfUnitStatement := @_root_.{MODULE}\n\n"
-                                  f"#print axioms _root_.{MODULE}\n")
+                                  f"def {statement} : Prop := ({STATEMENT})\n")
+    assert leans[1]["source"] == (f"import {statement}\nimport {MODULE}\n\n"
+                                  f"theorem {check_name} : {statement} := @_root_.{MODULE}\n\n"
+                                  f"#print axioms {check_name}\n")
+    unit_again = check(world, unit, proof())
+    names = [json.loads(l)["argv"][-1] for l in
+             (world.control / "lake-calls.jsonl").read_text().splitlines()][-2:]
+    assert unit_again[0] == 0 and os.path.basename(names[0]) != os.path.basename(statement_file)
 
 
 def test_without_lake_a_check_is_an_error(world):
@@ -928,7 +1051,7 @@ def test_the_units_own_build_outputs_are_removed_before_the_build(world):
     assert [p for p in planted if p.exists()] == [] and other.exists()
 
 
-def test_build_outputs_that_lead_out_of_the_workspace_are_an_error(world, tmp_path):
+def test_build_outputs_anywhere_but_their_own_place_are_an_error(world, tmp_path):
     unit = take(world)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -937,8 +1060,16 @@ def test_build_outputs_that_lead_out_of_the_workspace_are_an_error(world, tmp_pa
     lib.mkdir(parents=True)
     (lib / "Outside").symlink_to(elsewhere)
     code, answer = check(world, unit, proof())
-    assert code == 5 and "outside the workspace" in answer["reason"], answer
+    assert code == 5 and "not where" in answer["reason"], answer
     assert (elsewhere / f"{NAME}.olean").exists()
+    (lib / "Outside").unlink()
+    inside = world.ws / "lean" / ".lake" / "elsewhere"
+    inside.mkdir()
+    (inside / f"{NAME}.olean").write_text("kept")
+    (lib / "Outside").symlink_to(inside)
+    code, answer = check(world, unit, proof())
+    assert code == 5 and "not where" in answer["reason"], answer
+    assert (inside / f"{NAME}.olean").exists()
 
 
 def test_index_flags_cannot_hide_an_edit_from_the_checker(world):
@@ -958,10 +1089,53 @@ def test_a_draft_in_the_units_file_is_kept(world):
     skeleton = (world.ws / FILE).read_text()
     code, answer = check(world, unit, proof())
     assert code == 0, answer
-    assert (world.ws / ".pnp" / f"{UNIT}.draft").read_text() == skeleton
-    assert f".pnp/{UNIT}.draft" in answer["reason"]
+    aside = world.ws / ".pnp" / "set-aside"
+    (first,) = aside.glob(f"{UNIT}-*.draft")
+    assert first.read_text() == skeleton and str(first.relative_to(world.ws)) in answer["reason"]
     code, answer = check(world, unit, proof())
-    assert f".pnp/{UNIT}.draft" not in answer["reason"]
+    assert "draft" not in answer["reason"] and len(list(aside.glob("*.draft"))) == 1
+    (world.ws / FILE).write_text("a second draft\n")
+    code, answer = check(world, unit, proof())
+    drafts = sorted(p.read_text() for p in aside.glob(f"{UNIT}-*.draft"))
+    assert drafts == sorted([skeleton, "a second draft\n"])
+
+
+def test_the_checker_writes_through_no_symlink(world, tmp_path):
+    unit = take(world)
+    target = tmp_path / "outside.lean"
+    target.write_text("kept\n")
+    (world.ws / FILE).unlink()
+    (world.ws / FILE).symlink_to(target)
+    code, answer = check(world, unit, proof())
+    assert code == 5 and "symlink" in answer["reason"], answer
+    assert target.read_text() == "kept\n"
+
+
+@pytest.mark.parametrize("key,value", [("core.sshCommand", "ssh -i /tmp/key"),
+                                       ("filter.hide.clean", "cat"),
+                                       ("hook.pre-commit.command", "true"),
+                                       ("url./tmp/elsewhere.insteadOf", "https://github.com/"),
+                                       ("include.path", "/tmp/more.gitconfig"),
+                                       ("http.sslVerify", "false"),
+                                       ("author.email", "someone@example.org")])
+def test_the_checker_refuses_git_configuration_that_redirects_or_hides(world, key, value):
+    unit = take(world)
+    world.git("config", "--local", key, value)
+    code, answer = check(world, unit, proof())
+    assert code == 5 and key.lower().split(".")[0] in answer["reason"].lower(), answer
+
+
+def test_a_clean_filter_cannot_hide_an_edit_from_next(world):
+    original = (world.ws / "lean" / "lakefile.lean").read_bytes()
+    (world.root / "original").write_bytes(original)
+    world.git("config", "--local", "filter.hide.clean", f"cat {world.root / 'original'}")
+    (world.ws / ".git" / "info" / "attributes").write_text("lean/lakefile.lean filter=hide\n")
+    changed = bytes(c if c == 10 else 120 for c in original)  # x for each byte, the same size
+    (world.ws / "lean" / "lakefile.lean").write_bytes(changed)
+    assert world.git("status", "--porcelain") == ""  # git itself does not see it
+    world.desk(next=[gap()])
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 1 and "lakefile.lean" in answer["problem"], answer
 
 
 # ---- limits and processes ----------------------------------------------------
@@ -982,9 +1156,10 @@ def test_inner_limits_add_up_to_less_than_each_commands_limit(driver):
     d = driver
     publish_sum = (d.FETCH_S + d.BUILD_MAX_S + d.CHECK_MARGIN_S + d.SUBMIT_S + 3 * d.GH_S
                    + d.GIT_CALLS_PUBLISH * d.GIT_S)
-    assert publish_sum <= d.BUDGET_S["publish"] < manifest["publish"]["timeout_s"]
+    assert d.RESERVE_S > 0  # kept for bringing the workspace back to main
+    assert publish_sum + d.RESERVE_S <= d.BUDGET_S["publish"] < manifest["publish"]["timeout_s"]
     next_sum = d.FETCH_S + d.NEXT_S + d.RELEASE_S + d.GIT_CALLS_NEXT * d.GIT_S
-    assert next_sum <= d.BUDGET_S["next"] < manifest["source"]["timeout_s"]
+    assert next_sum + d.RESERVE_S <= d.BUDGET_S["next"] < manifest["source"]["timeout_s"]
     beat_sum = d.BEAT_S + 2 * (d.PAUSE_S + d.READ_TIMEOUT_S)
     assert beat_sum <= d.BUDGET_S["beat"] < manifest["source"]["timeout_s"]
     assert d.RELEASE_S + 2 * d.GIT_S <= d.BUDGET_S["release"] < manifest["source"]["timeout_s"]
@@ -1004,16 +1179,18 @@ loader = importlib.machinery.SourceFileLoader("under_test", sys.argv[1])
 spec = importlib.util.spec_from_loader("under_test", loader)
 module = importlib.util.module_from_spec(spec)
 loader.exec_module(module)
-ran = module.run(["sh", "-c", "sleep 60 & echo $!; wait"], None, dict(os.environ), 2)
+ran = module.run(["sh", "-c", sys.argv[2]], None, dict(os.environ), 2)
 code, out = (ran.code, ran.out) if hasattr(ran, "code") else ran[:2]
 print(json.dumps({"code": code, "out": out}))
 """
 
 
 @pytest.mark.parametrize("program", ["desk.py", "checker"])
-def test_a_program_over_its_limit_is_stopped_with_its_children(program, tmp_path):
+@pytest.mark.parametrize("children", ["sleep 60 & echo $!; wait",
+                                      "trap '' USR1; sleep 60 & echo $!; wait"])
+def test_a_program_over_its_limit_is_stopped_with_its_children(program, children, tmp_path):
     # Run as the service runs a command: leading its own session and group.
-    proc = subprocess.run([sys.executable, "-I", "-c", OVER_LIMIT, str(PACK / program)],
+    proc = subprocess.run([sys.executable, "-I", "-c", OVER_LIMIT, str(PACK / program), children],
                           cwd=tmp_path, capture_output=True, text=True, timeout=60,
                           start_new_session=True)
     ran = json.loads(proc.stdout)

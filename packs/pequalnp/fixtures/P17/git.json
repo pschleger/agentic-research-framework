@@ -1,0 +1,14 @@
+{
+ "head": "1111111111111111111111111111111111111111",
+ "files": {
+  "tools/pnp.sh": "e1a8eb5525bcef18670f430482de9a88afd6ce9b4a9ae5023738f42702bb843a",
+  "lean/lakefile.lean": "83c890d6ba751ad782d6340850b4b76724652ab4aaffde576629d20db47931ad"
+ },
+ "config": [
+  [
+   "local",
+   "filter.hide.clean",
+   "cat"
+  ]
+ ]
+}

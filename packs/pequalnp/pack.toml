@@ -18,10 +18,10 @@ claim_format = "The unit's Lean 4 file as the site's tidy leaves it: imports, th
 # and axiom checks the site's script does not make. Its authors: the pack's author, and Lean.
 command = ["python3", "-I", "{checker}", "--workspace", "{workspace}", "--unit", "{unit_id}", "--file", "{file}", "--module", "{module}", "--imports", "{imports}", "--statement-sha256", "{statement_sha256}", "--commit", "{commit}", "--candidate", "{candidate}"]
 path = "checker"
-sha256 = "b7feae66d172d8e83b307b50c7079285fe877aa704b8a2d3929ac387124daf0c"
+sha256 = "70c8848cf8db0e88be3fb51bde237cd8af37ea9bba904a44f298b4c3672b7bb0"
 authors = ["pequalnp-pack-author", "lean-kernel"]
 score_field = "proved"
-# Above the checker's WORST_S (4770 s): every step at its limit, the build at the project's 45
+# Above the checker's WORST_S (4860 s): every step at its limit, the build at the project's 45
 # minutes among them.
 timeout_s = 5400
 env = ["HOME"]
@@ -61,8 +61,8 @@ next = ["python3", "-I", "{pack}/desk.py", "next", "--workspace", "{workspace}",
 beat = ["python3", "-I", "{pack}/desk.py", "beat", "--workspace", "{workspace}", "--unit", "{unit}"]
 release = ["python3", "-I", "{pack}/desk.py", "release", "--workspace", "{workspace}", "--unit", "{unit}", "--reason", "{reason}"]
 beat_interval_s = 300
-# Above desk.py's BUDGET_S for next (420 s), beat (200 s) and release (120 s).
-timeout_s = 480
+# Above desk.py's BUDGET_S for next (500 s), beat (200 s) and release (120 s).
+timeout_s = 540
 id = "^L-[a-z]+-[0-9]+$"
 # The desk's reasons for handing a unit back that fit a prove unit; `other` last.
 reasons = ["hypothesis_too_weak", "missing_lemma", "statement_seems_false", "does_not_elaborate", "out_of_time", "other"]
@@ -85,7 +85,7 @@ standing = true
 
 [publish]
 command = ["python3", "-I", "{pack}/desk.py", "publish", "--workspace", "{workspace}", "--unit", "{unit}", "--candidate", "{candidate}"]
-# Above desk.py's BUDGET_S for publish (4600 s): the script's check may rebuild the file, up to
+# Above desk.py's BUDGET_S for publish (4700 s): the script's check may rebuild the file, up to
 # the project's 45 minutes, and its submit follows.
 timeout_s = 4800
 # git pushes over SSH when origin is an SSH address.

@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Stand-in in front of the real git, for the pequalnp pack's tests.
+
+A test's world reaches its local bare repositories by their GitHub
+addresses. Rather than through `url.<path>.insteadOf` in a configuration file
+(which the pack refuses to work with), this front adds those rewrites as `-c`
+options, of the command scope, to the git commands that reach a remote:
+fetch, pull, push, clone and ls-remote. Every other command runs as given, so
+`git config --list` and `git remote get-url` show the GitHub addresses.
+
+The real git's path and the rewrites, `{"git": path, "rewrites": {local:
+address}}`, are read from `$HOME/standin/git.json`.
+"""
+import json
+import os
+import sys
+
+REACHING = {"fetch", "pull", "push", "clone", "ls-remote"}
+
+
+def subcommand(args):
+    i = 0
+    while i < len(args):
+        if args[i] in ("-C", "-c", "--git-dir", "--work-tree"):
+            i += 2
+        elif args[i].startswith("-"):
+            i += 1
+        else:
+            return args[i]
+    return None
+
+
+def main():
+    home = os.environ.get("HOME") or "/nonexistent"
+    with open(os.path.join(home, "standin", "git.json")) as f:
+        setup = json.load(f)
+    args = sys.argv[1:]
+    front = []
+    if subcommand(args) in REACHING:
+        for local, address in setup["rewrites"].items():
+            front += ["-c", "url.%s.insteadOf=%s" % (local, address)]
+    os.execv(setup["git"], [setup["git"]] + front + args)
+
+
+if __name__ == "__main__":
+    main()
