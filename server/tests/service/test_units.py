@@ -532,19 +532,20 @@ def test_run_state_shows_what_the_source_reported_as_each_units_revision(svc_des
     take(svc_desk, run, "u-1", revision=revision)
     shown = {"script": "abc", "count": 3, "long": "[cut]", "list": "[cut]"}
     state = svc_desk.run_state(COORD, run["run_id"])
-    assert state["unit"]["revision"] == shown
-    assert state["unit_revisions"] == [{"unit": "u-1", "revision": shown}]
+    assert state["unit"]["revision"] == {"quoted": QUOTED, "text": shown}
+    assert state["unit_revisions"] == {"quoted": QUOTED,
+                                       "text": [{"unit": "u-1", "revision": shown}]}
     svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
     take(svc_desk, run, "u-2")
     state = svc_desk.run_state(COORD, run["run_id"])
-    assert state["unit"]["revision"] is None
-    assert state["unit_revisions"] == [{"unit": "u-1", "revision": shown},
-                                       {"unit": "u-2", "revision": None}]
+    assert state["unit"]["revision"] == {"quoted": QUOTED, "text": None}
+    assert state["unit_revisions"]["text"] == [{"unit": "u-1", "revision": shown},
+                                               {"unit": "u-2", "revision": None}]
 
 
 def test_a_revision_with_many_entries_is_bounded(svc_desk, run):
     take(svc_desk, run, "u-1", revision={f"k{i:02}": i for i in range(REVISION_ENTRIES + 5)})
-    shown = svc_desk.run_state(COORD, run["run_id"])["unit"]["revision"]
+    shown = svc_desk.run_state(COORD, run["run_id"])["unit"]["revision"]["text"]
     assert len(shown) == REVISION_ENTRIES + 1
     assert shown["[cut]"] == "5 more entries were left out"
 

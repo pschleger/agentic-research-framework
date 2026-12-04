@@ -697,7 +697,8 @@ class LedgerService:
         None, or how many of its beats in a row failed and why the last did),
         how many units it took and how they stand (`units`), what the source
         reported as each one's `revision`, in the order taken
-        (`unit_revisions`, as arf.units.revision_shown gives it), and what its
+        (`unit_revisions`, as arf.units.revision_shown gives it; quoted
+        material, as the held unit's `revision` is), and what its
         source said when it told the run to stop (`stopped`, None until then).
         A unit this service has not beaten is beaten first, outside the lock
         (see arf.units.reach). A run under the owner's standing acceptance
@@ -733,11 +734,11 @@ class LedgerService:
             if holding is not None:
                 failed = self._beat_failures.get(holding["id"])
                 shown = {**units.described(holding),
-                         "revision": units.revision_shown(holding.get("revision")),
+                         "revision": units.quoted(units.revision_shown(holding.get("revision"))),
                          "beat_failed": None if failed is None
                          else {"times": failed[0], "why": failed[1]}}
             taken = {"unit": shown, "units": units.counts(self.ledger, run),
-                     "unit_revisions": units.revisions(self.ledger, run_id),
+                     "unit_revisions": units.quoted(units.revisions(self.ledger, run_id)),
                      "stopped": run.get("stopped")}
         published = pack is not None and pack.publish is not None
         return {
@@ -1229,19 +1230,25 @@ class LedgerService:
 
     @tool("referee", changes="attempt_id", waits=True)
     def submit_review(self, actor: Actor, attempt_id: str, result: str,
-                      evidence: bytes | None = None) -> dict:
-        """Record a referee's review; the answer carries its `review_id`. A
-        review that completes the binding rule verifies the attempt, which is
-        then settled outside the lock (see `_settle`), and the answer also
-        carries what settling it gave: the attempt's `state`, and its
-        `publication`, `not_accepted` or `not_published`."""
+                      evidence: bytes | None = None) -> str:
+        """Record a referee's review and return its ID: the referee learns
+        nothing of the attempt's outcome from its own call. A review that
+        completes the binding rule verifies the attempt, which is then
+        settled outside the lock (see `_settle`); the coordinator sees the
+        attempt's state and `publication` in `run_state`, and a reason the
+        settling gave for not accepting or not publishing it
+        (`not_accepted`, `not_published`) is written to the service's log
+        only."""
         with self._serving():
             self._still_open_for("attempt_id", attempt_id)
             review_id, state = self._submit_review(actor, attempt_id, result, evidence)
-        out = {"review_id": review_id}
         if state == "verified":
-            out.update(self._settle(attempt_id))
-        return out
+            settled = self._settle(attempt_id)
+            for key in ("not_accepted", "not_published"):
+                if key in settled:
+                    log.info("attempt %s, verified by a review, %s: %s", attempt_id, key,
+                             settled[key])
+        return review_id
 
     def _submit_review(self, actor: Actor, attempt_id: str, result: str,
                        evidence: bytes | None) -> tuple[str, str]:

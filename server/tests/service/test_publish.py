@@ -13,9 +13,9 @@ from arf.units import DETAIL_LIMIT
 
 from arf.tools import TOOLS
 
-from helpers import (COORD, OWNER, R1, W2, candidate, decided, desk_calls, desk_env, desk_run,
-                     desk_says, desk_workspace, frozen_run, proved, publishes, standing_run,
-                     submitted, take, waited)
+from helpers import (COORD, OWNER, R1, W2, Clock, candidate, decided, desk_calls, desk_env,
+                     desk_run, desk_says, desk_workspace, frozen_run, proved, publishes,
+                     standing_run, submitted, take, waited)
 
 PR = "https://example.invalid/pull/7"
 
@@ -412,7 +412,7 @@ def test_ending_a_run_that_holds_a_unit_names_release_unit(svc_desk):
     assert "release_unit" in str(refused.value) and "publish_again" not in str(refused.value)
 
 
-def test_a_review_that_verifies_a_result_answers_its_settling(svc_desk, packs_root):
+def test_a_referee_learns_nothing_of_the_settling_its_review_triggers(svc_desk, packs_root):
     manifest = packs_root / "desk-pack" / "pack.toml"
     manifest.write_text(manifest.read_text().replace("required = 0", "required = 1"))
     run = standing_run(svc_desk)
@@ -422,7 +422,32 @@ def test_a_review_that_verifies_a_result_answers_its_settling(svc_desk, packs_ro
     assert svc_desk.request_check(COORD, attempt)["state"] == "in_review"
     desk_says(svc_desk, publish=[says(PR)])
     svc_desk.my_assignment(R1, attempt)
-    out = svc_desk.submit_review(R1, attempt, "pass")
-    assert svc_desk.ledger.get("Review", out["review_id"])["result"] == "pass"
-    assert out["state"] == "accepted" and out["publication"]["reference"] == PR
+    review_id = svc_desk.submit_review(R1, attempt, "pass")
+    assert isinstance(review_id, str)  # no state, no publication
+    assert svc_desk.ledger.get("Review", review_id)["result"] == "pass"
+    shown = svc_desk.run_state(COORD, run["run_id"])
+    (row,) = [a for a in shown["attempts"] if a["id"] == attempt]
+    assert row["state"] == "accepted" and row["publication"]["reference"] == PR
     assert unit_state(svc_desk) == "published"
+
+
+def test_a_reason_from_a_settling_a_review_triggers_is_logged(svc_desk, packs_root, caplog):
+    manifest = packs_root / "desk-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace("required = 0", "required = 1"))
+    clock = Clock()
+    svc_desk.clock = clock
+    run = standing_run(svc_desk)
+    take(svc_desk, run, "u-1")
+    attempt = candidate(svc_desk, run)
+    svc_desk.assign_review(COORD, attempt, ["arithmetic"])
+    svc_desk.request_check(COORD, attempt)
+    desk_says(svc_desk, beat=[{"print": {"lease": "withdrawn", "reason": "proved elsewhere"}}])
+    clock.now += 300
+    svc_desk.beat_due()  # the unit is withdrawn before the review completes
+    assert unit_state(svc_desk) == "withdrawn"
+    svc_desk.my_assignment(R1, attempt)
+    with caplog.at_level("INFO", logger="arf.service"):
+        review_id = svc_desk.submit_review(R1, attempt, "pass")
+    assert isinstance(review_id, str)
+    assert any(attempt in r.getMessage() and "not_accepted" in r.getMessage()
+               for r in caplog.records)
