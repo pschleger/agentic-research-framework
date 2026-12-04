@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Toy reproduction: exits 1 when the trace names the candidate's integer."""
+"""Reproduction: exits 1 when the trace names the candidate's integer."""
 import sys
 
 

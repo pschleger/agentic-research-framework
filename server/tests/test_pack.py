@@ -5,6 +5,7 @@ import shutil
 import pytest
 
 from arf.pack import PackError, load_pack
+from arf.selftest import run_fixtures
 
 HERE = pathlib.Path(__file__).resolve().parent
 TOY = HERE / "fixtures" / "toy-pack"
@@ -223,14 +224,17 @@ def test_publish_needs_a_command(tmp_path):
     assert any("[publish] is missing command" in p for p in problems)
 
 
-def test_beat_interval_and_timeouts_are_positive_integers(tmp_path):
-    for old, new, where in [("beat_interval_s = 300", "beat_interval_s = 0", "[source] beat_interval_s"),
-                            ("timeout_s = 120", 'timeout_s = "x"', "[source] timeout_s"),
-                            ("timeout_s = 600\n\n[workspace]", "timeout_s = -1\n\n[workspace]",
-                             "[publish] timeout_s"),
-                            ("timeout_s = 600\nenv", "timeout_s = 1.5\nenv", "[checker] timeout_s")]:
-        problems = desk_problems(tmp_path / where, lambda t: t.replace(old, new))
-        assert any(where in p for p in problems), where
+@pytest.mark.parametrize("old, new, where", [
+    ("beat_interval_s = 300", "beat_interval_s = 0", "[source] beat_interval_s"),
+    ("timeout_s = 120", 'timeout_s = "x"', "[source] timeout_s"),
+    ("timeout_s = 600\n\n[workspace]", "timeout_s = -1\n\n[workspace]", "[publish] timeout_s"),
+    ("timeout_s = 600\nenv", "timeout_s = 1.5\nenv", "[checker] timeout_s"),
+    ("timeout_s = 600\nenv", "timeout_s = true\nenv", "[checker] timeout_s"),
+    ("beat_interval_s = 300", "beat_interval_s = true", "[source] beat_interval_s"),
+])
+def test_beat_interval_and_timeouts_are_positive_integers(tmp_path, old, new, where):
+    problems = desk_problems(tmp_path, lambda t: t.replace(old, new))
+    assert any(where in p for p in problems)
 
 
 def test_check_env_names_are_plain_variable_names(tmp_path):
@@ -244,3 +248,73 @@ def test_fill_command_refuses_a_placeholder_with_no_value():
     assert argv[1] == f"{DESK}/desk.py" and argv[-1] == "u-1"
     with pytest.raises(ValueError, match="unit"):
         pack.fill_command(pack.source.beat, workspace="/w")
+
+
+def test_the_workspace_fills_into_a_check_and_a_reproduce_command(tmp_path):
+    def uses_workspace(text):
+        return (text.replace('"--n", "{n}"', '"--n", "{n}", "--in", "{workspace}"')
+                .replace('review]\nrequired = 0\nreproduce = ["python3", "{pack}/reproduce.py"',
+                         'review]\nrequired = 0\nreproduce = ["python3", "{pack}/reproduce.py", "{workspace}"'))
+    pack = load_pack(edited_desk(tmp_path, uses_workspace))
+    assert "{workspace}" in pack.command and "{workspace}" in pack.reproduce
+    argv = pack.reproduce_argv(tmp_path / "c", tmp_path / "t", workspace=tmp_path / "w")
+    assert str(tmp_path / "w") in argv
+    # a pack that does not use it, and a caller that passes none, are unchanged
+    toy = load_pack(TOY)
+    assert toy.reproduce_argv(tmp_path / "c", tmp_path / "t") == \
+        toy.reproduce_argv(tmp_path / "c", tmp_path / "t", workspace=tmp_path / "w")
+    assert toy.check_argv("i1", tmp_path / "c") == toy.check_argv("i1", tmp_path / "c",
+                                                                  workspace=tmp_path / "w")
+    assert str(tmp_path / "w") in pack.fill_command(pack.command, n="1", candidate="c", checker="k",
+                                                    workspace=tmp_path / "w")
+
+
+def test_a_checker_or_reproduce_workspace_needs_a_workspace_table(tmp_path):
+    def drop(text):
+        head, _, rest = text.partition("[workspace]\n")
+        return head + rest.partition("\n\n")[2]
+    def both(text):
+        return (drop(text).replace('"--n", "{n}"', '"--n", "{n}", "{workspace}"')
+                .replace('"{pack}/reproduce.py"', '"{pack}/reproduce.py", "{workspace}"'))
+    problems = desk_problems(tmp_path, both)
+    assert any("[checker] command" in p and "{workspace}" in p for p in problems)
+    assert any("[review] reproduce" in p and "{workspace}" in p for p in problems)
+
+
+def test_a_source_matches_ids_and_parameters_in_full():
+    source = load_pack(DESK).source
+    assert source.problems("u-12", {"n": "5"}) == []
+    assert source.problems("u-12 x", {"n": "5"})
+    assert source.problems("x-u-12", {"n": "5"})
+    assert any("id" in p for p in source.problems("u-12\n", {"n": "5"}))
+    assert any("n" in p for p in source.problems("u-12", {"n": "5\n"}))
+    assert any("n" in p for p in source.problems("u-12", {"n": "5 "}))
+    assert any("'n'" in p and "missing" in p for p in source.problems("u-12", {}))
+    assert any("'n'" in p for p in source.problems("u-12", {"n": 5}))
+
+
+def test_an_unanchored_pattern_still_matches_in_full(tmp_path):
+    pack = load_pack(edited_desk(tmp_path, lambda t: t.replace('"^u-[0-9]+$"', '"u-[0-9]+"')))
+    assert pack.source.problems("u-1", {"n": "1"}) == []
+    assert pack.source.problems("u-1x", {"n": "1"})
+    assert pack.source.problems("zu-1", {"n": "1"})
+
+
+@pytest.mark.parametrize("key", ["pack", "workspace", "unit", "reason", "candidate",
+                                 "checker", "heldout"])
+def test_a_tier_source_key_may_not_be_a_built_in_name(tmp_path, key):
+    problems = desk_problems(tmp_path, lambda t: t.replace('source = { level = "solid" }',
+                                                           f'source = {{ level = "solid", {key} = "x" }}'))
+    assert any("[tiers.solid]" in p and f"'{key}'" in p for p in problems)
+
+
+@pytest.mark.parametrize("path", [".", "./.", "./"])
+def test_workspace_path_may_not_be_the_project_directory(tmp_path, path):
+    problems = desk_problems(tmp_path, lambda t: t.replace("workspace/desk", path))
+    assert any("[workspace] path" in p for p in problems)
+
+
+def test_the_desk_pack_passes_its_own_self_test():
+    pack = load_pack(DESK)
+    results = run_fixtures(pack.fixtures_path, pack.selftest_argv())
+    assert len(results) == 4 and all(r.passed for r in results)

@@ -20,6 +20,7 @@ from .ledger.interface import VERDICTS
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 CHECK_BUILTINS = {"candidate", "checker", "pack"}
 REPRODUCE_BUILTINS = {"candidate", "trace", "checker", "pack"}
+RESERVED_PARAMS = {"pack", "workspace", "unit", "reason", "candidate", "checker", "heldout"}
 SOURCE_NEXT_BUILTINS = {"pack", "workspace"}
 SOURCE_BEAT_BUILTINS = {"pack", "workspace", "unit"}
 SOURCE_RELEASE_BUILTINS = {"pack", "workspace", "unit", "reason"}
@@ -79,6 +80,21 @@ class Source:
     params: dict[str, re.Pattern]
     reasons: tuple[str, ...]
 
+    def problems(self, unit_id: str, params: dict[str, Any]) -> list[str]:
+        """Why a unit does not conform: its ID must match `id` in full, and it
+        must carry every declared parameter as a string matching in full. Empty
+        when it conforms."""
+        problems = []
+        if not (isinstance(unit_id, str) and self.id.fullmatch(unit_id)):
+            problems.append(f"unit id {unit_id!r} does not match the pattern {self.id.pattern!r}")
+        for name, pattern in self.params.items():
+            if name not in params:
+                problems.append(f"unit parameter {name!r} is missing")
+            elif not (isinstance(params[name], str) and pattern.fullmatch(params[name])):
+                problems.append(f"unit parameter {name!r} does not match the pattern "
+                                f"{pattern.pattern!r}")
+        return problems
+
 
 @dataclass(frozen=True)
 class Publish:
@@ -90,7 +106,9 @@ class Publish:
 @dataclass(frozen=True)
 class Workspace:
     """A directory kept inside the project: its path relative to the project
-    directory and, optionally, the command that names its revision."""
+    directory and, optionally, the command that names its revision. The
+    manifest check is on the path's text only; whether the resolved path stays
+    inside the project through symbolic links is checked where it is resolved."""
     path: str
     revision: list[str] | None
 
@@ -230,18 +248,23 @@ class Pack:
         instances = [{"id": i.id, "params": i.params}
                      for tier in self._tiers.values() for i in tier]
         return command_problems(command, instances, heldout=self.heldout is not None,
-                                source_params=set(self.source.params) if self.source else set())
+                                source_params=set(self.source.params) if self.source else set(),
+                                workspace=self.workspace is not None)
 
     # ---- command lines ------------------------------------------------
     def check_argv(self, instance_id: str, candidate: Path, command: list[str] | None = None,
-                   checker: Path | None = None, heldout: Path | None = None) -> list[str]:
+                   checker: Path | None = None, heldout: Path | None = None,
+                   workspace: Path | None = None) -> list[str]:
         """The checker's argv for one instance and candidate file. `command` and
         `checker` replace the manifest's template and checker file, for a
-        checker held outside the pack. `heldout` fills `{heldout}`."""
+        checker held outside the pack. `heldout` fills `{heldout}` and
+        `workspace` fills `{workspace}`."""
         values = {**self.instance(instance_id).params, "candidate": candidate,
                   "checker": checker or self.checker_path, "pack": self.root}
         if heldout is not None:
             values["heldout"] = heldout
+        if workspace is not None:
+            values["workspace"] = workspace
         return fill(command or self.command, values)
 
     def selftest_argv(self, command: list[str] | None = None,
@@ -253,14 +276,18 @@ class Pack:
         return fill(template[:end], {"checker": checker or self.checker_path, "pack": self.root})
 
     def reproduce_argv(self, candidate: Path, trace: Path,
-                       checker: Path | None = None) -> list[str] | None:
+                       checker: Path | None = None,
+                       workspace: Path | None = None) -> list[str] | None:
         """The reproduce command's argv. `checker` replaces the manifest's
-        checker file, for a checker held outside the pack."""
+        checker file, for a checker held outside the pack; `workspace` fills
+        `{workspace}`."""
         if self.reproduce is None:
             return None
-        return fill(self.reproduce, {"candidate": candidate, "trace": trace,
-                                     "checker": checker or self.checker_path,
-                                     "pack": self.root})
+        values = {"candidate": candidate, "trace": trace,
+                  "checker": checker or self.checker_path, "pack": self.root}
+        if workspace is not None:
+            values["workspace"] = workspace
+        return fill(self.reproduce, values)
 
     def verdict_for(self, exit_code: int) -> str:
         return verdict_for(self.exit_codes, exit_code)
@@ -289,11 +316,13 @@ class Pack:
 
 def command_problems(command: Any, instances: list[dict[str, Any]],
                      heldout: bool = False,
-                     source_params: set[str] = frozenset()) -> list[str]:
+                     source_params: set[str] = frozenset(),
+                     workspace: bool = False) -> list[str]:
     """Faults in a checker command template, given the instances it must serve.
     `heldout` says whether the pack has a [heldout] table, which `{heldout}`
     needs. `source_params` names the parameters a source's units carry, which
-    the command may use besides the instances' own."""
+    the command may use besides the instances' own. `workspace` says whether
+    the pack has a [workspace] table, which `{workspace}` needs."""
     if not _is_argv(command):
         return ["command must be a non-empty list of strings"]
     problems = []
@@ -303,7 +332,9 @@ def command_problems(command: Any, instances: list[dict[str, Any]],
             problems.append(f"command does not use {{{required}}}")
     if "heldout" in names and not heldout:
         problems.append("command placeholder {heldout} needs a [heldout] table")
-    for name in sorted(names - CHECK_BUILTINS - {"heldout"} - set(source_params)):
+    if "workspace" in names and not workspace:
+        problems.append("command placeholder {workspace} needs a [workspace] table")
+    for name in sorted(names - CHECK_BUILTINS - {"heldout", "workspace"} - set(source_params)):
         lacking = [i["id"] for i in instances if name not in i.get("params", {})]
         if lacking or not instances:
             where = ", ".join(lacking) if lacking else "any instance"
@@ -342,7 +373,9 @@ def _template_problems(where: str, template: Any, allowed: set[str]) -> list[str
 
 def _source_problems(m: dict[str, Any], tiers: dict[str, Any]) -> list[str]:
     """Faults in the tables that declare a source of units, a standing
-    acceptance, a publish step, a workspace and a precondition."""
+    acceptance, a publish step, a workspace and a precondition. The `next`
+    command may use only the keys every sourced tier gives, so that no tier is
+    left short of a value."""
     problems: list[str] = []
     templates: list[Any] = []
     source = m.get("source")
@@ -408,8 +441,10 @@ def _source_problems(m: dict[str, Any], tiers: dict[str, Any]) -> list[str]:
             path = workspace.get("path")
             if not isinstance(path, str) or not path:
                 problems.append("[workspace] is missing path")
-            elif PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
-                problems.append("[workspace] path must be relative and stay inside the project")
+            elif (PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts
+                  or not PurePosixPath(path).parts):
+                problems.append("[workspace] path must be relative, inside the project and "
+                                "not the project directory itself")
             if "revision" in workspace:
                 problems += _template_problems("[workspace] revision", workspace["revision"],
                                                WORKSPACE_BUILTINS)
@@ -467,6 +502,10 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
         if isinstance(table, dict) and "source" in table:
             if not isinstance(table["source"], dict):
                 problems.append(f"[tiers.{tier}] source must be a table")
+            elif RESERVED_PARAMS & set(table["source"]):
+                for key in sorted(RESERVED_PARAMS & set(table["source"])):
+                    problems.append(f"[tiers.{tier}] source key {key!r} is the name of a "
+                                    "placeholder the framework fills")
             elif entries is not None:
                 problems.append(f"[tiers.{tier}] has both a source and instances")
             elif not isinstance(m.get("source"), dict):
@@ -500,6 +539,7 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
     if "command" in checker:
         problems += [f"[checker] {p}" for p in command_problems(
             checker["command"], instances, heldout=isinstance(m.get("heldout"), dict),
+            workspace=isinstance(m.get("workspace"), dict),
             source_params=set(source_params) if isinstance(source_params, dict) else set())]
     for key in ("sha256", "path"):
         if key in checker and not isinstance(checker[key], str):
@@ -520,8 +560,13 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
         if not _is_argv(review["reproduce"]):
             problems.append("[review] reproduce must be a non-empty list of strings")
         else:
-            for name in sorted(placeholders(review["reproduce"]) - REPRODUCE_BUILTINS):
+            for name in sorted(placeholders(review["reproduce"])
+                              - REPRODUCE_BUILTINS - {"workspace"}):
                 problems.append(f"[review] reproduce placeholder {{{name}}} is not known")
+            if ("workspace" in placeholders(review["reproduce"])
+                    and not isinstance(m.get("workspace"), dict)):
+                problems.append("[review] reproduce placeholder {workspace} "
+                                "needs a [workspace] table")
 
     problems += _source_problems(m, tiers)
     problems += _checker_run_problems(checker)

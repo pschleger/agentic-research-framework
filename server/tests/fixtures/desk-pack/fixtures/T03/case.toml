@@ -1,3 +1,3 @@
 description = "Negative integer"
-args = ["--beat", "10", "--floor", "3", "--candidate", "{dir}/candidate.txt"]
+args = ["--n", "10", "--candidate", "{dir}/candidate.txt"]
 expected_exit = 2
