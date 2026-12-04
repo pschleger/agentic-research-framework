@@ -129,23 +129,32 @@ def test_no_pack_wording_in_the_page():
         assert not re.search(r"blocks|covering", f.read_text(), re.I), f
 
 
-def test_a_units_state_is_a_tag_with_its_word():
+def test_a_units_state_is_a_tag_with_its_word_and_the_tone_design_md_gives_it():
     text = (STATIC / "dom.js").read_text()
-    for state, label in (("held", "Working"), ("published", "Published"),
-                         ("handed_back", "Handed back"), ("withdrawn", "Withdrawn"),
-                         ("lapsed", "Lapsed")):
-        assert re.search(rf"""\b{state}: \["{label}", "[a-z]+"\]""", text), state
+    for state, label, tone in (("held", "Working", "work"), ("published", "Published", "ok"),
+                               ("handed_back", "Handed back", "dead"),
+                               ("withdrawn", "Withdrawn", "idle"), ("lapsed", "Lapsed", "dead"),
+                               ("stopped", "Stopped", "idle")):
+        assert re.search(rf"""\b{state}: \["{label}", "{tone}"\]""", text), state
 
 
-def test_a_publications_reference_is_a_link_only_to_an_https_address_in_a_new_tab():
+def test_a_publications_reference_is_a_link_only_where_it_shows_where_it_goes():
     """A reference is text from a pack's command: a link only when it parses
-    as an https address, opening a new tab that cannot reach back to the page."""
+    as an https address without credentials whose href is the reference
+    itself, opening a new tab that cannot reach back to the page, and named
+    in full. The repository runs no JavaScript in its tests, so this checks
+    that the rule's parts are present; the browser check exercises them."""
     text = (STATIC / "case-result.js").read_text()
-    assert re.search(r"new URL\(", text) and re.search(r"""\.protocol\s*===\s*["']https:["']""", text)
+    assert re.search(r"new URL\(", text) and re.search(r"""\.protocol\s*!==\s*["']https:["']""", text)
+    assert re.search(r"\.username\b", text) and re.search(r"\.password\b", text)
+    assert re.search(r"\.href\s*!==\s*", text) and re.search(r"\.trim\(\)", text)
     assert re.search(r"""target:\s*["']_blank["']""", text)
     assert re.search(r"""rel:\s*["']noopener noreferrer["']""", text)
+    assert re.search(r"""["']aria-label["']:\s*`\$\{[a-z]+\} \(opens in a new tab\)`""", text)
 
 
 def test_a_stopped_run_says_why_where_its_state_is_shown():
+    """Stopped is shown whenever the record says so, an empty reason included;
+    the line with the reason only when there is one."""
     text = (STATIC / "case.js").read_text()
-    assert re.search(r"\bs\.stopped\b", text)
+    assert re.search(r"\bs\.stopped\s*!==\s*null\s*\?\s*tag\(\"stopped\"\)", text)

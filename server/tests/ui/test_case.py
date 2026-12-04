@@ -4,11 +4,13 @@ import copy
 
 import pytest
 
+from arf import units
 from arf.ledger import FileLedger
 from arf.service import LedgerService
 from arf.ui import areas, case
 from arf.ui.record import Record
-from helpers import (COORD, OWNER, W1, Clock, claimed, decided, desk_run, even_drafts, frozen_run,
+from helpers import (COORD, OWNER, W1, Clock, claimed, decided, desk_run, desk_says, even_drafts,
+                     frozen_run,
                      open_branch, proved, review_run, standing_run, submitted, take, toy_run)
 from make_demo import (HANDED_BACK, LAPSED, PUBLISHED, STOPPED, WITHDRAWN, hidden_run,
                        verified_run)
@@ -653,3 +655,12 @@ def test_a_result_accepted_under_the_standing_decision_names_that_decision(unit_
                     if ev["id"] == e["attempt_id"] and ev.get("to") == "accepted")
     assert e["acceptance"] == {"decision_id": standing["id"], "at": accepted["at"],
                                "standing": True}
+
+
+def test_a_run_stopped_without_a_reason_is_still_given_as_stopped(svc_desk):
+    run = standing_run(svc_desk)
+    take(svc_desk, run, "u-1")
+    desk_says(svc_desk, beat=[{"print": {"lease": "stop", "reason": ""}}])
+    units.beat(svc_desk, units.held(svc_desk.ledger, run["run_id"]))
+    c, _ = case_of(svc_desk, run["run_id"])
+    assert c["summary"]["stopped"] == ""

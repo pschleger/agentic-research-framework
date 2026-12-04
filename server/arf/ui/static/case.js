@@ -145,7 +145,7 @@ export function render(root, c, project, arrived) {
   const page = el("div", { class: "case" },
     el("a", { class: "crumb", href: "/" }, icon("arrow-left"), "Cases"),
     head(c),
-    c.summary.stopped ? stoppedLine(c.summary.stopped) : null,
+    c.summary.stopped ? stoppedLine(c.summary.stopped) : null,  // when the source gave a reason
     c.summary.hidden ? hiddenLine(c.summary.id) : null,
     c.summary.pack_missing ? el("p", { class: "lede" }, MISSING_PACK) : null,
     tabs(c));
@@ -183,7 +183,7 @@ function head(c) {
       el("p", { class: "sub" }, el("span", { class: "mono" }, s.id),
          ` · tier ${s.tier} · ${s.mode} mode · ${reviews}`),
       el("div", { class: "tags" }, tag(ended ? "ended" : "running"),
-         s.stopped ? tag("stopped") : null,
+         s.stopped !== null ? tag("stopped") : null,
          s.hidden ? hiddenTag() : null, s.ready.length ? tag("ready") : null),
       strip(s.attempt_states, true)),
     el("div", { class: "figs" },

@@ -185,17 +185,24 @@ def unit_of(ledger, run_id: str, unit_id: str) -> dict[str, Any]:
     return found[0]
 
 
-def counts(ledger, run: dict[str, Any]) -> dict[str, int]:
-    """How many units the run took, how many of them have a verified (or
-    accepted) attempt on the run's scoring target, and how many are in each
-    settled state."""
-    taken = ledger.query("Unit", run_id=run["id"])
+def verified_of_taken(ledger, run: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """The IDs of the units the run took, and of those of them with a
+    verified (or accepted) attempt on the run's scoring target."""
+    taken = {u["unit"] for u in ledger.query("Unit", run_id=run["id"])}
     verified = {a["instance"] for a in ledger.query("Attempt", run_id=run["id"])
                 if a["state"] in ("verified", "accepted")
                 and a["target_id"] == run["scoring_target_id"]}
-    out = {"taken": len(taken), "verified": sum(1 for u in taken if u["unit"] in verified)}
-    out.update({state: sum(1 for u in taken if u["state"] == state)
-                for state in UNIT_STATES if state != "held"})
+    return taken, verified & taken
+
+
+def counts(ledger, run: dict[str, Any]) -> dict[str, int]:
+    """How many units the run took, how many of them have a verified (or
+    accepted) attempt on the run's scoring target (see `verified_of_taken`),
+    and how many are in each settled state."""
+    taken, verified = verified_of_taken(ledger, run)
+    settled = [u["state"] for u in ledger.query("Unit", run_id=run["id"])]
+    out = {"taken": len(taken), "verified": len(verified)}
+    out.update({state: settled.count(state) for state in UNIT_STATES if state != "held"})
     return out
 
 

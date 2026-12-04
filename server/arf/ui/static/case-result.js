@@ -7,8 +7,10 @@
 import { DASH, el, moment, number, table, tag, when, word } from "./dom.js";
 
 // The characters of a publication's reference the row shows; a longer one
-// is shortened in the middle, and given whole as the element's title.
+// is shortened, and given whole as the element's title. A link keeps its
+// origin whole and at least the last REFERENCE_TAIL characters of the rest.
 const REFERENCE_SHOWN = 28;
+const REFERENCE_TAIL = 10;
 
 // A parameter's value as the pack gives it.
 function value(v) {
@@ -40,22 +42,40 @@ export function evidenceButton(view, attemptId, place) {
   return button;
 }
 
-// A shortened reference: its start and its end about an ellipsis.
+// A shortened reference that is not a link: its start and its end about an
+// ellipsis.
 function shortened(text) {
   if (text.length <= REFERENCE_SHOWN) return text;
   const start = Math.ceil((REFERENCE_SHOWN - 1) / 2);
   return `${text.slice(0, start)}…${text.slice(text.length - (REFERENCE_SHOWN - 1 - start))}`;
 }
 
-// The https address `text` names, or null. A reference is text from a pack's
-// command: only an https address becomes a link.
-function httpsAddress(text) {
+// The address a reference links to, or null when it is not one a link may
+// show. A reference is text from a pack's command, so a link shows where it
+// goes: the reference, trimmed, is an https address without a user name or
+// password, written as the browser writes it (only a bare origin may leave
+// out its closing slash). Anything else is shown as text.
+function linkable(given) {
+  let url;
   try {
-    const url = new URL(text);
-    return url.protocol === "https:" ? url.href : null;
+    url = new URL(given);
   } catch {
     return null;
   }
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+  const bareOrigin = url.pathname === "/" && !url.search && !url.hash && `${given}/` === url.href;
+  if (url.href !== given && !bareOrigin) return null;
+  return url;
+}
+
+// A link's text: the reference whole when it is short; else its origin whole,
+// so the host is always read in full, and the end of the rest after an
+// ellipsis, where the line may break when the column is narrow.
+function linkText(url, given) {
+  if (given.length <= REFERENCE_SHOWN) return given;
+  const rest = given.slice(url.origin.length);
+  const kept = Math.max(REFERENCE_SHOWN - url.origin.length - 1, REFERENCE_TAIL);
+  return rest.length <= kept ? given : [`${url.origin}…`, el("wbr"), rest.slice(rest.length - kept)];
 }
 
 // A unit's state as a tag with its word, and why it ended unpublished.
@@ -64,16 +84,18 @@ function unitState(row) {
           row.reason ? el("p", { class: "meta written" }, row.reason) : null];
 }
 
-// The publication of a unit's result: its reference, a link that opens in a
-// new tab when it is an https address and text otherwise, over its time.
+// The publication of a unit's result: its reference, over its time. A
+// reference that shows where it goes is a link that opens in a new tab,
+// named by the whole reference; any other is text.
 function publication(p) {
   if (!p) return DASH;
   let shown = el("span", { class: "none" }, "No reference");
   if (p.reference) {
-    const address = httpsAddress(p.reference);
-    shown = address
-      ? el("a", { class: "mono id", href: address, target: "_blank", rel: "noopener noreferrer",
-                  title: p.reference }, shortened(p.reference))
+    const given = p.reference.trim();
+    const url = linkable(given);
+    shown = url
+      ? el("a", { class: "mono", href: url.href, target: "_blank", rel: "noopener noreferrer",
+                  title: given, "aria-label": `${given} (opens in a new tab)` }, linkText(url, given))
       : el("span", { class: "mono written", title: p.reference }, shortened(p.reference));
   }
   return [shown, el("div", { class: "meta" }, moment(p.at, when(p.at)))];

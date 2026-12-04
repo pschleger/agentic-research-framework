@@ -89,18 +89,17 @@ def statistics(record: Record, pack_of: Callable[[dict], Pack | None],
 
 def _units(ledger, cases: list[tuple]) -> dict | None:
     """The units several runs took, each unit counted once, and those with a
-    verified or accepted result in any of them; None unless every run takes
-    its instances from its pack's source. `cases` are `(pack, run, best)`."""
+    verified or accepted result in any of them (see
+    arf.units.verified_of_taken); None unless every run takes its instances
+    from its pack's source. `cases` are `(pack, run, best)`."""
     if not cases or not all(units.sourced(pack, run) for pack, run, _ in cases):
         return None
     taken: set[str] = set()
     verified: set[str] = set()
     for _, run, _ in cases:
-        mine = {u["unit"] for u in ledger.query("Unit", run_id=run["id"])}
+        mine, done = units.verified_of_taken(ledger, run)
         taken |= mine
-        verified |= {a["instance"] for a in ledger.query("Attempt", run_id=run["id"])
-                     if a["state"] in ("verified", "accepted")
-                     and a["target_id"] == run["scoring_target_id"]} & mine
+        verified |= done
     return {"verified": len(verified), "taken": len(taken)}
 
 
