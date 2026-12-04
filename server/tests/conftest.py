@@ -25,9 +25,11 @@ def no_store_choice(monkeypatch):
 @pytest.fixture
 def packs_root(tmp_path):
     """The project's packs: a private copy of the fixture packs, which tests
-    edit as an agent could. It is the source the registry copied them from."""
+    edit as an agent could. It is the source the registry copied them from. The
+    fixture packs that tests of their own contract load directly (`desk-pack`)
+    are not among them."""
     root = tmp_path / "project" / "packs"
-    shutil.copytree(FIXTURES, root)
+    shutil.copytree(FIXTURES, root, ignore=shutil.ignore_patterns("desk-pack"))
     return root
 
 

@@ -12,7 +12,7 @@ import re
 import sys
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
 from .ledger.interface import VERDICTS
@@ -20,6 +20,16 @@ from .ledger.interface import VERDICTS
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 CHECK_BUILTINS = {"candidate", "checker", "pack"}
 REPRODUCE_BUILTINS = {"candidate", "trace", "checker", "pack"}
+SOURCE_NEXT_BUILTINS = {"pack", "workspace"}
+SOURCE_BEAT_BUILTINS = {"pack", "workspace", "unit"}
+SOURCE_RELEASE_BUILTINS = {"pack", "workspace", "unit", "reason"}
+PUBLISH_BUILTINS = {"pack", "workspace", "unit", "candidate"}
+WORKSPACE_BUILTINS = {"pack", "workspace"}
+DEFAULT_BEAT_INTERVAL_S = 300
+DEFAULT_SOURCE_TIMEOUT_S = 120
+DEFAULT_PUBLISH_TIMEOUT_S = 600
+DEFAULT_CHECK_TIMEOUT_S = 600
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 AGGREGATES = ("sum", "min", "max")
 DIRECTIONS = ("lower", "higher")
 
@@ -53,6 +63,36 @@ def fill(template: list[str], values: dict[str, Any]) -> list[str]:
     """Substitute placeholders. Each template element stays one argv element
     whatever the value contains."""
     return [PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), part) for part in template]
+
+
+@dataclass(frozen=True)
+class Source:
+    """Where a run's units of work come from: commands that hand out the next
+    unit of a tier, keep a claimed unit alive and give one back, with the
+    pattern a unit's ID and each of its parameters must match."""
+    next: list[str]
+    beat: list[str]
+    release: list[str]
+    beat_interval_s: int
+    timeout_s: int
+    id: re.Pattern
+    params: dict[str, re.Pattern]
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Publish:
+    """The command that publishes a verified result, and its time limit."""
+    command: list[str]
+    timeout_s: int
+
+
+@dataclass(frozen=True)
+class Workspace:
+    """A directory kept inside the project: its path relative to the project
+    directory and, optionally, the command that names its revision."""
+    path: str
+    revision: list[str] | None
 
 
 def aggregate(name: str, scores: list[float]) -> float:
@@ -117,6 +157,30 @@ class Pack:
         # Where the held-out data is kept, which the person chooses.
         heldout = manifest.get("heldout")
         self.heldout: str | None = heldout["path"] if isinstance(heldout, dict) else None
+        source = manifest.get("source")
+        self.source: Source | None = None if source is None else Source(
+            list(source["next"]), list(source["beat"]), list(source["release"]),
+            source.get("beat_interval_s", DEFAULT_BEAT_INTERVAL_S),
+            source.get("timeout_s", DEFAULT_SOURCE_TIMEOUT_S),
+            re.compile(source["id"]),
+            {k: re.compile(v) for k, v in source.get("params", {}).items()},
+            tuple(source.get("reasons", ())))
+        self._source_params: dict[str, dict[str, Any]] = {
+            tier: dict(table["source"]) for tier, table in manifest.get("tiers", {}).items()
+            if "source" in table}
+        self.standing_acceptance: bool = manifest.get("acceptance", {}).get("standing", False)
+        publish = manifest.get("publish")
+        self.publish: Publish | None = None if publish is None else Publish(
+            list(publish["command"]), publish.get("timeout_s", DEFAULT_PUBLISH_TIMEOUT_S))
+        workspace = manifest.get("workspace")
+        self.workspace: Workspace | None = None if workspace is None else Workspace(
+            workspace["path"],
+            list(workspace["revision"]) if "revision" in workspace else None)
+        precondition = manifest.get("precondition")
+        self.precondition: list[str] | None = (
+            None if precondition is None else list(precondition["command"]))
+        self.check_timeout: float = float(checker.get("timeout_s", DEFAULT_CHECK_TIMEOUT_S))
+        self.check_env: tuple[str, ...] = tuple(checker.get("env", ()))
         self._tiers: dict[str, list[Instance]] = {
             tier: [Instance(i["id"], dict(i.get("params", {})),
                             root / i["starting"] if i.get("starting") else None)
@@ -133,6 +197,24 @@ class Pack:
             raise KeyError(f"pack {self.name} has no tier {tier!r}")
         return list(self._tiers[tier])
 
+    def sourced(self, tier: str) -> bool:
+        """Whether the tier's instances come from the source."""
+        return tier in self._source_params
+
+    def source_params(self, tier: str) -> dict[str, Any]:
+        """The parameters a sourced tier gives the source's `next` command;
+        empty for a tier with instances of its own."""
+        return dict(self._source_params.get(tier, {}))
+
+    def fill_command(self, template: list[str], **values: Any) -> list[str]:
+        """`template` with its placeholders filled; `{pack}` is the pack's
+        directory unless given. A placeholder with no value is a ValueError."""
+        values = {"pack": self.root, **values}
+        lacking = sorted(placeholders(template) - set(values))
+        if lacking:
+            raise ValueError("no value for placeholder " + ", ".join(f"{{{n}}}" for n in lacking))
+        return fill(template, values)
+
     def instance(self, instance_id: str) -> Instance:
         for instances in self._tiers.values():
             for inst in instances:
@@ -147,7 +229,8 @@ class Pack:
         """Faults in a checker command template offered for this pack."""
         instances = [{"id": i.id, "params": i.params}
                      for tier in self._tiers.values() for i in tier]
-        return command_problems(command, instances, heldout=self.heldout is not None)
+        return command_problems(command, instances, heldout=self.heldout is not None,
+                                source_params=set(self.source.params) if self.source else set())
 
     # ---- command lines ------------------------------------------------
     def check_argv(self, instance_id: str, candidate: Path, command: list[str] | None = None,
@@ -205,10 +288,12 @@ class Pack:
 
 
 def command_problems(command: Any, instances: list[dict[str, Any]],
-                     heldout: bool = False) -> list[str]:
+                     heldout: bool = False,
+                     source_params: set[str] = frozenset()) -> list[str]:
     """Faults in a checker command template, given the instances it must serve.
     `heldout` says whether the pack has a [heldout] table, which `{heldout}`
-    needs."""
+    needs. `source_params` names the parameters a source's units carry, which
+    the command may use besides the instances' own."""
     if not _is_argv(command):
         return ["command must be a non-empty list of strings"]
     problems = []
@@ -218,7 +303,7 @@ def command_problems(command: Any, instances: list[dict[str, Any]],
             problems.append(f"command does not use {{{required}}}")
     if "heldout" in names and not heldout:
         problems.append("command placeholder {heldout} needs a [heldout] table")
-    for name in sorted(names - CHECK_BUILTINS - {"heldout"}):
+    for name in sorted(names - CHECK_BUILTINS - {"heldout"} - set(source_params)):
         lacking = [i["id"] for i in instances if name not in i.get("params", {})]
         if lacking or not instances:
             where = ", ".join(lacking) if lacking else "any instance"
@@ -232,6 +317,127 @@ def exit_code_problems(codes: Any) -> list[str]:
         return ["[checker.exit_codes] must be a table"]
     return [f"[checker.exit_codes] {code} maps to unknown verdict {verdict!r}"
             for code, verdict in codes.items() if verdict not in VERDICTS]
+
+
+def _positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _pattern_problem(where: str, value: Any) -> str | None:
+    if not isinstance(value, str):
+        return f"{where} must be a pattern string"
+    try:
+        re.compile(value)
+    except re.error as exc:
+        return f"{where} is not a valid pattern: {exc}"
+    return None
+
+
+def _template_problems(where: str, template: Any, allowed: set[str]) -> list[str]:
+    if not _is_argv(template):
+        return [f"{where} must be a non-empty list of strings"]
+    return [f"{where} placeholder {{{name}}} is not known here"
+            for name in sorted(placeholders(template) - allowed)]
+
+
+def _source_problems(m: dict[str, Any], tiers: dict[str, Any]) -> list[str]:
+    """Faults in the tables that declare a source of units, a standing
+    acceptance, a publish step, a workspace and a precondition."""
+    problems: list[str] = []
+    templates: list[Any] = []
+    source = m.get("source")
+    if isinstance(source, dict):
+        sourced = [t["source"] for t in tiers.values()
+                   if isinstance(t, dict) and isinstance(t.get("source"), dict)]
+        own = set.intersection(*(set(s) for s in sourced)) if sourced else set()
+        for key, builtins in (("next", SOURCE_NEXT_BUILTINS | own),
+                              ("beat", SOURCE_BEAT_BUILTINS),
+                              ("release", SOURCE_RELEASE_BUILTINS)):
+            if key not in source:
+                problems.append(f"[source] is missing {key}")
+                continue
+            problems += _template_problems(f"[source] {key}", source[key], builtins)
+            templates.append(source[key])
+        if "id" not in source:
+            problems.append("[source] is missing id")
+        else:
+            problem = _pattern_problem("[source] id", source["id"])
+            if problem:
+                problems.append(problem)
+        params = source.get("params", {})
+        if not isinstance(params, dict):
+            problems.append("[source.params] must be a table")
+        else:
+            for name, pattern in params.items():
+                problem = _pattern_problem(f"[source.params] {name}", pattern)
+                if problem:
+                    problems.append(problem)
+        for key in ("beat_interval_s", "timeout_s"):
+            if key in source and not _positive_int(source[key]):
+                problems.append(f"[source] {key} must be a positive integer")
+        reasons = source.get("reasons", [])
+        if not (isinstance(reasons, list) and all(isinstance(r, str) and r for r in reasons)):
+            problems.append("[source] reasons must be a list of strings")
+
+    if "acceptance" in m:
+        acceptance = m["acceptance"]
+        if not isinstance(acceptance, dict):
+            problems.append("[acceptance] must be a table")
+        elif not isinstance(acceptance.get("standing", False), bool):
+            problems.append("[acceptance] standing must be true or false")
+
+    if "publish" in m:
+        publish = m["publish"]
+        if not isinstance(publish, dict):
+            problems.append("[publish] must be a table")
+        else:
+            if "command" not in publish:
+                problems.append("[publish] is missing command")
+            else:
+                problems += _template_problems("[publish] command", publish["command"],
+                                               PUBLISH_BUILTINS)
+                templates.append(publish["command"])
+            if "timeout_s" in publish and not _positive_int(publish["timeout_s"]):
+                problems.append("[publish] timeout_s must be a positive integer")
+
+    workspace = m.get("workspace")
+    if "workspace" in m:
+        if not isinstance(workspace, dict):
+            problems.append("[workspace] must be a table")
+        else:
+            path = workspace.get("path")
+            if not isinstance(path, str) or not path:
+                problems.append("[workspace] is missing path")
+            elif PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
+                problems.append("[workspace] path must be relative and stay inside the project")
+            if "revision" in workspace:
+                problems += _template_problems("[workspace] revision", workspace["revision"],
+                                               WORKSPACE_BUILTINS)
+                templates.append(workspace["revision"])
+
+    if "precondition" in m:
+        precondition = m["precondition"]
+        if not isinstance(precondition, dict) or "command" not in precondition:
+            problems.append("[precondition] is missing command")
+        else:
+            problems += _template_problems("[precondition] command", precondition["command"],
+                                           WORKSPACE_BUILTINS)
+            templates.append(precondition["command"])
+
+    if not isinstance(workspace, dict) and any(
+            "workspace" in placeholders(t) for t in templates if _is_argv(t)):
+        problems.append("a command uses {workspace}, which needs a [workspace] table")
+    return problems
+
+
+def _checker_run_problems(checker: dict[str, Any]) -> list[str]:
+    problems = []
+    if "timeout_s" in checker and not _positive_int(checker["timeout_s"]):
+        problems.append("[checker] timeout_s must be a positive integer")
+    env = checker.get("env", [])
+    if not (isinstance(env, list) and all(isinstance(n, str) and ENV_NAME.match(n) for n in env)):
+        problems.append("[checker] env must be a list of plain variable names")
+    return problems
 
 
 def _problems(root: Path, m: dict[str, Any]) -> list[str]:
@@ -258,6 +464,14 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
     seen: set[str] = set()
     for tier, table in tiers.items():
         entries = table.get("instances") if isinstance(table, dict) else None
+        if isinstance(table, dict) and "source" in table:
+            if not isinstance(table["source"], dict):
+                problems.append(f"[tiers.{tier}] source must be a table")
+            elif entries is not None:
+                problems.append(f"[tiers.{tier}] has both a source and instances")
+            elif not isinstance(m.get("source"), dict):
+                problems.append(f"[tiers.{tier}] has a source but there is no [source] table")
+            continue
         if not isinstance(entries, list):
             problems.append(f"[tiers.{tier}] is missing instances")
             continue
@@ -279,9 +493,14 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
         problems.append("[heldout] must be a table")
     elif "heldout" in m and not isinstance(m["heldout"].get("path"), str):
         problems.append("[heldout] is missing path")
+    source = m.get("source")
+    if "source" in m and not isinstance(source, dict):
+        problems.append("[source] must be a table")
+    source_params = source.get("params") if isinstance(source, dict) else None
     if "command" in checker:
         problems += [f"[checker] {p}" for p in command_problems(
-            checker["command"], instances, heldout=isinstance(m.get("heldout"), dict))]
+            checker["command"], instances, heldout=isinstance(m.get("heldout"), dict),
+            source_params=set(source_params) if isinstance(source_params, dict) else set())]
     for key in ("sha256", "path"):
         if key in checker and not isinstance(checker[key], str):
             problems.append(f"[checker] {key} must be a string")
@@ -303,6 +522,9 @@ def _problems(root: Path, m: dict[str, Any]) -> list[str]:
         else:
             for name in sorted(placeholders(review["reproduce"]) - REPRODUCE_BUILTINS):
                 problems.append(f"[review] reproduce placeholder {{{name}}} is not known")
+
+    problems += _source_problems(m, tiers)
+    problems += _checker_run_problems(checker)
 
     score = m.get("score", {})
     if "aggregate" in score and score["aggregate"] not in AGGREGATES:

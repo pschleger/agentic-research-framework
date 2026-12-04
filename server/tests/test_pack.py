@@ -118,3 +118,129 @@ def test_covering_designs_conforms():
 def test_event_totals_does_not_conform_yet():
     with pytest.raises(PackError):
         load_pack(REPO / "packs" / "event-totals")
+
+
+DESK = HERE / "fixtures" / "desk-pack"
+
+
+def edited_desk(tmp_path, edit):
+    root = tmp_path / "pack"
+    shutil.copytree(DESK, root)
+    manifest = root / "pack.toml"
+    manifest.write_text(edit(manifest.read_text(encoding="utf-8")), encoding="utf-8")
+    return root
+
+
+def desk_problems(tmp_path, edit):
+    with pytest.raises(PackError) as err:
+        load_pack(edited_desk(tmp_path, edit))
+    return err.value.problems
+
+
+def test_a_pack_without_the_new_tables_loads_as_before():
+    pack = load_pack(TOY)
+    assert pack.source is None
+    assert pack.standing_acceptance is False
+    assert pack.publish is None
+    assert pack.workspace is None
+    assert pack.precondition is None
+    assert pack.check_timeout == 600
+    assert pack.check_env == ()
+    assert not pack.sourced("smoke")
+
+
+def test_a_sourced_tier_names_no_instances():
+    pack = load_pack(DESK)
+    assert pack.sourced("solid")
+    assert pack.instances("solid") == []
+    assert pack.source_params("solid") == {"level": "solid"}
+    assert pack.source.id.fullmatch("u-12")
+    assert set(pack.source.params) == {"n"}
+    assert pack.source.reasons == ("too_hard", "other")
+    assert (pack.source.beat_interval_s, pack.source.timeout_s) == (300, 120)
+    assert pack.standing_acceptance is True
+    assert pack.publish.timeout_s == 600
+    assert pack.workspace.path == "workspace/desk"
+    assert pack.workspace.revision[:3] == ["git", "-C", "{workspace}"]
+    assert pack.precondition[-2:] == ["--workspace", "{workspace}"]
+    assert (pack.check_timeout, pack.check_env) == (600, ("HOME",))
+
+
+def test_a_tier_with_both_a_source_and_instances_is_a_problem(tmp_path):
+    problems = desk_problems(tmp_path, lambda t: t.replace(
+        'source = { level = "solid" }',
+        'source = { level = "solid" }\ninstances = [{ id = "x", params = { n = "1" } }]'))
+    assert any("[tiers.solid]" in p and "source" in p and "instances" in p for p in problems)
+
+
+def test_a_sourced_tier_needs_a_source_table(tmp_path):
+    problems = desk_problems(tmp_path, lambda t: t.replace("[source]\n", "[sourcex]\n", 1)
+                             .replace("[source.params]", "[sourcex.params]"))
+    assert any("[tiers.solid]" in p and "[source]" in p for p in problems)
+
+
+def test_source_commands_may_use_only_their_placeholders(tmp_path):
+    problems = desk_problems(tmp_path, lambda t: t.replace(
+        '"--unit", "{unit}"]\nrelease', '"--unit", "{unit}", "{reason}"]\nrelease'))
+    assert any("[source] beat" in p and "{reason}" in p for p in problems)
+    problems = desk_problems(tmp_path / "b", lambda t: t.replace('"--level", "{level}"]',
+                                                              '"--level", "{other}"]'))
+    assert any("[source] next" in p and "{other}" in p for p in problems)
+    problems = desk_problems(tmp_path / "c", lambda t: t.replace(
+        '"--candidate", "{candidate}"]\ntimeout_s = 600', '"--candidate", "{reason}"]\ntimeout_s = 600'))
+    assert any("[publish] command" in p and "{reason}" in p for p in problems)
+
+
+def test_a_checker_command_may_use_the_sources_parameters(tmp_path):
+    load_pack(DESK)
+    problems = desk_problems(tmp_path, lambda t: t.replace('"{n}"', '"{other}"'))
+    assert any("[checker] command" in p and "{other}" in p for p in problems)
+
+
+def test_a_pattern_that_does_not_compile_is_a_problem(tmp_path):
+    problems = desk_problems(tmp_path, lambda t: t.replace('"^u-[0-9]+$"', '"u-("'))
+    assert any("[source] id" in p for p in problems)
+    problems = desk_problems(tmp_path / "b", lambda t: t.replace('"^[0-9]+$"', '"[0-9"'))
+    assert any("[source.params] n" in p for p in problems)
+
+
+@pytest.mark.parametrize("path", ["/abs", "../x", "a/../../x"])
+def test_workspace_path_must_be_relative_and_stay_in_the_project(tmp_path, path):
+    problems = desk_problems(tmp_path, lambda t: t.replace("workspace/desk", path))
+    assert any("[workspace] path" in p for p in problems)
+
+
+def test_a_workspace_placeholder_needs_a_workspace_table(tmp_path):
+    def drop(text):
+        head, _, rest = text.partition("[workspace]\n")
+        return head + rest.partition("\n\n")[2]
+    problems = desk_problems(tmp_path, drop)
+    assert any("{workspace}" in p and "[workspace]" in p for p in problems)
+
+
+def test_publish_needs_a_command(tmp_path):
+    problems = desk_problems(tmp_path, lambda t: t.replace("[publish]\ncommand", "[publish]\ncommandx"))
+    assert any("[publish] is missing command" in p for p in problems)
+
+
+def test_beat_interval_and_timeouts_are_positive_integers(tmp_path):
+    for old, new, where in [("beat_interval_s = 300", "beat_interval_s = 0", "[source] beat_interval_s"),
+                            ("timeout_s = 120", 'timeout_s = "x"', "[source] timeout_s"),
+                            ("timeout_s = 600\n\n[workspace]", "timeout_s = -1\n\n[workspace]",
+                             "[publish] timeout_s"),
+                            ("timeout_s = 600\nenv", "timeout_s = 1.5\nenv", "[checker] timeout_s")]:
+        problems = desk_problems(tmp_path / where, lambda t: t.replace(old, new))
+        assert any(where in p for p in problems), where
+
+
+def test_check_env_names_are_plain_variable_names(tmp_path):
+    problems = desk_problems(tmp_path, lambda t: t.replace('env = ["HOME"]', 'env = ["A=B"]'))
+    assert any("[checker] env" in p for p in problems)
+
+
+def test_fill_command_refuses_a_placeholder_with_no_value():
+    pack = load_pack(DESK)
+    argv = pack.fill_command(pack.source.beat, workspace="/w", unit="u-1")
+    assert argv[1] == f"{DESK}/desk.py" and argv[-1] == "u-1"
+    with pytest.raises(ValueError, match="unit"):
+        pack.fill_command(pack.source.beat, workspace="/w")
