@@ -131,6 +131,14 @@ def test_covering_designs_conforms():
         assert inst.starting is not None and inst.starting.is_file()
 
 
+def test_pequalnp_conforms():
+    pack = load_pack(REPO / "packs" / "pequalnp")
+    assert pack.tiers() == ["warmup", "solid", "hard", "open"]
+    assert all(pack.sourced(tier) for tier in pack.tiers())
+    assert pack.checker_sha256 and len(pack.checker_authors) >= 2
+    assert pack.workspace is not None and pack.publish is not None
+
+
 def test_event_totals_does_not_conform_yet():
     with pytest.raises(PackError):
         load_pack(REPO / "packs" / "event-totals")

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Stand-in for the GitHub CLI in the pequalnp pack's tests.
+
+The account it is signed in as is the text of the file `login` in
+`$GH_CONFIG_DIR` when that variable is set, and otherwise in
+`$HOME/.config/gh`; without that file it is signed in as nobody. The pull
+requests of `open-goat/pequalnp-proofs` are kept in `$HOME/standin/prs.json`.
+It answers:
+
+- `api user --jq .login`: the account's login.
+- `pr list --repo R --head BRANCH [--state S] [--json FIELDS] [--limit N]`: the
+  pull requests whose head branch is BRANCH, in any fork, as `gh` does.
+- `pr create --repo R --title T --body B`: a pull request from the current
+  branch of the clone it runs in, in the account's fork; refused, as `gh`
+  refuses it, when one is open for that branch already. With a file
+  `gh-create-fails` in `$HOME/standin` it fails before creating anything.
+
+Every call appends its arguments and `GH_CONFIG_DIR` to
+`$HOME/standin/gh-calls.jsonl`.
+"""
+import json
+import os
+import subprocess
+import sys
+
+CONTROL = os.path.join(os.environ.get("HOME", "/nonexistent"), "standin")
+PRS = os.path.join(CONTROL, "prs.json")
+
+
+def account():
+    folder = os.environ.get("GH_CONFIG_DIR") or os.path.join(os.environ.get("HOME", ""),
+                                                             ".config", "gh")
+    path = os.path.join(folder, "login")
+    return open(path).read().strip() if os.path.exists(path) else None
+
+
+def option(args, name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def main():
+    args = sys.argv[1:]
+    os.makedirs(CONTROL, exist_ok=True)
+    with open(os.path.join(CONTROL, "gh-calls.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": args, "gh_config_dir": os.environ.get("GH_CONFIG_DIR")})
+                + "\n")
+    who = account()
+    if who is None:
+        print("You are not logged into any GitHub hosts. To log in, run: gh auth login",
+              file=sys.stderr)
+        return 4
+    prs = json.load(open(PRS)) if os.path.exists(PRS) else []
+    if args[:2] == ["api", "user"]:
+        print(who)
+        return 0
+    if args[:2] == ["pr", "list"]:
+        head, wanted = option(args, "--head"), option(args, "--state", "open")
+        fields = option(args, "--json", "url").split(",")
+        found = [p for p in prs if (head is None or p["headRefName"] == head)
+                 and (wanted == "all" or p["state"].lower() == wanted)]
+        found = found[:int(option(args, "--limit", "30"))]
+        print(json.dumps([{k: p.get(k) for k in fields} for p in found]))
+        return 0
+    if args[:2] == ["pr", "create"]:
+        if os.path.exists(os.path.join(CONTROL, "gh-create-fails")):
+            print("HTTP 502: Bad Gateway (https://api.github.com/graphql)", file=sys.stderr)
+            return 1
+        branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                                capture_output=True, text=True).stdout.strip()
+        for p in prs:
+            if (p["headRefName"] == branch and p["headRepositoryOwner"]["login"] == who
+                    and p["state"] == "OPEN"):
+                print('a pull request for branch "%s" into branch "main" already exists:\n%s'
+                      % (branch, p["url"]), file=sys.stderr)
+                return 1
+        url = "https://github.com/open-goat/pequalnp-proofs/pull/%d" % (len(prs) + 1)
+        prs.append({"url": url, "headRefName": branch, "headRepositoryOwner": {"login": who},
+                    "isCrossRepository": True, "state": "OPEN",
+                    "title": option(args, "--title"), "body": option(args, "--body")})
+        json.dump(prs, open(PRS, "w"))
+        print(url)
+        return 0
+    print("the stand-in gh does not know: " + " ".join(args), file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Stand-in for git, for the pack's fixtures, which hold no repository (a
+pack cannot carry one). A case's workspace `<case>/ws` has its repository's
+state in `<case>/git.json`: `{"head": <commit>, "files": {<path>: <sha256>}}`,
+the files committed at HEAD. It answers what the checker asks:
+
+    git -C <ws> rev-parse --show-toplevel
+    git -C <ws> rev-parse HEAD
+    git -C <ws> status --porcelain=v1 -z --untracked-files=all
+
+the status as git gives it: ` M` for a committed file whose bytes differ,
+` D` for one that is gone, `??` for a file that is not committed.
+"""
+import hashlib
+import json
+import os
+import sys
+
+
+def main(args):
+    if len(args) < 3 or args[0] != "-C":
+        print("the stand-in git needs -C <workspace>", file=sys.stderr)
+        return 1
+    ws, rest = os.path.realpath(args[1]), args[2:]
+    repo = json.load(open(os.path.join(os.path.dirname(ws), "git.json")))
+    if rest == ["rev-parse", "--show-toplevel"]:
+        print(ws)
+        return 0
+    if rest == ["rev-parse", "HEAD"]:
+        print(repo["head"])
+        return 0
+    if rest == ["status", "--porcelain=v1", "-z", "--untracked-files=all"]:
+        seen, out = set(), []
+        for folder, _, names in os.walk(ws):
+            for name in names:
+                full = os.path.join(folder, name)
+                path = os.path.relpath(full, ws).replace(os.sep, "/")
+                seen.add(path)
+                digest = hashlib.sha256(open(full, "rb").read()).hexdigest()
+                if path not in repo["files"]:
+                    out.append("?? " + path)
+                elif repo["files"][path] != digest:
+                    out.append(" M " + path)
+        out += [" D " + path for path in repo["files"] if path not in seen]
+        sys.stdout.write("".join(entry + "\0" for entry in sorted(out)))
+        return 0
+    print("the stand-in git does not know: " + " ".join(rest), file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

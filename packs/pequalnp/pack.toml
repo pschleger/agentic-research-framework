@@ -1,0 +1,101 @@
+# Problem pack manifest for taking part in pequalnp.com: units from the site's desk, proved
+# in Lean 4 in the owner's clone of their fork of open-goat/pequalnp-proofs, and sent as pull
+# requests. See SPEC.md.
+
+[pack]
+name = "pequalnp"
+version = "0.1.0"
+spec = "SPEC.md"
+purpose = "Take part in pequalnp.com: prove the units its desk hands out and send each proof"
+
+[target]
+version = 1
+statement = "For each unit taken from pequalnp.com's desk, a Lean 4 file whose one theorem, named after the unit, proves exactly the unit's statement, with no axiom beyond propext, Classical.choice and Quot.sound."
+claim_format = "The unit's Lean 4 file as the site's tidy leaves it: imports, then helpers in the unit's own namespace, then `theorem <module> : (<statement>) := <proof>`; see SPEC.md, The candidate."
+
+[checker]
+# Lean's kernel decides; this program runs the site's own check and adds the exact-statement
+# and axiom checks the site's script does not make. Its authors: the pack's author, and Lean.
+command = ["python3", "-I", "{checker}", "--workspace", "{workspace}", "--unit", "{unit_id}", "--file", "{file}", "--module", "{module}", "--imports", "{imports}", "--statement-sha256", "{statement_sha256}", "--commit", "{commit}", "--candidate", "{candidate}"]
+path = "checker"
+sha256 = "91e8fcc9da89b588b8eacf8935ee8a9080b8fb7be31d846f8a2e94a0556ff02d"
+authors = ["pequalnp-pack-author", "lean-kernel"]
+score_field = "proved"
+# The project's limit on a build is 45 minutes at most; the rest is tidy, git and the axioms.
+timeout_s = 3600
+env = ["HOME"]
+
+[checker.exit_codes]
+0 = "accepted"
+1 = "unmet"
+3 = "malformed"
+5 = "error"
+
+[self_test]
+fixtures = "fixtures"
+
+[review]
+required = 0
+
+[score]
+per_instance = "proved: 1 for a unit whose proof the check accepts"
+aggregate = "sum"
+better = "higher"
+
+# The desk's levels. Each tier takes its units from the desk at that level.
+[tiers.warmup]
+source = { level = "warmup" }
+
+[tiers.solid]
+source = { level = "solid" }
+
+[tiers.hard]
+source = { level = "hard" }
+
+[tiers.open]
+source = { level = "open" }
+
+[source]
+next = ["python3", "-I", "{pack}/desk.py", "next", "--workspace", "{workspace}", "--level", "{level}"]
+beat = ["python3", "-I", "{pack}/desk.py", "beat", "--workspace", "{workspace}", "--unit", "{unit}"]
+release = ["python3", "-I", "{pack}/desk.py", "release", "--workspace", "{workspace}", "--unit", "{unit}", "--reason", "{reason}"]
+beat_interval_s = 300
+timeout_s = 480
+id = "^L-[a-z]+-[0-9]+$"
+# The desk's reasons for handing a unit back that fit a prove unit; `other` last.
+reasons = ["hypothesis_too_weak", "missing_lemma", "statement_seems_false", "does_not_elaborate", "out_of_time", "other"]
+# git, gh, the site's script and the precondition need the home directory, and nothing more.
+env = ["HOME"]
+
+[source.params]
+unit_id = "^L-[a-z]+-[0-9]+$"
+file = "^lean/PEqualNP/Outside/[A-Za-z0-9_]+[.]lean$"
+module = "^PEqualNP[.]Outside[.][A-Za-z0-9_]+$"
+imports = "^((PEqualNP|Mathlib)([.][A-Za-z0-9_]+)*(,(PEqualNP|Mathlib)([.][A-Za-z0-9_]+)*)*)?$"
+statement_sha256 = "^[0-9a-f]{64}$"
+level = "^[a-z_]{1,20}$"
+kind = "^prove$"
+points = "^([0-9]{1,9}([.][0-9]{1,6})?)?$"
+commit = "^[0-9a-f]{40}$"
+
+[acceptance]
+standing = true
+
+[publish]
+command = ["python3", "-I", "{pack}/desk.py", "publish", "--workspace", "{workspace}", "--unit", "{unit}", "--candidate", "{candidate}"]
+# The script's check before the pull request may rebuild the file: up to 45 minutes.
+timeout_s = 3600
+# git pushes over SSH when origin is an SSH address.
+env = ["HOME", "SSH_AUTH_SOCK"]
+
+[workspace]
+path = "workspace/pequalnp-proofs"
+revision = ["git", "-C", "{workspace}", "rev-parse", "HEAD"]
+
+[precondition]
+command = ["python3", "-I", "{pack}/desk.py", "precondition", "--workspace", "{workspace}"]
+
+[access]
+agents_read = ["SPEC.md", "fixtures", "checker"]
+agents_run = ["checker"]
+withheld = []

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Stand-in for Lake, for the pack's fixtures (and its tests): no Lean is run.
+
+    lake build <Module>       run in a Lake project: builds when the module's
+                              source, <Module's path>.lean below the current
+                              directory, exists and does not hold the word
+                              standin_build_error, which fails the build.
+    lake env lean <File>      for a file holding `#print axioms <Module>`, prints
+                              which axioms the module depends on, in the words
+                              Lean uses: each name of AXIOMS that the module's
+                              source holds as a word (Standin.withSorry stands
+                              for sorryAx), or that it depends on none.
+"""
+import os
+import re
+import sys
+
+AXIOMS = ("propext", "Classical.choice", "Quot.sound", "Standin.extraAxiom")
+MARKERS = {"Standin.withSorry": "sorryAx"}
+
+
+def source(module):
+    path = os.path.join(os.getcwd(), *module.split(".")) + ".lean"
+    return open(path, encoding="utf-8").read() if os.path.isfile(path) else None
+
+
+def holds(text, word):
+    return re.search(r"(?<![A-Za-z0-9_.])" + re.escape(word) + r"(?![A-Za-z0-9_])", text)
+
+
+def main(args):
+    if len(args) == 2 and args[0] == "build":
+        text = source(args[1])
+        if text is None:
+            print("error: unknown module '%s'" % args[1], file=sys.stderr)
+            return 1
+        if holds(text, "standin_build_error"):
+            print("error: %s: unknown identifier 'standin_build_error'" % args[1])
+            print("error: build failed", file=sys.stderr)
+            return 1
+        print("Build completed successfully.")
+        return 0
+    if len(args) == 3 and args[:2] == ["env", "lean"]:
+        text = open(args[2], encoding="utf-8").read()
+        m = re.search(r"^#print axioms (\S+)", text, re.M)
+        module = source(m.group(1)) if m else None
+        if module is None:
+            print("%s:1:0: error: unknown module" % args[2])
+            return 1
+        found = [a for a in AXIOMS if holds(module, a)]
+        found += [a for marker, a in MARKERS.items() if holds(module, marker)]
+        if found:
+            print("'%s' depends on axioms: [%s]" % (m.group(1), ", ".join(found)))
+        else:
+            print("'%s' does not depend on any axioms" % m.group(1))
+        return 0
+    print("the stand-in lake knows `build <Module>` and `env lean <File>`", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
