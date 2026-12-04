@@ -31,6 +31,12 @@ recorded when the unit was taken; a unit taken without a lease lapses at the
 first beat that does not renew it. A settled unit's record says who gave its
 reason (`reason_from`): its source, or the service.
 
+The source's `next` answers a unit, `{"unit": null, "retry_after_s": n}` when
+none is available now, or `{"unit": null, "stop": reason}` when the run is to
+take no more units: the reason, cut to DETAIL_LIMIT, is recorded on the run
+as a beat's `stop` is, and no unit is recorded. An answer that holds both a
+unit and `stop` is not taken.
+
 What a source answers is data. A unit's ID and parameters reach a command
 line only once they match the forms the pack declares (`Source.problems`); a
 unit's text, and what a source says about a release or a beat, are cut to
@@ -65,6 +71,11 @@ TEXT_VALUE_LIMIT = 20_000
 TEXT_LIMIT = 100_000
 DETAIL_LIMIT = 2_000
 CUT = "[cut]"  # the mark at the end of a text that was cut
+
+# How much of a unit's revision `run_state` shows: its first REVISION_ENTRIES
+# entries, a value longer than REVISION_VALUE_LIMIT characters as CUT.
+REVISION_ENTRIES = 20
+REVISION_VALUE_LIMIT = 200
 
 _ABSENT = object()  # a key an answer does not hold
 
@@ -214,6 +225,30 @@ def described(unit: dict[str, Any]) -> dict[str, Any]:
             "state": unit["state"], "taken_at": unit["taken_at"]}
 
 
+def revision_shown(revision: Any) -> dict[str, Any] | None:
+    """A unit's revision, as the source reported it, as `run_state` shows
+    it: None, or its first REVISION_ENTRIES entries, each key cut to
+    REVISION_VALUE_LIMIT characters and each value whose text (its JSON, for a
+    value that is not a string) is longer than that given as CUT; an entry
+    named CUT then says how many more were left out."""
+    if not isinstance(revision, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key, value in list(revision.items())[:REVISION_ENTRIES]:
+        shown = value if isinstance(value, str) else json.dumps(value)
+        out[cut(key, REVISION_VALUE_LIMIT)] = CUT if len(shown) > REVISION_VALUE_LIMIT else value
+    if len(revision) > REVISION_ENTRIES:
+        out[CUT] = f"{len(revision) - REVISION_ENTRIES} more entries were left out"
+    return out
+
+
+def revisions(ledger, run_id: str) -> list[dict[str, Any]]:
+    """Every unit the run took, in the order taken, with its revision as
+    `revision_shown` gives it."""
+    return [{"unit": u["unit"], "revision": revision_shown(u.get("revision"))}
+            for u in ledger.query("Unit", run_id=run_id)]
+
+
 def at_work(ledger, run_id: str, unit_id: str) -> dict[str, Any] | None:
     """An attempt of the run that is at work on the unit, or None."""
     for att in ledger.query("Attempt", run_id=run_id, instance=unit_id):
@@ -357,7 +392,9 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
     """Take the next unit for the run from its pack's source and record it as
     an instance of the run. Refused while the run holds a unit, or while a
     unit of the run is being taken or handed back. The answer is the unit
-    taken, or `unit: None` with `retry_after_s`, when to ask again."""
+    taken; `unit: None` with `retry_after_s`, when to ask again; or `unit:
+    None` with `stopped`, the reason the source gave when it said to stop,
+    recorded on the run, which then takes no more units."""
     from .service import SERVICE
 
     run_id = run["id"]
@@ -384,6 +421,8 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
                               "Nothing was taken")
         answer = outcome.answer
         unit = answer.get("unit", _ABSENT)
+        if unit is None and "stop" in answer:
+            return _stopped(service, run_id, answer["stop"], outcome)
         if unit is None:
             retry = answer.get("retry_after_s")
             _require(isinstance(retry, int) and not isinstance(retry, bool) and retry >= 0,
@@ -394,6 +433,8 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
                  "the source's answer holds neither a unit nor `unit: null` with "
                  f"retry_after_s; {_said(outcome)}. Nothing was taken")
         id_conforms, problems = _unit_problems(pack, unit)
+        if "stop" in answer:
+            problems.append("the source's answer holds both a unit and stop")
         unit_id = unit["id"] if id_conforms else None
         if problems:
             raise _not_taken(pack, workspace, unit_id, problems)
@@ -423,6 +464,21 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
                              [f"it could not be recorded: {exc}"]) from exc
     finally:
         service._source_done(run_id)
+
+
+def _stopped(service, run_id: str, stop: Any, outcome: command.Outcome) -> dict[str, Any]:
+    """Record on the run the reason its source gave, while a unit was being
+    taken, for the run to take no more units."""
+    from .service import SERVICE
+
+    _require(isinstance(stop, str) and stop.strip() != "",
+             f"the source says to stop without a reason as text; {_said(outcome)}. Nothing "
+             "was taken or recorded")
+    reason = cut(stop, DETAIL_LIMIT)
+    with service._serving():
+        _still_open(service._get("Run", run_id))
+        service.ledger.update("Run", run_id, {"stopped": reason}, SERVICE)
+    return {"unit": None, "stopped": reason}
 
 
 def hand_back(service, unit_record: dict[str, Any], reason: str) -> dict[str, Any]:

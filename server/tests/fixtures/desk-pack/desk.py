@@ -18,7 +18,8 @@ list, to `env-<subcommand>.json` in the workspace.
 
 `precondition --workspace DIR` answers one JSON object and exits 0, unless
 DIR holds a file `broken` (it exits 1) or a file `garbage` (it writes text that
-is not JSON)."""
+is not JSON). When DIR holds a file `hold`, it first waits for a file `go`
+there, for up to 30 seconds."""
 import argparse
 import json
 import os
@@ -35,6 +36,10 @@ DEFAULTS = {
 
 
 def precondition(workspace):
+    if (workspace / "hold").exists():
+        deadline = time.monotonic() + 30
+        while not (workspace / "go").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
     if (workspace / "garbage").exists():
         print("not json")
         return 0

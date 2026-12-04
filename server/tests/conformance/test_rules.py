@@ -34,7 +34,7 @@ TOOL_TABLE = {
     "open_output": {"coordinator", "human_owner", "worker", "referee"},
     "export": {"coordinator"}, "report": {"coordinator"},
     "next_unit": {"coordinator"}, "release_unit": {"coordinator"},
-    "publish_again": {"coordinator"},
+    "publish_again": {"coordinator"}, "check_setup": {"coordinator"},
 }
 
 

@@ -13,7 +13,7 @@ from arf.units import DETAIL_LIMIT
 
 from arf.tools import TOOLS
 
-from helpers import (COORD, OWNER, W2, candidate, decided, desk_calls, desk_env, desk_run,
+from helpers import (COORD, OWNER, R1, W2, candidate, decided, desk_calls, desk_env, desk_run,
                      desk_says, desk_workspace, frozen_run, proved, publishes, standing_run,
                      submitted, take, waited)
 
@@ -410,3 +410,19 @@ def test_ending_a_run_that_holds_a_unit_names_release_unit(svc_desk):
     with pytest.raises(GuardError) as refused:
         svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
     assert "release_unit" in str(refused.value) and "publish_again" not in str(refused.value)
+
+
+def test_a_review_that_verifies_a_result_answers_its_settling(svc_desk, packs_root):
+    manifest = packs_root / "desk-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace("required = 0", "required = 1"))
+    run = standing_run(svc_desk)
+    take(svc_desk, run, "u-1")
+    attempt = candidate(svc_desk, run)
+    svc_desk.assign_review(COORD, attempt, ["arithmetic"])
+    assert svc_desk.request_check(COORD, attempt)["state"] == "in_review"
+    desk_says(svc_desk, publish=[says(PR)])
+    svc_desk.my_assignment(R1, attempt)
+    out = svc_desk.submit_review(R1, attempt, "pass")
+    assert svc_desk.ledger.get("Review", out["review_id"])["result"] == "pass"
+    assert out["state"] == "accepted" and out["publication"]["reference"] == PR
+    assert unit_state(svc_desk) == "published"

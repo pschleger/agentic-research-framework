@@ -56,7 +56,8 @@ def test_my_assignment_names_the_exact_candidate(svc, review_run):
 def test_referee_sees_no_peer_verdict(svc, review_run):
     attempt, _ = in_review(svc, review_run)
     svc.my_assignment(R1, attempt)
-    review_id = svc.submit_review(R1, attempt, "fail", b"the claim overlooks the floor")
+    review_id = svc.submit_review(R1, attempt, "fail",
+                                  b"the claim overlooks the floor")["review_id"]
     svc.file_defect(R1, attempt, "overlooks the floor", b"7")
     evidence_sha = svc.ledger.get("Review", review_id)["evidence_artifact"]
 
@@ -82,8 +83,9 @@ def test_submit_review_needs_a_slot_and_a_valid_result(svc, review_run):
     svc.my_assignment(R1, attempt)
     with pytest.raises(GuardError):
         svc.submit_review(R1, attempt, "maybe")
-    review_id = svc.submit_review(R1, attempt, "pass")
-    review = svc.ledger.get("Review", review_id)
+    answer = svc.submit_review(R1, attempt, "pass")
+    assert set(answer) == {"review_id"}  # no standing acceptance and no publish step
+    review = svc.ledger.get("Review", answer["review_id"])
     assert (review["referee_id"], review["result"], review["assigned_check"]) == (
         "referee-1", "pass", "assumptions")
     with pytest.raises(GuardError, match="already"):

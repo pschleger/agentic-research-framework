@@ -304,6 +304,10 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
      _schema({"run_id": STRING, "unit": {"type": "string", "description": "The unit's ID"},
               "reason": STRING}),
      lambda s, a, x, c: s.release_unit(a, x["run_id"], x["unit"], x["reason"])),
+    ("check_setup", "Run a pack's precondition as start_run would and see what it reports, "
+                    "recording nothing.",
+     _schema({"pack": STRING}, {"tier": STRING}),
+     lambda s, a, x, c: s.check_setup(a, x["pack"], x.get("tier"))),
     ("publish_again", "Run the pack's publish step again for an accepted result whose "
                       "publication holds no reference; a step that already published it reports "
                       "that reference instead of publishing again.",

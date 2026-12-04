@@ -104,6 +104,14 @@ def _require(condition: bool, message: str) -> None:
         raise GuardError(message)
 
 
+def _unmet(outcome: command.Outcome) -> str | None:
+    """Why a precondition's outcome does not meet it (it must exit 0 with one
+    JSON object); None when it does."""
+    if outcome.exit != 0 or outcome.problem:
+        return outcome.problem or f"it exited {outcome.exit}"
+    return None
+
+
 def ask_the_owner(action: str) -> str:
     """Why an owner action without the owner's decision is refused, and what
     to do instead."""
@@ -306,7 +314,7 @@ class LedgerService:
         open_runs = [r for r in runs if r["state"] == "open"]
         return (open_runs or runs or [{"id": None}])[-1]["id"]
 
-    @tool("human_owner")
+    @tool("human_owner", waits=True)
     def start_run(self, actor: Actor, pack: str, tier: str, mode: str, decision: dict,
                   budget: dict | None = None, mode_locked: bool = False,
                   standing_acceptance: bool = False) -> dict:
@@ -315,9 +323,26 @@ class LedgerService:
         ships is adopted when its fixtures pass. With `standing_acceptance`,
         for a pack that permits it, the owner's decision to start the run also
         accepts each result the service's check verifies on the run's scoring
-        target: the Run and the Decision carry `standing_acceptance: true`."""
+        target: the Run and the Decision carry `standing_acceptance: true`.
+        The pack's precondition runs outside the lock; nothing is recorded
+        when it is not met, or when the pack changed while it ran."""
         _decision_given("start_run", decision)
         _require(type(standing_acceptance) is bool, "standing_acceptance is true or false")
+        with self._serving():
+            checked = self._startable(pack, tier, mode, standing_acceptance)
+            before = checked.tree_hash()
+        precondition = self._precondition(checked)
+        with self._serving():
+            p = self._startable(pack, tier, mode, standing_acceptance)
+            _require(p.tree_hash() == before,
+                     f"pack {pack} changed while its precondition ran; nothing was recorded. "
+                     "Start the run again")
+            return self._start(actor, p, tier, mode, decision, budget, mode_locked,
+                               standing_acceptance, precondition)
+
+    def _startable(self, pack: str, tier: str, mode: str, standing_acceptance: bool) -> Pack:
+        """The project's copy of the pack, once a run of it may start at the
+        tier and mode. Call under the lock."""
         p = self._project_pack(pack)
         _require(not standing_acceptance or p.standing_acceptance,
                  f"pack {pack} does not permit a standing acceptance ([acceptance] standing = "
@@ -326,7 +351,13 @@ class LedgerService:
         _require(mode in MODES, f"unknown mode {mode!r}; one of {', '.join(MODES)}")
         changed = self._frozen_meaning_changes(p)
         _require(changed is None, str(changed))
-        precondition = self._precondition(p)
+        return p
+
+    def _start(self, actor: Actor, p: Pack, tier: str, mode: str, decision: dict,
+               budget: dict | None, mode_locked: bool, standing_acceptance: bool,
+               precondition: dict | None) -> dict:
+        """Register the pack's copy and record the run and the decision. Call
+        under the lock."""
         standing = {"standing_acceptance": True} if standing_acceptance else {}
         p = self._register(p)
         target = self._scoring_target(p, actor)
@@ -369,21 +400,46 @@ class LedgerService:
 
     def _precondition(self, pack: Pack) -> dict | None:
         """Run the pack's precondition and return its answer; None for a pack
-        without one. It runs with the environment names of the pack's [source]
-        table. A precondition that does not exit 0 with one JSON object
+        without one. A precondition that does not exit 0 with one JSON object
         refuses with its output."""
+        outcome = self._run_precondition(pack)
+        if outcome is None:
+            return None
+        why = _unmet(outcome)
+        if why is not None:
+            raise GuardError(f"the precondition of pack {pack.name} is not met ({why}); "
+                             f"its output: {outcome.output}")
+        return outcome.answer
+
+    def _run_precondition(self, pack: Pack) -> command.Outcome | None:
+        """Run the pack's precondition, in a directory of its own, with
+        `{workspace}` filled and the environment names of the pack's [source]
+        table; None for a pack without one. Call outside the lock."""
         if pack.precondition is None:
             return None
         workspace = self.workspace_of(pack)
         values = {} if workspace is None else {"workspace": workspace}
         with tempfile.TemporaryDirectory(prefix="arf-precondition-") as tmp:
-            outcome = command.run(pack.fill_command(pack.precondition, **values),
-                                  Path(tmp).resolve(), pack.source_env)
-        if outcome.exit != 0 or outcome.problem:
-            why = outcome.problem or f"it exited {outcome.exit}"
-            raise GuardError(f"the precondition of pack {pack.name} is not met ({why}); "
-                             f"its output: {outcome.output}")
-        return outcome.answer
+            return command.run(pack.fill_command(pack.precondition, **values),
+                               Path(tmp).resolve(), pack.source_env)
+
+    @tool("coordinator", waits=True)
+    def check_setup(self, actor: Actor, pack: str, tier: str | None = None) -> dict:
+        """What the pack's precondition reports now, run as `start_run` runs
+        it (outside the lock), so that the owner's start decision can rest on
+        it; nothing is recorded. `ok` is whether it is met (exit 0 with one
+        JSON object), `answer` the object it printed (None when it printed
+        none), `output` what it wrote. A pack without a precondition answers
+        `ok: true, answer: None`. `tier`, when given, must be one of the
+        pack's."""
+        with self._serving():
+            p = self._project_pack(pack)
+            _require(tier is None or tier in p.tiers(), f"pack {pack} has no tier {tier!r}")
+        outcome = self._run_precondition(p)
+        if outcome is None:
+            return {"pack": p.name, "ok": True, "answer": None, "output": ""}
+        return {"pack": p.name, "ok": _unmet(outcome) is None, "answer": outcome.answer,
+                "output": outcome.output}
 
     def _workspace_revision(self, pack: Pack, workspace: Path) -> str | None:
         """The stripped output of the workspace's revision command, None when
@@ -639,7 +695,9 @@ class LedgerService:
         For a run whose tier takes its instances from the pack's source, also
         the unit it holds (`unit`, None when it holds none, with `beat_failed`:
         None, or how many of its beats in a row failed and why the last did),
-        how many units it took and how they stand (`units`), and what its
+        how many units it took and how they stand (`units`), what the source
+        reported as each one's `revision`, in the order taken
+        (`unit_revisions`, as arf.units.revision_shown gives it), and what its
         source said when it told the run to stop (`stopped`, None until then).
         A unit this service has not beaten is beaten first, outside the lock
         (see arf.units.reach). A run under the owner's standing acceptance
@@ -674,9 +732,12 @@ class LedgerService:
             shown = None
             if holding is not None:
                 failed = self._beat_failures.get(holding["id"])
-                shown = {**units.described(holding), "beat_failed": None if failed is None
+                shown = {**units.described(holding),
+                         "revision": units.revision_shown(holding.get("revision")),
+                         "beat_failed": None if failed is None
                          else {"times": failed[0], "why": failed[1]}}
             taken = {"unit": shown, "units": units.counts(self.ledger, run),
+                     "unit_revisions": units.revisions(self.ledger, run_id),
                      "stopped": run.get("stopped")}
         published = pack is not None and pack.publish is not None
         return {
@@ -1168,16 +1229,19 @@ class LedgerService:
 
     @tool("referee", changes="attempt_id", waits=True)
     def submit_review(self, actor: Actor, attempt_id: str, result: str,
-                      evidence: bytes | None = None) -> str:
-        """Record a referee's review. A review that completes the binding rule
-        verifies the attempt, which is then settled outside the lock (see
-        `_settle`)."""
+                      evidence: bytes | None = None) -> dict:
+        """Record a referee's review; the answer carries its `review_id`. A
+        review that completes the binding rule verifies the attempt, which is
+        then settled outside the lock (see `_settle`), and the answer also
+        carries what settling it gave: the attempt's `state`, and its
+        `publication`, `not_accepted` or `not_published`."""
         with self._serving():
             self._still_open_for("attempt_id", attempt_id)
             review_id, state = self._submit_review(actor, attempt_id, result, evidence)
+        out = {"review_id": review_id}
         if state == "verified":
-            self._settle(attempt_id)
-        return review_id
+            out.update(self._settle(attempt_id))
+        return out
 
     def _submit_review(self, actor: Actor, attempt_id: str, result: str,
                        evidence: bytes | None) -> tuple[str, str]:

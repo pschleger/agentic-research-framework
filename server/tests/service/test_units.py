@@ -7,7 +7,7 @@ import pytest
 from arf import figures
 from arf.ledger import GuardError
 from arf.service import SERVICE
-from arf.units import DETAIL_LIMIT, QUOTED, TEXT_LIMIT, TEXT_VALUE_LIMIT
+from arf.units import DETAIL_LIMIT, QUOTED, REVISION_ENTRIES, TEXT_LIMIT, TEXT_VALUE_LIMIT
 
 from helpers import (CA1, COORD, OWNER, R1, W1, decided, desk_calls, desk_run, desk_says,
                      desk_workspace, frozen_run, take, unit, waited)
@@ -487,3 +487,68 @@ def test_a_hand_back_refused_for_work_under_way_names_the_way_out(svc_desk, run,
     assert svc_desk.ledger.get("Attempt", attempt)["state"] == state
     with pytest.raises(GuardError, match=f"attempt {attempt} on unit u-1 is {state}; .*{way_out}"):
         svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+
+
+def test_a_stop_while_taking_a_unit_marks_the_run_and_records_no_unit(svc_desk, run):
+    desk_says(svc_desk, next=[{"print": {"unit": None, "stop": "the desk is closing"}}])
+    assert svc_desk.next_unit(COORD, run["run_id"]) == {"unit": None,
+                                                         "stopped": "the desk is closing"}
+    assert svc_desk.ledger.get("Run", run["run_id"])["stopped"] == "the desk is closing"
+    assert units(svc_desk) == [] and commands(svc_desk) == ["next"]
+    with pytest.raises(GuardError, match="said to stop.*the desk is closing"):
+        svc_desk.next_unit(COORD, run["run_id"])
+    assert commands(svc_desk) == ["next"]
+    assert svc_desk.run_state(COORD, run["run_id"])["stopped"] == "the desk is closing"
+
+
+def test_a_long_stop_reason_is_cut(svc_desk, run):
+    desk_says(svc_desk, next=[{"print": {"unit": None, "stop": "x" * (DETAIL_LIMIT + 50)}}])
+    stopped = svc_desk.next_unit(COORD, run["run_id"])["stopped"]
+    assert len(stopped) == DETAIL_LIMIT and stopped.endswith("[cut]")
+    assert svc_desk.ledger.get("Run", run["run_id"])["stopped"] == stopped
+
+
+@pytest.mark.parametrize("stop", [5, "", None])
+def test_a_stop_that_is_not_text_is_refused(svc_desk, run, stop):
+    desk_says(svc_desk, next=[{"print": {"unit": None, "stop": stop}}])
+    with pytest.raises(GuardError, match="stop"):
+        svc_desk.next_unit(COORD, run["run_id"])
+    assert svc_desk.ledger.get("Run", run["run_id"]).get("stopped") is None
+    assert units(svc_desk) == []
+
+
+def test_a_unit_with_a_stop_is_handed_back_and_not_recorded(svc_desk, run):
+    answer = unit("u-1")
+    answer["print"]["stop"] = "closing"
+    desk_says(svc_desk, next=[answer])
+    with pytest.raises(GuardError, match="both a unit and stop.*handed back"):
+        svc_desk.next_unit(COORD, run["run_id"])
+    assert units(svc_desk) == [] and commands(svc_desk) == ["next", "release"]
+    assert svc_desk.ledger.get("Run", run["run_id"]).get("stopped") is None
+
+
+def test_run_state_shows_what_the_source_reported_as_each_units_revision(svc_desk, run):
+    revision = {"script": "abc", "count": 3, "long": "y" * 201, "list": ["z" * 100] * 3}
+    take(svc_desk, run, "u-1", revision=revision)
+    shown = {"script": "abc", "count": 3, "long": "[cut]", "list": "[cut]"}
+    state = svc_desk.run_state(COORD, run["run_id"])
+    assert state["unit"]["revision"] == shown
+    assert state["unit_revisions"] == [{"unit": "u-1", "revision": shown}]
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+    take(svc_desk, run, "u-2")
+    state = svc_desk.run_state(COORD, run["run_id"])
+    assert state["unit"]["revision"] is None
+    assert state["unit_revisions"] == [{"unit": "u-1", "revision": shown},
+                                       {"unit": "u-2", "revision": None}]
+
+
+def test_a_revision_with_many_entries_is_bounded(svc_desk, run):
+    take(svc_desk, run, "u-1", revision={f"k{i:02}": i for i in range(REVISION_ENTRIES + 5)})
+    shown = svc_desk.run_state(COORD, run["run_id"])["unit"]["revision"]
+    assert len(shown) == REVISION_ENTRIES + 1
+    assert shown["[cut]"] == "5 more entries were left out"
+
+
+def test_a_run_with_listed_instances_shows_no_unit_revisions(svc):
+    run = frozen_run(svc)
+    assert "unit_revisions" not in svc.run_state(COORD, run["run_id"])
