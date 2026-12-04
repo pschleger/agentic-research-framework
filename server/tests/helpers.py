@@ -149,6 +149,32 @@ def freeze_toy(svc, target_id, pack=TOY):
     return svc.ledger.freeze_checker(target_id, draft, OWNER)
 
 
+DESK_FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "desk-pack"
+
+
+def install_desk(packs_root):
+    """Put the desk pack into the project's packs, with a tier of instances of
+    its own (`plain`, instance `p1`) and a revision command that reads the file
+    `REVISION` of the workspace, and make the workspace directory the pack names,
+    holding `REVISION`. Return the workspace."""
+    pack = packs_root / "desk-pack"
+    shutil.copytree(DESK_FIXTURE, pack)
+    manifest = (pack / "pack.toml").read_text()
+    manifest = manifest.replace('["git", "-C", "{workspace}", "rev-parse", "HEAD"]',
+                                '["cat", "{workspace}/REVISION"]')
+    manifest += '\n[tiers.plain]\ninstances = [{ id = "p1", params = { n = 10 } }]\n'
+    (pack / "pack.toml").write_text(manifest)
+    workspace = packs_root.parent / "workspace" / "desk"
+    workspace.mkdir(parents=True)
+    (workspace / "REVISION").write_text("r-1\n")
+    return workspace
+
+
+def desk_run(svc, tier="plain"):
+    """A run on the desk pack with its checker frozen."""
+    return frozen_run(svc, tier=tier, pack="desk-pack")
+
+
 def reregister(svc, packs_root, pack=TOY):
     """Register the project's edited pack as the service's current copy."""
     return svc.packs.register(packs_root / pack)

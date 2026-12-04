@@ -401,6 +401,9 @@ def _source_problems(m: dict[str, Any], tiers: dict[str, Any]) -> list[str]:
         if not isinstance(params, dict):
             problems.append("[source.params] must be a table")
         else:
+            for name in sorted(RESERVED_PARAMS & set(params)):
+                problems.append(f"[source.params] {name!r} is the name of a placeholder the "
+                                "framework fills")
             for name, pattern in params.items():
                 problem = _pattern_problem(f"[source.params] {name}", pattern)
                 if problem:

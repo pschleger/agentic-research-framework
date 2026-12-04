@@ -4,10 +4,12 @@ import json
 import os
 import pathlib
 import shutil
+import time
 
 import pytest
 
 from arf.pack import load_pack
+from helpers import COORD, W1, desk_run, frozen_run, work
 from arf.verifier import SUMMARY_PART, CheckerTampered, environment_digest, run_check
 
 TOY = pathlib.Path(__file__).resolve().parent / "fixtures" / "toy-pack"
@@ -200,3 +202,73 @@ def test_interpreter_found_nowhere_is_an_error(toy, tmp_path, monkeypatch):
     nowhere = run_check(pack, "i1", b"7", frozen)
     assert (nowhere.verdict, nowhere.score, nowhere.exit_code) == ("error", None, None)
     assert b"could not start the checker" in nowhere.output and b"python3" in nowhere.output
+
+
+# ---- what a check may use: a workspace, a time limit, named variables ----
+
+def _desk_workspace(svc):
+    return (svc.project_dir / "workspace" / "desk").resolve()
+
+
+def _desk_check(svc, data=b"7"):
+    run = desk_run(svc)
+    attempt = work(svc, run, "p1", W1, data)
+    return attempt, svc.request_check(COORD, attempt)
+
+
+def test_a_check_receives_the_workspace_and_the_named_environment(svc_desk, monkeypatch):
+    monkeypatch.setenv("ARF_SECRET", "hunter2")
+    _, result = _desk_check(svc_desk)
+    assert result["verdict"] == "accepted"
+    assert result["summary"]["workspace"] == str(_desk_workspace(svc_desk))
+    assert result["summary"]["home"] == os.environ["HOME"]
+    assert result["summary"]["secret"] is None
+
+
+def test_a_packs_time_limit_replaces_ten_minutes(svc_desk):
+    manifest = svc_desk.project_dir / "packs" / "desk-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace("timeout_s = 600\nenv", "timeout_s = 1\nenv"))
+    (_desk_workspace(svc_desk) / "sleep").write_text("")
+    started = time.monotonic()
+    _, result = _desk_check(svc_desk)
+    assert time.monotonic() - started < 30
+    assert result["verdict"] == "error" and "timed out after 1s" in result["summary"]
+    checkrun = svc_desk.ledger.get("CheckRun", result["checkrun_id"])
+    assert checkrun["timeout_s"] == 1 and checkrun["timed_out"] is True
+
+
+def test_the_check_run_carries_the_workspaces_revision(svc_desk):
+    _, result = _desk_check(svc_desk)
+    assert svc_desk.ledger.get("CheckRun", result["checkrun_id"])["workspace_rev"] == "r-1"
+
+
+def test_the_revision_is_none_when_the_workspace_names_none(svc_desk):
+    (_desk_workspace(svc_desk) / "REVISION").unlink()
+    _, result = _desk_check(svc_desk)
+    checkrun = svc_desk.ledger.get("CheckRun", result["checkrun_id"])
+    assert "workspace_rev" in checkrun and checkrun["workspace_rev"] is None
+
+
+def test_a_pack_without_a_workspace_records_none_and_has_no_extra_environment(svc, monkeypatch):
+    monkeypatch.setenv("ARF_SECRET", "hunter2")
+    run = frozen_run(svc)
+    result = svc.request_check(COORD, work(svc, run, "i1", W1, b"7"))
+    assert "workspace_rev" not in svc.ledger.get("CheckRun", result["checkrun_id"])
+
+
+def test_a_hanging_checkers_children_are_gone_after_the_timeout(tmp_path):
+    pids = tmp_path / "pids"
+    pack, frozen = pack_with_checker(
+        tmp_path, "import os, subprocess, time\n"
+                  "child = subprocess.Popen(['sleep', '60'])\n"
+                  f"open({str(pids)!r}, 'w').write(str(child.pid))\n"
+                  "time.sleep(60)\n")
+    assert run_check(pack, "i1", b"7", frozen, timeout=1).verdict == "error"
+    pid = int(pids.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    pytest.fail("the checker's child is still running")

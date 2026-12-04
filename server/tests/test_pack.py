@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from arf.pack import PackError, load_pack
+from arf.pack import RESERVED_PARAMS, PackError, load_pack
 from arf.selftest import run_fixtures
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -318,3 +318,10 @@ def test_the_desk_pack_passes_its_own_self_test():
     pack = load_pack(DESK)
     results = run_fixtures(pack.fixtures_path, pack.selftest_argv())
     assert len(results) == 4 and all(r.passed for r in results)
+
+
+@pytest.mark.parametrize("name", sorted(RESERVED_PARAMS))
+def test_a_source_param_may_not_be_a_built_in_name(tmp_path, name):
+    problems = desk_problems(tmp_path, lambda t: t.replace('n = "^[0-9]+$"',
+                                                           f'n = "^[0-9]+$"\n{name} = "^x$"'))
+    assert any("[source.params]" in p and f"'{name}'" in p for p in problems)

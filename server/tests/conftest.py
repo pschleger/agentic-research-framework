@@ -7,7 +7,7 @@ from arf.cyoda.instance import CyodaInstance
 from arf.ledger import FileLedger
 from arf.registry import PackRegistry
 from arf.service import LedgerService
-from helpers import TenantPool, free_ports
+from helpers import TenantPool, free_ports, install_desk
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 
@@ -47,6 +47,17 @@ def registry(tmp_path, packs_root):
 @pytest.fixture
 def svc(tmp_path, registry, packs_root):
     return LedgerService(FileLedger(tmp_path / "ledger"), registry, project_dir=packs_root.parent)
+
+
+@pytest.fixture
+def svc_desk(tmp_path, registry, packs_root):
+    """Like `svc`, with the desk pack in the project's packs and the workspace
+    directory the pack names, `<project>/workspace/desk`."""
+    install_desk(packs_root)
+    registry.register(packs_root / "desk-pack")
+    service = LedgerService(FileLedger(tmp_path / "ledger"), registry,
+                            project_dir=packs_root.parent)
+    return service
 
 
 @pytest.fixture(scope="session")

@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from . import figures, removal
+from . import command, figures, removal
 from .holdings import artifact_hashes
 from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
@@ -273,6 +273,7 @@ class LedgerService:
         _require(mode in MODES, f"unknown mode {mode!r}; one of {', '.join(MODES)}")
         changed = self._frozen_meaning_changes(p)
         _require(changed is None, str(changed))
+        precondition = self._precondition(p)
         p = self._register(p)
         target = self._scoring_target(p, actor)
         adopted, problem = self._adopt_shipped(p, target, actor)
@@ -283,7 +284,8 @@ class LedgerService:
             "required_reviews": p.required_reviews_for(tier), "pack": p.name,
             "pack_hash": p.tree_hash(), "tier": tier, "mode": mode, "state": "open",
             "mode_locked": bool(mode_locked), "budget": budget,
-            "mode_history": [{"mode": mode, "by": actor.id}]}, actor)
+            "mode_history": [{"mode": mode, "by": actor.id}],
+            **({} if precondition is None else {"precondition": precondition})}, actor)
         out = {"run_id": run_id, "target_id": target["id"],
                "checker_frozen": bool(target["checker_hash"]),
                "shipped_checker_adopted": adopted is not None}
@@ -294,6 +296,55 @@ class LedgerService:
         out["decision_id"] = self._record_decision(actor, "start_run", decision, run_id, run_id,
                                                    **froze)
         return out
+
+    def workspace_of(self, pack: Pack) -> Path | None:
+        """The directory of the pack's workspace under the project directory,
+        or None for a pack without one. A path that resolves outside the
+        project directory, through a symbolic link, is refused."""
+        if pack.workspace is None:
+            return None
+        _require(self.project_dir is not None,
+                 f"pack {pack.name} has a workspace, which needs a project directory")
+        project = Path(self.project_dir).resolve()
+        path = (project / pack.workspace.path).resolve()
+        _require(path.is_relative_to(project),
+                 f"the workspace of pack {pack.name}, {project / pack.workspace.path}, "
+                 f"resolves to {path}, which is outside the project directory {project}")
+        return path
+
+    def _precondition(self, pack: Pack) -> dict | None:
+        """Run the pack's precondition and return its answer; None for a pack
+        without one. A precondition that does not exit 0 with one JSON object
+        refuses with its output."""
+        if pack.precondition is None:
+            return None
+        workspace = self.workspace_of(pack)
+        values = {} if workspace is None else {"workspace": workspace}
+        with tempfile.TemporaryDirectory(prefix="arf-precondition-") as tmp:
+            outcome = command.run(pack.fill_command(pack.precondition, **values),
+                                  Path(tmp).resolve(), pack.check_env)
+        if outcome.exit != 0 or outcome.problem:
+            why = outcome.problem or f"it exited {outcome.exit}"
+            raise GuardError(f"the precondition of pack {pack.name} is not met ({why}); "
+                             f"its output: {outcome.output}")
+        return outcome.answer
+
+    def _workspace_revision(self, pack: Pack, workspace: Path) -> str | None:
+        """The stripped output of the workspace's revision command, None when
+        the pack names none or it gives nothing."""
+        if pack.workspace.revision is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="arf-revision-") as tmp:
+            outcome = command.run(pack.fill_command(pack.workspace.revision,
+                                                    workspace=workspace),
+                                  Path(tmp).resolve(), pack.check_env)
+        return outcome.stdout.strip() or None if outcome.exit == 0 else None
+
+    def _check_limit(self, pack: Pack) -> float:
+        """The time a check may take: the limit the pack's [checker] table
+        sets, and otherwise the service's."""
+        return pack.check_timeout if "timeout_s" in pack.manifest["checker"] \
+            else self.check_timeout
 
     def _project_pack(self, name: str) -> Pack:
         """The pack as it now is in the project: the registry's source for it."""
@@ -942,7 +993,7 @@ class LedgerService:
                    if target["checker_hash"] else None)
         outcome = run_reproduce(pack, self.ledger.get_artifact(candidate["sha256"]),
                                 bytes(minimal_trace), timeout=self.check_timeout,
-                                checker_path=checker)
+                                checker_path=checker, workspace=self.workspace_of(pack))
 
         def keep(data: bytes, kind: str, by: Actor) -> str:
             digest = self.ledger.put_artifact(data)
@@ -993,6 +1044,14 @@ class LedgerService:
             return {}
         return {"heldout_hash": tree_hash(self._heldout(pack))}
 
+    def _workspace_record(self, pack: Pack) -> dict[str, Any]:
+        """`workspace_rev`, the revision of the pack's workspace as a check saw
+        it (None when it has none to name), for a pack with a workspace."""
+        workspace = self.workspace_of(pack)
+        if workspace is None:
+            return {}
+        return {"workspace_rev": self._workspace_revision(pack, workspace)}
+
     def _run_checker(self, att: dict[str, Any],
                      candidate: bytes) -> tuple[CheckOutcome, Pack, dict[str, Any]]:
         """The outcome of the frozen checker on `candidate`, with the pack as
@@ -1000,8 +1059,9 @@ class LedgerService:
         pack, checker, path = self._frozen_checker(att)
         try:
             outcome = run_check(pack, att["instance"], candidate, checker["sha256"],
-                                timeout=self.check_timeout, checker_path=path,
-                                command=checker["command"], heldout=self._heldout(pack))
+                                timeout=self._check_limit(pack), checker_path=path,
+                                command=checker["command"], heldout=self._heldout(pack),
+                                workspace=self.workspace_of(pack))
         except CheckerTampered as exc:
             raise GuardError(str(exc)) from exc
         return outcome, pack, checker
@@ -1059,8 +1119,9 @@ class LedgerService:
             "pack": run["pack"], "pack_hash": run["pack_hash"],
             "definition_hash": target.get("definition_hash"),
             "exit_codes": dict(checked.exit_codes), "score_field": checked.score_field,
-            "timeout_s": self.check_timeout, "timed_out": outcome.timed_out,
-            **self._heldout_hash(checked, checker["command"])}, SERVICE)
+            "timeout_s": self._check_limit(checked), "timed_out": outcome.timed_out,
+            **self._heldout_hash(checked, checker["command"]),
+            **self._workspace_record(checked)}, SERVICE)
 
         result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
                   "checkrun_id": checkrun_id, "summary": outcome.summary,

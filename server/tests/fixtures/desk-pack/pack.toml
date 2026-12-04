@@ -11,7 +11,7 @@ statement = "An integer at or above the floor and below the number to beat."
 claim_format = "A text file holding one integer."
 
 [checker]
-command = ["python3", "{checker}", "--n", "{n}", "--candidate", "{candidate}"]
+command = ["python3", "{checker}", "--n", "{n}", "--candidate", "{candidate}", "--workspace", "{workspace}"]
 path = "checker.py"
 sha256 = ""
 score_field = "score"

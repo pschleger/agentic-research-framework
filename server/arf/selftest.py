@@ -26,7 +26,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from .verifier import program_environment
+from .command import program_environment
 
 
 @dataclass(frozen=True)

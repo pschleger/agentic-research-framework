@@ -18,8 +18,8 @@ from arf.project import Project
 from arf.replay import ExportRefused, load_export, main, replay
 from arf.service import LedgerService
 
-from helpers import (COORD, OWNER, W1, W2, W3, decided, even_drafts, freeze_toy, frozen_run,
-                     held_pack, needs_cyoda, open_branch, submitted, work)
+from helpers import (COORD, OWNER, W1, W2, W3, decided, desk_run, even_drafts, freeze_toy, frozen_run,
+                     held_pack, install_desk, needs_cyoda, open_branch, submitted, work)
 
 
 # The time the project's clock gives every event.
@@ -456,3 +456,34 @@ def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):
     assert "does not match" in results[0].detail and str(wrong) in results[0].detail
     missing = replay(dest, heldout=tmp_path / "nowhere")
     assert "does not exist" in missing[0].detail
+
+
+@pytest.fixture
+def desk_exported(project, packs_root, tmp_path):
+    """The export of a run on the desk pack, whose check used a workspace."""
+    install_desk(packs_root)
+    svc = project.open()
+    run = desk_run(svc)
+    attempt = work(svc, run, "p1", W1, b"7")
+    assert svc.request_check(COORD, attempt)["verdict"] == "accepted"
+    dest = tmp_path / "export"
+    svc.export(COORD, run["run_id"], dest)
+    assert svc.ledger.query("CheckRun")[0]["workspace_rev"] == "r-1"
+    return dest
+
+
+def test_a_check_that_used_a_workspace_is_not_replayed_without_one(desk_exported, capsys):
+    results = replay(desk_exported)
+    assert outcomes(results) == ["could_not_run"]
+    assert results[0].detail.startswith("not replayed: needs a workspace")
+    assert main([str(desk_exported)]) == 2
+    assert "not replayed: needs a workspace" in capsys.readouterr().out
+
+
+def test_it_is_replayed_with_one(desk_exported, tmp_path, capsys):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert outcomes(replay(desk_exported, workspace=elsewhere)) == ["reproduced"]
+    assert main([str(desk_exported), "--workspace", str(elsewhere)]) == 0
+    missing = replay(desk_exported, workspace=tmp_path / "nowhere")
+    assert outcomes(missing) == ["could_not_run"] and "does not exist" in missing[0].detail
