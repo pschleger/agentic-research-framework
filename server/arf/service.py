@@ -564,11 +564,20 @@ class LedgerService:
     def end_run(self, actor: Actor, run_id: str, decision: dict) -> dict:
         """End a run. Its best verified score per instance, and the pack's
         aggregate over them, are fixed from this point. Refused while the run
-        holds a unit: it is handed back first."""
+        holds a unit: it is handed back first, or, when it has an accepted
+        result, published (publish_again) or handed back, which gives its
+        publication up."""
         _decision_given("end_run", decision)
         run = self._get("Run", run_id)
         holding = units.held(self.ledger, run_id)
         if holding is not None:
+            accepted = guards.accepted_on_unit(self.ledger, run_id, holding["unit"])
+            if accepted is not None:
+                raise GuardError(
+                    f"run {run_id} holds unit {holding['unit']}, whose accepted result (attempt "
+                    f"{accepted['id']}) is not published; publish it (publish_again), or hand "
+                    "the unit back (release_unit), which gives the publication up; then end "
+                    "the run")
             raise GuardError(f"run {run_id} holds unit {holding['unit']}; hand it back first "
                              "(release_unit), then end the run")
         best = self._best(run)
@@ -1378,7 +1387,9 @@ class LedgerService:
         """Accept a verified result by the owner's decision; under a standing
         acceptance too, for a result the service did not accept. For a pack
         that names a publish step, the result is then published outside the
-        lock (see `_settle`), and the answer carries the `publication`."""
+        lock (see `_settle`), and the answer carries the `publication`, or
+        `not_published` with the reason the result is not published (a
+        branch target's, or one whose unit is neither held nor lapsed)."""
         with self._serving():
             self._still_open_for("attempt_id", attempt_id)
             _decision_given("accept_result", decision)

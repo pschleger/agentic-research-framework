@@ -138,6 +138,11 @@ def test_a_branch_targets_result_is_not_accepted_under_it(svc_desk):
     with pytest.raises(GuardError, match="scoring target"):
         svc_desk.ledger.transition(attempt, "accepted",
                                    {"standing_decision": run["decision_id"]}, SERVICE)
+    svc_desk.approve_branch(OWNER, branch, decided("approve the branch"))
+    out = svc_desk.accept_result(OWNER, attempt, decided("accept it"))
+    assert out["state"] == "accepted" and "publication" not in out
+    assert f"branch target {branch}" in out["not_published"]
+    assert publishes(svc_desk) == []
 
 
 def test_a_withdrawn_units_verified_result_is_not_accepted(svc_desk):
@@ -172,6 +177,7 @@ def test_a_withdrawn_units_verified_result_is_not_accepted(svc_desk):
                                    {"standing_decision": run["decision_id"]}, SERVICE)
     out = svc_desk.accept_result(OWNER, attempt, decided("accept it"))
     assert out["state"] == "accepted" and out.get("publication") is None
+    assert "unit u-1 is withdrawn" in out["not_published"]
     assert publishes(svc_desk) == []
     assert "publication" not in svc_desk.ledger.get("Attempt", attempt)
 

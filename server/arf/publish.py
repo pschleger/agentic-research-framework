@@ -260,9 +260,11 @@ def settle(service, attempt_id: str) -> dict[str, Any]:
     has no publication yet, when its pack names a publish step. Waits for any
     other command of the run's source to end, then decides under the lock;
     nothing is accepted or published once the run has ended. Return the
-    attempt's `state`, its `publication` (as `shown`) when the step ran, and
-    `not_accepted` or `not_published`, why, when either was declined for a
-    reason the answer carries; nothing for a run whose pack has neither a
+    attempt's `state`, its `publication` (as `shown`) when the step ran,
+    `not_accepted`, why a verified result was not accepted, and
+    `not_published`, why an accepted result without a publication is not
+    published (a branch target's, one whose unit is neither held nor lapsed,
+    one in a run that has ended); nothing for a run whose pack has neither a
     standing acceptance nor a publish step."""
     from .service import SERVICE
 
@@ -302,12 +304,14 @@ def settle(service, attempt_id: str) -> dict[str, Any]:
                 att = service.ledger.get("Attempt", attempt_id)
             out["state"] = att["state"]
             step = None
-            if (publishing and att.get("publication") is None
-                    and _why_not(service, att, pack, unit) is None):
-                if run["state"] == "open":
+            if publishing and att["state"] == "accepted" and att.get("publication") is None:
+                why = _why_not(service, att, pack, unit)
+                if why is None and run["state"] != "open":
+                    why = ended
+                if why is None:
                     step = _prepare(service, att, pack, unit)
                 else:
-                    out["not_published"] = ended
+                    out["not_published"] = why
         except BaseException:
             service._source_done(run["id"])
             raise
@@ -332,9 +336,11 @@ def run(service, attempt_id: str) -> dict[str, Any]:
     """Run the pack's publish step for an accepted attempt and record its
     publication; return the publication. Refused unless the attempt is
     accepted, its pack names a publish step, its publication holds no
-    reference, and its unit (if any) is held or lapsed; and while another
-    command of the run's source is running."""
+    reference, and its unit (if any) is held or lapsed; once the run has
+    ended, decided under the lock; and while another command of the run's
+    source is running."""
     with service._serving():
+        service._still_open_for("attempt_id", attempt_id)
         att = service._get("Attempt", attempt_id)
         run_record = service.ledger.get("Run", att["run_id"])
         pack = service._run_pack(run_record)

@@ -316,6 +316,7 @@ def test_a_handed_back_units_result_is_not_accepted_under_the_standing_decision(
                                    SERVICE)
     accepted = svc_desk.accept_result(OWNER, attempt, decided("accept it"))
     assert accepted["state"] == "accepted" and "publication" not in accepted
+    assert "unit u-1 is handed_back" in accepted["not_published"]
     assert publishes(svc_desk) == []
 
 
@@ -369,3 +370,43 @@ def test_source_and_publish_commands_run_with_their_own_environment(svc_desk, pa
         assert not {"HOME", "ARF_PUBLISH_TOKEN"} & set(names), command
     names = desk_env(svc_desk, "publish")
     assert "ARF_PUBLISH_TOKEN" in names and not {"HOME", "ARF_SOURCE_TOKEN"} & set(names)
+
+
+def test_publishing_again_is_refused_once_the_run_has_ended(svc_desk, monkeypatch):
+    """The owner ends the run after the tool's own check that the run is open
+    and before the publish step is decided under the lock."""
+    run = standing_run(svc_desk, tier="plain")
+    attempt = submitted(svc_desk, run, b"7", instance="p1")
+    assert svc_desk.request_check(COORD, attempt)["publication"]["reference"] is None
+    serving = svc_desk._serving
+
+    def ended_first():
+        monkeypatch.setattr(svc_desk, "_serving", serving)
+        svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+        return serving()
+    monkeypatch.setattr(svc_desk, "_serving", ended_first)
+    desk_says(svc_desk, publish=[says(PR)])
+    with pytest.raises(GuardError, match="has ended"):
+        svc_desk.publish_again(COORD, attempt)
+    assert svc_desk.ledger.get("Run", run["run_id"])["state"] == "ended"
+    assert len(publishes(svc_desk)) == 1 and publication(svc_desk, attempt)["reference"] is None
+
+
+def test_ending_a_run_that_holds_an_unpublished_accepted_result_names_both_ways_out(svc_desk):
+    run = standing_run(svc_desk)
+    attempt, _ = proved(svc_desk, run)  # the publication reports no reference
+    with pytest.raises(GuardError) as refused:
+        svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+    message = str(refused.value)
+    assert f"attempt {attempt}" in message and "publish_again" in message
+    assert "release_unit" in message and "gives the publication up" in message
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "other")
+    svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+
+
+def test_ending_a_run_that_holds_a_unit_names_release_unit(svc_desk):
+    run = standing_run(svc_desk)
+    take(svc_desk, run, "u-1")
+    with pytest.raises(GuardError) as refused:
+        svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+    assert "release_unit" in str(refused.value) and "publish_again" not in str(refused.value)
