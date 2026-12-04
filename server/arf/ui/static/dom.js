@@ -85,6 +85,7 @@ const STATES = {
   running: ["Running", "work"],
   ended: ["Ended", "idle"],
   defect: ["Defect", "bad"],
+  missing: ["Missing", "bad"],
 };
 
 // The order of states in a strip built from counts, and in every legend.
@@ -159,8 +160,9 @@ export function figure(value, label, href) {
 // says it will do.
 const SORTS = { ascending: "arrow-up", descending: "arrow-down", other: "arrow-down", none: "arrows" };
 
-// A data table. Each of `columns` is `{label, num, sort, onSort, id}`: a `num`
-// column is right-aligned and set in tabular figures; a column with `onSort`
+// A data table. Each of `columns` is `{label, num, head, sort, onSort, id}`: a
+// `num` column is right-aligned and set in tabular figures; a `head` column's
+// cells are the headers of their rows; a column with `onSort`
 // has a header that sorts by it when pressed, `sort` being its present order
 // ("ascending", "descending", "other" or "none"). A label may be nodes. Each
 // row is an array of cells, or `{cells, href, button, id, cls}`: `id` and
@@ -183,7 +185,8 @@ export function table(columns, rows, caption, id) {
   for (const row of rows) {
     const cells = Array.isArray(row) ? row : row.cells;
     const tr = el("tr", { id: row.id, class: row.cls }, cells.map((cell, i) =>
-      el("td", { class: columns[i]?.num ? "num" : null }, cell)));
+      el(columns[i]?.head ? "th" : "td",
+         { scope: columns[i]?.head ? "row" : null, class: columns[i]?.num ? "num" : null }, cell)));
     if (row.href || row.button) {
       tr.classList.add("opens");
       whenRowClicked(tr, () => (row.button ?? [...tr.querySelectorAll("a[href]")]
@@ -244,6 +247,20 @@ export function tokens(n) {
   if (Math.abs(n) >= 999500) return `${three(n / 1e6)} M`;
   if (Math.abs(n) >= 1000) return `${three(n / 1e3)} k`;
   return String(n);
+}
+
+// A size on disk: "812 B", "4.2 kB", "1.3 MB", "2 GB". Null shows a dash.
+const SIZES = ["B", "kB", "MB", "GB"];
+
+export function bytes(n) {
+  if (n === null || n === undefined) return DASH;
+  let i = 0;
+  let size = n;
+  while (i < SIZES.length - 1 && Math.round(size * 10) / 10 >= 1000) {
+    size /= 1000;
+    i += 1;
+  }
+  return `${size.toLocaleString("en", { maximumFractionDigits: i ? 1 : 0 })} ${SIZES[i]}`;
 }
 
 // A span of time: "40 s", "48 min", "2 h 04 min", "3 d 5 h".

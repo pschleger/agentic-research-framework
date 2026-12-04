@@ -1,18 +1,24 @@
 """`arf-mcp`, the stdio MCP server a session starts, talked to through the
 SDK's stdio client as Claude Code talks to it, with calls stamped as the
 plugin's hook stamps them."""
+import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
 from pathlib import Path
 
 from arf.cyoda.process import process_info
-from arf.project import Project
+from arf.mcp_server import Session
+from arf.ledger import GuardError
+from arf.project import Project, StoreUnavailable
 from arf.tools import TOOLS
 
 from helpers import (MAIN, StdioServer, arf_mcp, decided, needs_cyoda, path_without_cyoda,
@@ -180,6 +186,17 @@ async def test_full_run_over_stdio(project, path):
     assert status["attached_run"] == {"id": run["run_id"], "pack": "toy-pack", "tier": "smoke",
                                       "mode": "autonomous", "state": "ended"}
     assert status["open_runs"] == []
+
+
+async def test_hiding_an_ended_run_does_not_move_the_session(project, path):
+    async with arf_mcp(project, path) as ledger:
+        ended = await started(ledger)
+        await ledger.ok("end_run", run_id=ended["run_id"], decision=decided("end it"))
+        open_run = await started(ledger)
+        await ledger.ok("set_hidden", run_id=ended["run_id"], hidden=True,
+                        decision=decided("hide it"))
+        status = await ledger.ok("status")
+    assert status["attached_run"]["id"] == open_run["run_id"]
 
 
 async def test_a_new_server_resumes_the_run(project, path):
@@ -350,6 +367,393 @@ async def test_export_writes_into_the_run_folder(project, path):
     assert any(e["op"] == "create" and e["kind"] == "Run" for e in events)
     events_in_record = (project / ".arf" / "ledger" / "events.jsonl").read_text().splitlines()
     assert [json.loads(line) for line in events_in_record] == events
+
+
+async def test_remove_pack_through_the_session(project, path):
+    async with arf_mcp(project, path) as ledger:
+        run = await started(ledger)
+        text = await ledger.refused("remove_pack", pack="toy-pack", also=[],
+                                    decision=decided("remove the pack"))
+        assert f"run {run['run_id']} of toy-pack is open; end it first" in text
+        await ledger.ok("end_run", run_id=run["run_id"], decision=decided("end it"))
+        plan = await ledger.ok("removal_plan", pack="toy-pack")
+        assert plan["refusals"] == [] and [r["id"] for r in plan["runs"]] == [run["run_id"]]
+        for tool, args in (("removal_plan", {}), ("remove_pack", {"also": [],
+                                                                 "decision": decided()})):
+            text = await ledger.refused(tool, actor=WORKER, pack="toy-pack", **args)
+            assert f"{tool} is not a tool for role 'worker'" in text
+        out = await ledger.ok("remove_pack", pack="toy-pack", also=[],
+                              decision=decided("remove the pack"))
+        status = await ledger.ok("status")
+        runs = await ledger.ok("query", kind="Run", fields=["id"])
+        decisions = await ledger.ok("query", kind="Decision", fields=["id"])
+    log = [json.loads(line) for line in
+           (project / ".arf" / "ledger" / "events.jsonl").read_text().splitlines()]
+    assert out == {"pack": "toy-pack", "removed": log[-1]["removed"], "remaining_paths": [],
+                   "events": len(log)}
+    assert out["removed"]["runs"] == [run["run_id"]] and log[-1]["op"] == "remove_pack"
+    assert status["open_runs"] == [] and status["packs"] == []
+    assert status["attached_run"] is None and status["last_run"] is None
+    assert runs == [] and not (project / "packs" / "toy-pack").exists()
+    assert decisions == []  # the decision is in the removal event, not in a record
+
+
+def test_a_session_attached_to_a_removed_run_is_attached_to_none(project, monkeypatch):
+    """Every session attached to a removed run is attached to none, and
+    nothing a session sends is recorded against a removed run, even for a
+    session that still names it."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    transcript = Path(__file__).parent / "fixtures" / "transcripts" / "main.jsonl"
+    session = Session(Project(project))
+    later = stamp(None, None, session_id="session-2")
+    caller = stamp(None, None, session_id="session-4")
+    try:
+        run_id = session.call("start_run", {"pack": "toy-pack", "tier": "smoke",
+                                            "mode": "autonomous", "decision": decided(),
+                                            "_actor": MAIN})["run_id"]
+        session.call("run_state", {"run_id": run_id, "_actor": later})
+        assert session.attached == {MAIN["session_id"]: run_id, "session-2": run_id}
+        session.call("end_run", {"run_id": run_id, "decision": decided("end it"),
+                                 "_actor": MAIN})
+        session.call("remove_pack", {"pack": "toy-pack", "also": [],
+                                     "decision": decided("remove the pack"), "_actor": MAIN})
+        assert session.attached == {}
+        session.attached["session-3"] = run_id
+        for session_id in (MAIN["session_id"], "session-2", "session-3"):
+            inbox_line(project, {"kind": "prompt", "session_id": session_id,
+                                 "prompt": "Are you still there?"})
+            inbox_line(project, {"kind": "usage", "session_id": session_id, "agent_id": None,
+                                 "agent_type": None, "transcript": str(transcript)})
+        assert session.call("status", {"_actor": caller})["attached_run"] is None
+        for kind in ("Message", "Usage"):
+            assert session.call("query", {"kind": kind, "fields": ["id"],
+                                          "_actor": caller}) == []
+    finally:
+        session.close()
+    p = Project(project)
+    try:
+        ledger = p.open().ledger
+        assert ledger.query("Message") == [] and ledger.query("Usage") == []
+    finally:
+        p.close()
+
+
+def test_a_session_on_another_run_is_recorded_after_a_removal(project, monkeypatch):
+    """The record opens again after a removal, so a session at work on
+    another pack's run goes on being recorded, its last turn included."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    other = project / "packs" / "other-pack"
+    shutil.copytree(project / "packs" / "toy-pack", other)
+    (other / "pack.toml").write_text((other / "pack.toml").read_text().replace(
+        'name = "toy-pack"', 'name = "other-pack"'))
+    session = Session(Project(project))
+    later = stamp(None, None, session_id="session-2")
+    try:
+        removed = session.call("start_run", {"pack": "toy-pack", "tier": "smoke",
+                                             "mode": "autonomous", "decision": decided(),
+                                             "_actor": MAIN})["run_id"]
+        session.call("end_run", {"run_id": removed, "decision": decided("end it"),
+                                 "_actor": MAIN})
+        kept = session.call("start_run", {"pack": "other-pack", "tier": "smoke",
+                                          "mode": "autonomous", "decision": decided(),
+                                          "_actor": later})["run_id"]
+        session.call("remove_pack", {"pack": "toy-pack", "also": [],
+                                     "decision": decided("remove the pack"), "_actor": MAIN})
+        assert session.attached == {"session-2": kept}
+        assert session.project.service is not None
+        inbox_line(project, {"kind": "prompt", "session_id": "session-2",
+                             "prompt": "Carry on with the other pack."})
+    finally:
+        session.close()
+    p = Project(project)
+    try:
+        (message,) = p.open().ledger.query("Message")
+    finally:
+        p.close()
+    assert message["run_id"] == kept
+
+
+def ended_toy_run(session):
+    run_id = session.call("start_run", {"pack": "toy-pack", "tier": "smoke",
+                                        "mode": "autonomous", "decision": decided(),
+                                        "_actor": MAIN})["run_id"]
+    session.call("end_run", {"run_id": run_id, "decision": decided("end it"), "_actor": MAIN})
+    return run_id
+
+
+REMOVE_TOY = {"pack": "toy-pack", "also": [], "decision": decided("remove the pack"),
+              "_actor": MAIN}
+
+
+def test_a_removal_that_fails_once_its_journal_exists_detaches_the_sessions(project,
+                                                                            monkeypatch):
+    """The journal is in place when the call fails: the record is closed, the
+    sessions on the removed run are attached to none, and the next call
+    completes the removal."""
+    from arf import removal
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project))
+    try:
+        run_id = ended_toy_run(session)
+        stale = session.project.service
+        real = removal.delete_files
+
+        def fails(*args, **kwargs):
+            raise OSError(5, "Input/output error")
+        monkeypatch.setattr(removal, "delete_files", fails)
+        with pytest.raises(StoreUnavailable) as stopped:
+            session.call("remove_pack", dict(REMOVE_TOY))
+        monkeypatch.setattr(removal, "delete_files", real)
+        assert str(stopped.value) == (
+            "the removal of pack toy-pack stopped part way: [Errno 5] Input/output error. "
+            f"Nothing is lost: its journal ({project / '.arf' / 'removal'}) holds the removal, "
+            "and the next call completes it")
+        assert session.attached == {} and session.project.service is None
+        with pytest.raises(GuardError, match="Call again"):
+            stale.log_message(run_id, "owner", "coordinator", b"too late")
+        assert session.call("status", {"_actor": MAIN})["open_runs"] == []
+        assert session.call("query", {"kind": "Run", "fields": ["id"], "_actor": MAIN}) == []
+    finally:
+        session.close()
+    assert not (project / "packs" / "toy-pack").exists()
+    assert not (project / ".arf" / "removal").exists()
+
+
+@pytest.mark.parametrize("status", [500, 0])
+def test_a_store_error_once_the_journal_exists_says_the_removal_stopped(project, monkeypatch,
+                                                                        status):
+    """A store's error after the journal is in place is the removal's: it
+    says the removal stopped part way and the next call completes it, not
+    that the step may not have been recorded."""
+    from arf import removal
+    from arf.cyoda.client import CyodaError
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project))
+    try:
+        ended_toy_run(session)
+        real = removal.replace_file_log
+
+        def fails(arf):
+            raise CyodaError(status, "no answer")
+        monkeypatch.setattr(removal, "replace_file_log", fails)
+        with pytest.raises(StoreUnavailable) as stopped:
+            session.call("remove_pack", dict(REMOVE_TOY))
+        monkeypatch.setattr(removal, "replace_file_log", real)
+        text = str(stopped.value)
+        assert text.startswith("the removal of pack toy-pack stopped part way: "
+                               f"cyoda answered {status}: no answer. Nothing is lost")
+        assert "the next call completes it" in text and "run_state" not in text
+        assert session.call("query", {"kind": "Run", "fields": ["id"], "_actor": MAIN}) == []
+    finally:
+        session.close()
+    assert not (project / "packs" / "toy-pack").exists()
+    assert not (project / ".arf" / "removal").exists()
+
+
+def other_pack(project):
+    """A second pack in the project, a renamed copy of the toy pack."""
+    other = project / "packs" / "other-pack"
+    shutil.copytree(project / "packs" / "toy-pack", other)
+    (other / "pack.toml").write_text((other / "pack.toml").read_text().replace(
+        'name = "toy-pack"', 'name = "other-pack"'))
+
+
+WRITER = stamp(None, None, session_id="session-2")
+
+
+def at_work(session):
+    """The toy pack's run ended, and another session at work on an open run
+    of the other pack. Return that run's ID."""
+    other_pack(session.project.root)
+    ended_toy_run(session)
+    return session.call("start_run", {"pack": "other-pack", "tier": "smoke",
+                                      "mode": "autonomous", "decision": decided(),
+                                      "_actor": WRITER})["run_id"]
+
+
+def open_attempt(session, run_id):
+    """Another session's write on the run: an attempt opened, its ID returned."""
+    return session.call("open_attempt", {"run_id": run_id, "instance": "i1", "route": "r",
+                                         "brief": "Try small numbers.", "_actor": WRITER})
+
+
+def held_ids(project):
+    p = Project(project)
+    try:
+        return {r["id"] for r in p.open().ledger.query("Attempt")}
+    finally:
+        p.close()
+
+
+def test_a_call_that_comes_in_as_a_removal_begins_is_kept_and_does_not_stop_it(
+        project, monkeypatch):
+    """Another session's call that reaches the record after the removal's
+    call began and before the removal holds the record: the removal is
+    prepared on the record with it, and goes ahead."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project))
+    try:
+        kept = at_work(session)
+        real, written = session._remove, []
+
+        def after_another_call(*args):
+            writer = threading.Thread(target=lambda: written.append(open_attempt(session, kept)))
+            writer.start()
+            writer.join()
+            return real(*args)
+        monkeypatch.setattr(session, "_remove", after_another_call)
+        out = session.call("remove_pack", dict(REMOVE_TOY))
+        assert out["pack"] == "toy-pack" and out["remaining_paths"] == []
+    finally:
+        session.close()
+    assert len(written) == 1 and written[0] in held_ids(project)
+
+
+def test_calls_that_come_in_while_a_removal_holds_the_record_wait_or_are_refused(
+        project, monkeypatch):
+    """A call that comes in while the removal is prepared and carried out
+    waits: through the server it is served by the record opened again
+    afterwards; on the service it reached, which the removal closes, it is
+    refused and changes nothing."""
+    from arf.service import LedgerService
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project))
+    results: dict[str, object] = {}
+    threads = []
+    try:
+        kept = at_work(session)
+        real = LedgerService.remove_pack
+
+        def outcome(name, call):
+            try:
+                results[name] = call()
+            except GuardError as exc:
+                results[name] = exc
+
+        def with_calls_coming_in(self, *args, **kwargs):
+            threads.extend([
+                threading.Thread(target=outcome, args=(
+                    "server", lambda: open_attempt(session, kept))),
+                threading.Thread(target=outcome, args=(
+                    "service", lambda: self.log_message(kept, "owner", "coordinator",
+                                                        b"one more thing")))])
+            for thread in threads:
+                thread.start()
+            return real(self, *args, **kwargs)
+        monkeypatch.setattr(LedgerService, "remove_pack", with_calls_coming_in)
+        out = session.call("remove_pack", dict(REMOVE_TOY))
+        assert out["remaining_paths"] == []
+        for thread in threads:
+            thread.join(timeout=30)
+        assert not any(thread.is_alive() for thread in threads)
+        assert isinstance(results["service"], GuardError)
+        assert "Call again" in str(results["service"])
+        log = session.project.service.ledger.export()
+        created = {e["id"]: e["seq"] for e in log if e["op"] == "create"}
+        removed_at = next(e["seq"] for e in log if e["op"] == "remove_pack")
+        assert created[results["server"]] > removed_at
+        assert hashlib.sha256(b"one more thing").hexdigest() not in json.dumps(log)
+    finally:
+        session.close()
+
+
+def test_a_removal_goes_ahead_while_another_session_writes_on_its_run(project, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project))
+    written, refused, failed, stop = [], [], [], threading.Event()
+    try:
+        kept = at_work(session)
+
+        def writes():
+            while not stop.is_set() or len(written) < 6:
+                try:
+                    written.append(open_attempt(session, kept))
+                except GuardError as exc:
+                    refused.append(str(exc))
+                except Exception as exc:
+                    failed.append(exc)
+                    return
+        writer = threading.Thread(target=writes)
+        writer.start()
+        deadline = time.monotonic() + 60
+        while len(written) < 3 and not failed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        try:
+            out = session.call("remove_pack", dict(REMOVE_TOY))
+        finally:
+            stop.set()
+            writer.join(timeout=60)
+        assert out["pack"] == "toy-pack" and out["remaining_paths"] == []
+    finally:
+        session.close()
+    assert not writer.is_alive() and failed == []
+    assert all("Call again" in reason for reason in refused), refused
+    assert set(written) <= held_ids(project) and len(written) >= 6
+    assert not (project / "packs" / "toy-pack").exists()
+
+
+def test_counted_messages_are_kept_through_two_removals(project, monkeypatch, tmp_path):
+    """The messages a removed run's usage counted stay counted, through the
+    session, after a first removal and after a second."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    transcript = tmp_path / "main.jsonl"
+    shutil.copyfile(Path(__file__).parent / "fixtures" / "transcripts" / "main.jsonl",
+                    transcript)
+    usage = {"kind": "usage", "session_id": MAIN["session_id"], "agent_id": None,
+             "agent_type": None, "transcript": str(transcript)}
+    other_pack(project)
+    session = Session(Project(project))
+    try:
+        removed = session.call("start_run", {"pack": "toy-pack", "tier": "smoke",
+                                             "mode": "autonomous", "decision": decided(),
+                                             "_actor": MAIN})["run_id"]
+        inbox_line(project, usage)
+        (counted,) = session.call("query", {"kind": "Usage", "fields": ["message_ids"],
+                                            "_actor": MAIN})
+        assert counted["message_ids"]
+        session.call("end_run", {"run_id": removed, "decision": decided("end it"),
+                                 "_actor": MAIN})
+        kept = session.call("start_run", {"pack": "other-pack", "tier": "smoke",
+                                          "mode": "autonomous", "decision": decided(),
+                                          "_actor": MAIN})["run_id"]
+        session.call("remove_pack", dict(REMOVE_TOY))
+        inbox_line(project, usage)
+        after = session.call("query", {"kind": "Usage", "fields": ["run_id", "message_ids"],
+                                       "_actor": MAIN})
+        assert all(u["run_id"] == kept and not u["message_ids"] for u in after), after
+        session.call("end_run", {"run_id": kept, "decision": decided("end it"), "_actor": MAIN})
+        session.call("remove_pack", {**REMOVE_TOY, "pack": "other-pack"})
+        assert session.project.service.counted_messages(str(transcript)) == set(
+            counted["message_ids"])
+        inbox_line(project, usage)
+        assert session.call("query", {"kind": "Usage", "fields": ["id"], "_actor": MAIN}) == []
+    finally:
+        session.close()
+
+
+def test_a_record_that_does_not_reopen_after_a_removal_says_the_pack_was_removed(
+        project, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project))
+    try:
+        ended_toy_run(session)
+        real, failed = Project.open, []
+
+        def fails_once(self):
+            if self.service is None and not failed:
+                failed.append(True)
+                raise StoreUnavailable("the disk is not answering")
+            return real(self)
+        monkeypatch.setattr(Project, "open", fails_once)
+        with pytest.raises(StoreUnavailable) as refused:
+            session.call("remove_pack", dict(REMOVE_TOY))
+        text = str(refused.value)
+        assert "toy-pack was removed" in text and "could not be opened again" in text
+        assert "the disk is not answering" in text
+        status = session.call("status", {"_actor": MAIN})
+        assert status["open_runs"] == [] and status["packs"] == []
+    finally:
+        session.close()
 
 
 def test_help_starts_no_server(project):

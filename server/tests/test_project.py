@@ -9,13 +9,14 @@ import sys
 
 import pytest
 
+from arf import removal
 from arf.cyoda.instance import CyodaInstance
 from arf.cyoda.ledger import CyodaLedger
 from arf.cyoda.process import boot_id, process_info
-from arf.ledger import FileLedger
+from arf.ledger import FileLedger, GuardError
 from arf.project import Project, ProjectBusy, StoreUnavailable
 
-from helpers import OWNER, decided, needs_cyoda, path_without_cyoda
+from helpers import OWNER, add_pack, decided, needs_cyoda, path_without_cyoda
 
 
 @pytest.fixture
@@ -288,3 +289,97 @@ def test_cyoda_left_running_is_taken_over(project):
     finally:
         p.close()
     assert process_info(record["pid"]) is None
+
+
+def ended_run(svc, pack="toy-pack"):
+    run_id = svc.start_run(OWNER, pack, "smoke", "autonomous", decided("start the run"))["run_id"]
+    svc.end_run(OWNER, run_id, decided("end the run"))
+    return run_id
+
+
+def prepared(svc, pack):
+    return svc.remove_pack(OWNER, pack, [], decided("remove the pack"))
+
+
+def test_session_json_forgets_a_removed_run(project, no_cyoda):
+    p = Project(project)
+    try:
+        svc = p.open()
+        ended_run(svc)
+        add_pack(svc, project / "packs", "other-pack")
+        other = ended_run(svc, "other-pack")
+        # The run last worked on is of a pack that stays: it is remembered still.
+        p.remember_run(other)
+        p.remove(lambda service: prepared(service, "toy-pack"))
+        assert p.last_run() == other
+        svc = p.open()
+        p.remove(lambda service: prepared(service, "other-pack"))
+        assert p.last_run() is None
+        assert not (project / ".arf" / "session.json").exists()
+    finally:
+        p.close()
+
+
+def log_of(project):
+    return (project / ".arf" / "ledger" / "events.jsonl").read_bytes()
+
+
+def test_a_removal_on_a_store_this_process_has_not_open_is_refused_before_anything_is_written(
+        project, no_cyoda):
+    p = Project(project)
+    try:
+        svc = p.open()
+        ended_run(svc)
+        done = prepared(svc, "toy-pack")
+        # The record says Cyoda, and this process runs no Cyoda instance for it.
+        (project / ".arf" / "store").write_text("cyoda\n")
+        before = log_of(project)
+        with pytest.raises(GuardError, match="not open in this process. Nothing was changed"):
+            p.remove(lambda service: done)
+        assert log_of(project) == before
+        assert not os.path.lexists(project / ".arf" / "removal")
+        assert (project / "packs" / "toy-pack").is_dir() and p.service is svc
+    finally:
+        p.close()
+
+
+def test_an_interrupted_removal_on_cyoda_without_cyoda_changes_nothing(project, no_cyoda):
+    p = Project(project)
+    try:
+        svc = p.open()
+        ended_run(svc)
+        removal.write_journal(p.arf, prepared(svc, "toy-pack"), "cyoda")
+    finally:
+        p.close()
+    (project / ".arf" / "store").write_text("cyoda\n")
+    before = log_of(project)
+    with pytest.raises(StoreUnavailable, match="not on PATH"):
+        Project(project).open()
+    assert log_of(project) == before and removal.pending(project / ".arf") is not None
+    assert (project / "packs" / "toy-pack").is_dir()
+
+
+def test_an_interrupted_removal_for_another_store_stops_opening(project, no_cyoda):
+    p = Project(project)
+    try:
+        svc = p.open()
+        ended_run(svc)
+        removal.write_journal(p.arf, prepared(svc, "toy-pack"), "cyoda")
+    finally:
+        p.close()
+    before = log_of(project)
+    with pytest.raises(StoreUnavailable, match="cyoda"):
+        Project(project).open()
+    assert log_of(project) == before and (project / "packs" / "toy-pack").is_dir()
+
+
+def test_a_journal_that_cannot_be_read_stops_opening(project, no_cyoda):
+    p = Project(project)
+    try:
+        p.open()
+    finally:
+        p.close()
+    (project / ".arf" / "removal").mkdir()
+    (project / ".arf" / "removal" / "journal.json").write_text("{not json")
+    with pytest.raises(StoreUnavailable, match="removal"):
+        Project(project).open()

@@ -18,9 +18,10 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from . import figures
+from . import figures, removal
+from .holdings import artifact_hashes
 from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
 from .crosscheck import cross_check
@@ -42,6 +43,10 @@ REFEREE_ARTIFACT_KINDS = ("candidate", "check_output")
 # and the trace and reproduction of a defect filed against it.
 WORKER_ARTIFACT_KINDS = ("candidate", "check_output", "self_check_output", "blocker",
                          "defect_trace", "reproduce_output")
+
+# Why a call on a closed service is refused.
+CLOSED = ("the record this call reached has been closed and is opened again for the next call; "
+          "nothing was changed. Call again")
 
 RELATIONS = ("special_case", "weaker_claim", "generalization", "related_question")
 
@@ -73,6 +78,7 @@ def tool(*roles: str, changes: str | None = None) -> Callable:
                 role = getattr(actor, "role", None)
                 raise GuardError(f"{method.__name__} is not a tool for role {role!r}")
             with self._lock:
+                self._still_serving()
                 if changes is not None:
                     try:
                         named = signature.bind_partial(self, actor, *args, **kwargs).arguments
@@ -134,6 +140,25 @@ class LedgerService:
         self.project_dir = project_dir
         self.check_timeout = 600.0
         self._lock = threading.RLock()
+        self._closed = False
+
+    # ---- closing ------------------------------------------------------
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        """Hold the service: no call runs on it until the block ends, and a
+        call under way ends first. Not a tool."""
+        with self._lock:
+            yield
+
+    def close(self) -> None:
+        """Close the service for good: every later call is refused with
+        GuardError and changes nothing. The project closes it when the record
+        is replaced under it. Not a tool."""
+        with self._lock:
+            self._closed = True
+
+    def _still_serving(self) -> None:
+        _require(not self._closed, CLOSED)
 
     # ---- lookups ------------------------------------------------------
     def pack(self, name: str) -> Pack:
@@ -168,10 +193,11 @@ class LedgerService:
         change: the run it names, or the run of the attempt or branch target
         it names. None for a tool that changes no run's record, and when the
         arguments name no open run."""
-        argument = CHANGES.get(tool)
-        if argument is None or not isinstance(args.get(argument), str):
-            return None
         with self._lock:
+            self._still_serving()
+            argument = CHANGES.get(tool)
+            if argument is None or not isinstance(args.get(argument), str):
+                return None
             run = self._run_concerned(argument, args[argument])
         return run["id"] if run is not None and run["state"] == "open" else None
 
@@ -440,9 +466,46 @@ class LedgerService:
         return {"run_id": run_id, "final_score": score, **coverage, "final_best": best,
                 "decision_id": self._record_decision(actor, "end_run", decision, run_id, run_id)}
 
+    @tool("human_owner")
+    def set_hidden(self, actor: Actor, run_id: str, hidden: bool, decision: dict) -> dict:
+        """Hide an ended run from the case UI's views, or show it again. The
+        one change allowed on an ended run."""
+        _decision_given("set_hidden", decision)
+        _require(type(hidden) is bool, "hidden must be true or false")
+        run = self._get("Run", run_id)
+        _require(run["state"] == "ended", f"run {run_id} is open; end the run first, then hide it")
+        _require(not (hidden and run.get("hidden", False)), f"run {run_id} is already hidden")
+        _require(hidden or run.get("hidden", False), f"run {run_id} is not hidden")
+        self.ledger.update("Run", run_id, {"hidden": hidden}, actor)
+        return {"run_id": run_id, "hidden": hidden,
+                "decision_id": self._record_decision(
+                    actor, "hide_run" if hidden else "show_run", decision, run_id, run_id)}
+
+    @tool("coordinator", "human_owner")
+    def removal_plan(self, actor: Actor, pack: str) -> dict:
+        """What removing `pack` from the project would take, and the reasons
+        it would be refused now (see arf.removal.plan)."""
+        return removal.plan(self.ledger, self.project_dir, pack)
+
+    @tool("human_owner")
+    def remove_pack(self, actor: Actor, pack: str, also: list[str],
+                    decision: dict) -> removal.Removal:
+        """The removal of `pack`, with the candidate working directories
+        `also` the owner confirmed, prepared in full; the owner's decision is
+        recorded in its event, not in a Decision record, which would go with
+        the pack. Nothing changes: the project carries the removal out."""
+        _decision_given("remove_pack", decision)
+        _require(isinstance(also, list) and all(isinstance(entry, str) for entry in also),
+                 "also is a list of the candidate working directories' paths")
+        given = {key: decision[key] for key in ("question", "answer", "shown", "options")
+                 if key in decision}
+        return removal.prepare(self.ledger, self.project_dir, pack, also, given, actor,
+                               self.clock)
+
     def open_runs(self) -> list[dict]:
         """The runs the owner has not ended. Not a tool."""
         with self._lock:
+            self._still_serving()
             return [{"id": r["id"], "pack": r["pack"], "tier": r["tier"], "mode": r["mode"]}
                     for r in self.ledger.query("Run") if r["state"] == "open"]
 
@@ -671,6 +734,7 @@ class LedgerService:
         An expired attempt takes no candidate. Not a tool: the entry point that
         serves the tools calls it."""
         with self._lock:
+            self._still_serving()
             now = self.clock()
             due = [a["id"] for a in self.ledger.query("Attempt", state="open")
                    if a.get("expires_at") is not None and a["expires_at"] <= now]
@@ -1056,6 +1120,7 @@ class LedgerService:
     # ---- service internals --------------------------------------------
     def log_message(self, run_id: str, sender: str, recipient: str, content: bytes) -> str:
         with self._lock:
+            self._still_serving()
             digest = self.ledger.put_artifact(content)
             return self.ledger.create("Message", {
                 "run_id": run_id, "sender": sender, "recipient": recipient,
@@ -1067,6 +1132,7 @@ class LedgerService:
         """Record usage read from a transcript: the tokens of the API messages
         `message_ids`, which the record names so that none is counted again."""
         with self._lock:
+            self._still_serving()
             return self.ledger.create("Usage", {
                 "run_id": run_id, "agent_id": agent_id, "role": role, "tokens": tokens,
                 "wall_clock_s": wall_clock_s, "attempt_id": attempt_id,
@@ -1074,16 +1140,20 @@ class LedgerService:
 
     def counted_messages(self, transcript: str, run_id: str | None = None) -> set[str]:
         """The IDs of the transcript's messages whose usage is recorded: in
-        any run, or in `run_id` when it is given."""
+        any run, or in `run_id` when it is given. Without `run_id` the answer
+        also holds the messages that removed packs had counted."""
         filters = {"transcript": transcript} if run_id is None else {
             "transcript": transcript, "run_id": run_id}
         with self._lock:
-            return {message for usage in self.ledger.query("Usage", **filters)
-                    for message in usage.get("message_ids") or ()}
+            self._still_serving()
+            counted = {message for usage in self.ledger.query("Usage", **filters)
+                       for message in usage.get("message_ids") or ()}
+            return counted | self.ledger.counted(transcript) if run_id is None else counted
 
     def run_is_open(self, run_id: str) -> bool:
         """Whether `run_id` names a run the owner has not ended. Not a tool."""
         with self._lock:
+            self._still_serving()
             try:
                 return self.ledger.get("Run", run_id)["state"] == "open"
             except KeyError:
@@ -1102,7 +1172,7 @@ class LedgerService:
         events = self.ledger.export()
         records = self._records_of(run)
         hashes = sorted({sha for kind, rows in records.items() for row in rows
-                         for sha in _artifact_hashes(kind, row)})
+                         for sha in artifact_hashes(kind, row)})
         packs = {(run["pack"], run["pack_hash"])} | {
             (c["pack"], c["pack_hash"]) for c in records["CheckRun"]}
         dest = Path(dest)
@@ -1170,28 +1240,6 @@ class LedgerService:
             records[kind] = [r for r in self.ledger.query(kind)
                              if r["attempt_id"] in attempt_ids]
         return records
-
-
-# The fields of each kind of record that name an artifact by its hash.
-ARTIFACT_FIELDS = {
-    "Target": ("checker_hash",),
-    "Artifact": ("sha256", "candidate_sha256"),
-    "CheckRun": ("candidate_sha256", "checker_hash", "output_sha256"),
-    "Review": ("candidate_sha256", "evidence_artifact"),
-    "Defect": ("minimal_trace", "failing_candidate", "reproduce_output"),
-    "CheckerDraft": ("sha256",),
-    "Checker": ("sha256",),
-    "Message": ("content_sha256",),
-}
-
-
-def _artifact_hashes(kind: str, record: Mapping[str, Any]) -> list[str]:
-    """The hashes of the artifacts `record` names, its branch definition's
-    files among them."""
-    named = [record.get(field) for field in ARTIFACT_FIELDS.get(kind, ())]
-    if kind == "Target":
-        named += list((record.get("definition_files") or {}).values())
-    return [sha for sha in named if isinstance(sha, str) and sha]
 
 
 def _replace_directory(new: Path, dest: Path) -> None:

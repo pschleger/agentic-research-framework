@@ -69,6 +69,24 @@ def test_cases_lists_the_running_and_the_completed_case(ui):
     assert [c["id"] for c in cases["completed"]] == [ui.runs["ended"]]
 
 
+def test_the_record_epoch_is_told_with_the_project_and_the_events(ui):
+    status, _, body = ui("/api/project")
+    epoch = as_json(body)["record_epoch"]
+    assert status == 200 and isinstance(epoch, int)
+    assert as_json(ui("/api/events")[2])["record_epoch"] == epoch
+
+
+def test_the_record_epoch_changes_when_the_record_is_rewritten(ui):
+    log = ui.root / ".arf" / "ledger" / "events.jsonl"
+    epoch = as_json(ui("/api/project")[2])["record_epoch"]
+    lines = log.read_bytes().splitlines(keepends=True)
+    log.write_bytes(b"".join(lines[:6]))
+    ui.project._read_at = None  # the refresh is due
+    page = as_json(ui("/api/events")[2])
+    assert page["last_seq"] == 6 and page["record_epoch"] != epoch
+    assert as_json(ui("/api/project")[2])["record_epoch"] == page["record_epoch"]
+
+
 def test_the_project_is_described(ui):
     status, _, body = ui("/api/project")
     assert status == 200 and as_json(body)["name"] == ui.root.name
@@ -441,3 +459,29 @@ def test_main_closes_the_project_anyway_when_the_lock_is_not_freed(demo, monkeyp
     monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", interrupt)
     assert server.main(["--project", str(root), "--no-open"]) == 0
     assert len(watch.closed) == 1 and served.httpd.lock.locked()
+
+
+def test_events_name_their_runs_and_take_skip_hidden(ui):
+    status, _, body = ui("/api/events?skip_hidden=1")
+    assert status == 200 and isinstance(as_json(body)["runs"], dict)
+    assert ui("/api/events?skip_hidden=0")[0] == 200
+    status, _, body = ui("/api/events?skip_hidden=maybe")
+    assert status == 400 and "skip_hidden" in as_json(body)["error"]
+    assert ui("/api/events?skip_hidden=2")[0] == 400
+
+
+def test_statistics_take_hidden(ui):
+    for path in ("/api/statistics", "/api/statistics?hidden=1", "/api/statistics?hidden=0"):
+        status, _, body = ui(path)
+        assert status == 200
+        assert set(as_json(body)) == {"packs", "total", "roles", "hidden"}
+    status, _, body = ui("/api/statistics?hidden=2")
+    assert status == 400 and "hidden" in as_json(body)["error"]
+
+
+def test_instance_answers_the_project_and_its_packs(ui):
+    status, _, body = ui("/api/instance")
+    assert status == 200
+    answer = as_json(body)
+    assert set(answer) == {"project", "packs"} and answer["packs"]
+    assert ui("/api/instance", method="POST")[0] == 405

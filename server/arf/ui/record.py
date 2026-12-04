@@ -18,7 +18,7 @@ from arf.ledger import ChainError, GuardError
 from arf.ledger.eventstore import event_hash
 from arf.replay import ExportLedger
 
-REFUSED = (GuardError, KeyError, ValueError, TypeError)
+REFUSED = (GuardError, KeyError, ValueError, TypeError, IndexError)
 
 
 def file_events(arf: Path, after: int = 0) -> list[dict[str, Any]]:

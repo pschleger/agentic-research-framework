@@ -108,6 +108,14 @@ class Ledger(Protocol):
     def mark_reproduced(self, defect_id: str, actor: Actor) -> None:
         """Mark a Defect reproduced (service only)."""
 
+    def pack_removed(self, pack: str, removed: dict[str, Any], decision: dict[str, Any],
+                     counter: int, counted: dict[str, list[str]], actor: Actor) -> None:
+        """Record the owner's removal of a pack; no record changes. IDs stay
+        above `counter` and `counted` message IDs stay counted."""
+
+    def counted(self, transcript: str) -> set[str]:
+        """The message IDs of `transcript` that removal events kept as counted."""
+
     def export(self) -> Iterable[dict[str, Any]]:
         """Yield every event in order. Replaying them must rebuild the same state."""
 

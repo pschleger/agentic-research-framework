@@ -10,7 +10,7 @@ from arf.ui import case
 from arf.ui.record import Record
 from helpers import (COORD, OWNER, W1, Clock, claimed, decided, even_drafts, frozen_run, open_branch,
                      review_run, submitted, toy_run)
-from make_demo import verified_run
+from make_demo import hidden_run, verified_run
 
 
 def record_of(svc):
@@ -390,7 +390,7 @@ def test_events_are_paged(svc):
     assert [e["seq"] for e in case.events(rec, after=rec.last_seq - 2)["events"]] == [
         rec.last_seq - 1, rec.last_seq]
     assert case.events(rec, after=rec.last_seq) == {"events": [], "last_seq": rec.last_seq,
-                                                    "more": False}
+                                                    "more": False, "runs": {}}
 
 
 def test_a_page_ends_at_the_oldest_event(svc):
@@ -399,7 +399,7 @@ def test_a_page_ends_at_the_oldest_event(svc):
     last = case.events(rec, before=4, limit=10)
     assert [e["seq"] for e in last["events"]] == [3, 2, 1] and last["more"] is False
     assert case.events(rec, before=1) == {"events": [], "last_seq": rec.last_seq,
-                                          "more": False}
+                                          "more": False, "runs": {}}
 
 
 def test_events_are_never_unbounded(svc):
@@ -508,3 +508,62 @@ def test_the_case_does_not_change_the_record(svc):
     before = copy.deepcopy(rec.events)
     case.case(rec, run_id, svc._run_pack(rec.ledger.get("Run", run_id)), svc.ledger.get_artifact)
     assert rec.events == before
+
+
+def _two_runs(svc):
+    first, _ = verified_run(svc)
+    second, _ = verified_run(svc)
+    return first, second
+
+
+def test_events_name_the_runs_they_belong_to(svc):
+    first, second = _two_runs(svc)
+    page = case.events(record_of(svc))
+    assert page["events"]
+    assert all(str(e["seq"]) in page["runs"] for e in page["events"])
+    target = svc.ledger.get("Run", first)["scoring_target_id"]
+    create = next(e for e in page["events"] if e["kind"] == "Target" and e["id"] == target)
+    assert page["runs"][str(create["seq"])] == sorted([first, second])
+    run_create = next(e for e in page["events"] if e["kind"] == "Run" and e["id"] == first)
+    assert page["runs"][str(run_create["seq"])] == [first]
+
+
+def test_skip_hidden_leaves_out_events_of_hidden_runs_only(svc):
+    shown, _ = verified_run(svc)
+    hidden = hidden_run(svc)
+    orphan = svc.ledger.create("Decision", {  # a record of no case
+        "run_id": None, "action": "freeze_checker", "question": "q", "answer": "a",
+        "subject": "nothing-000001"}, OWNER)
+    page = case.events(record_of(svc), skip_hidden=True, limit=10000)
+    full = case.events(record_of(svc), limit=10000)
+    assert len(page["events"]) < len(full["events"])
+    for e in page["events"]:
+        runs = page["runs"][str(e["seq"])]
+        assert not runs or shown in runs or hidden not in runs
+        assert runs != [hidden]
+    assert [e["id"] for e in page["events"] if page["runs"][str(e["seq"])] == []] == [orphan]
+    assert any(e["kind"] == "Target" and len(page["runs"][str(e["seq"])]) == 2 for e in page["events"])
+    assert not any(e["kind"] == "Run" and e["id"] == hidden for e in page["events"])
+
+
+def test_skip_hidden_pages_like_the_run_filter(svc):
+    verified_run(svc)
+    hidden_run(svc)
+    record = record_of(svc)
+    everything = case.events(record, skip_hidden=True, limit=10000)["events"]
+    assert len(everything) > 4
+    seen, before, page = [], None, None
+    while True:
+        page = case.events(record, before=before, limit=2, skip_hidden=True)
+        seen += [e["seq"] for e in page["events"]]
+        if not page["more"]:
+            break
+        assert len(page["events"]) == 2
+        before = page["events"][-1]["seq"]
+    assert seen == [e["seq"] for e in everything]
+
+
+def test_skip_hidden_with_run_id_of_a_hidden_run_returns_its_events(svc):
+    hidden = hidden_run(svc)
+    page = case.events(record_of(svc), run_id=hidden, skip_hidden=True)
+    assert page["events"] and all(hidden in page["runs"][str(e["seq"])] for e in page["events"])

@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 
 from arf.cyoda.ledger import CyodaLedger
-from arf.ledger import ChainError, FileLedger
+from arf.ledger import ChainError, FileLedger, GuardError
 from arf.ledger.eventstore import event_hash
 from arf.project import Project
-from arf.replay import ExportRefused, main, replay
+from arf.replay import ExportRefused, load_export, main, replay
 from arf.service import LedgerService
 
 from helpers import (COORD, OWNER, W1, W2, W3, decided, even_drafts, freeze_toy, frozen_run,
@@ -89,6 +89,20 @@ def shown(verdict, score):
     return verdict if score is None else f"{verdict} (score {score})"
 
 
+def test_an_export_with_a_removal_event_loads(project, tmp_path):
+    svc = project.open()
+    run_id = recorded_run(svc)
+    svc.ledger.pack_removed("gone", {"runs": [], "targets": [], "events": 0, "records": {}},
+                            decided("remove the pack"), 900, {"t": ["m"]}, OWNER)
+    dest = tmp_path / "export"
+    svc.export(COORD, run_id, dest)
+    loaded = load_export(dest)
+    assert loaded.ledger.export() == svc.ledger.export()
+    assert loaded.ledger.export()[-1]["op"] == "remove_pack"
+    with pytest.raises(GuardError):
+        loaded.ledger.pack_removed("x", {}, {}, 0, {}, OWNER)
+
+
 def test_every_check_is_reproduced(exported, project, capsys):
     results = replay(exported)
     assert outcomes(results) == ["reproduced"] * 4
@@ -140,6 +154,15 @@ def test_header_names_an_ended_run_with_its_score(project, tmp_path, capsys):
     assert capsys.readouterr().out.splitlines()[0] == (
         f"Run {run_id}, pack toy-pack, tier smoke: ended, final score 6 covering 1 of 2 "
         "instances")
+
+
+def test_a_hidden_run_replays_as_hidden(project, tmp_path):
+    svc = project.open()
+    run_id = recorded_run(svc)
+    svc.end_run(OWNER, run_id, decided("end the run"))
+    svc.set_hidden(OWNER, run_id, True, decided("hide the run"))
+    svc.export(COORD, run_id, tmp_path / "export")
+    assert load_export(tmp_path / "export").run["hidden"] is True
 
 
 def test_run_without_checks_says_so(project, tmp_path, capsys):

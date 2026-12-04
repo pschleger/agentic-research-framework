@@ -64,6 +64,17 @@ def best_of(ledger, run: dict, pack: Pack | None) -> dict[str, dict]:
     return figures.best(ledger, run, pack) if pack else {}
 
 
+def run_moment(event: dict) -> str | None:
+    """What an event on a Run marks in its life: "created", "ended", or None."""
+    if event["kind"] != "Run":
+        return None
+    if event["op"] == "create":
+        return "created"
+    if event["op"] == "update" and event.get("data", {}).get("state") == "ended":
+        return "ended"
+    return None
+
+
 def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
     """One case as the overview shows it."""
     ledger = record.ledger
@@ -72,9 +83,10 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
     for event in record.events:
         if event["kind"] != "Run" or event["id"] != run["id"]:
             continue
-        if event["op"] == "create":
+        moment = run_moment(event)
+        if moment == "created":
             created = event["at"]
-        elif event["op"] == "update" and event.get("data", {}).get("state") == "ended":
+        elif moment == "ended":
             ended_at = event["at"]
     attempts = ledger.query("Attempt", run_id=run["id"])
     counts = {s: sum(1 for a in attempts if a["state"] == s) for s in ATTEMPT_STATES}
@@ -87,9 +99,7 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
         covered, instances = reach["covered"], reach["instances"]
     else:
         score = covered = instances = None
-    by_role = figures.usage(ledger, run["id"])["tokens"]
-    # No count without a usage record: nothing recorded is not zero tokens.
-    tokens = sum(sum(by_type.values()) for by_type in by_role.values()) if by_role else None
+    tokens = figures.total_tokens(figures.usage(ledger, run["id"]))
     return {
         "id": run["id"], "pack": run["pack"], "tier": run["tier"], "mode": run["mode"],
         "state": run["state"], "started_at": created, "ended_at": ended_at,
@@ -104,6 +114,7 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
         "defects": sum(len(ledger.query("Defect", attempt_id=a["id"])) for a in attempts),
         "ready": ready(ledger, run, best),
         "pack_missing": pack is None,
+        "hidden": run.get("hidden") is True,  # a record without the field is not hidden
     }
 
 

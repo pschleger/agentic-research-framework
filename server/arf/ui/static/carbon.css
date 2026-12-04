@@ -188,6 +188,18 @@ a.fig:focus-visible { outline-offset: 4px; }
   transition: background-color var(--quick); }
 .select select:hover { background: var(--layer-hover); }
 .select .icon { position: absolute; right: 12px; pointer-events: none; }
+/* The controls at the right of a section head, and the checkbox among them:
+   a native box in primary ink with its label, 32 px high like the select. The
+   pair shows its focus as one, as a card or a row does. */
+.controls { display: flex; align-items: center; gap: 16px; }
+.check { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; }
+.check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--text-primary);
+  cursor: pointer; }
+.check label { cursor: pointer; }
+@supports selector(:has(a)) {
+  .check:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .check input:focus-visible { outline: none; }
+}
 
 /* ---- data tables ---- */
 .table-wrap { overflow-x: auto; }
@@ -200,9 +212,13 @@ th[aria-sort] { padding: 0; }
 td { padding: 14px 16px 13px; border-bottom: 1px solid var(--border-subtle); vertical-align: top; }
 tbody tr { transition: background-color var(--quick); }
 td.num, th.num { text-align: right; }
-td.num { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; word-spacing: -.25em; }
+/* Mono figure: a numeric cell, or a size or count set among words in a cell. */
+td.num, .mono-figure { font: 400 14px/20px var(--mono); letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; word-spacing: -.25em; }
 td .meta { margin-top: 2px; }
 td .ids { white-space: nowrap; }
+/* A tag beside the case's name or ID keeps to the cell's 20 px line, so the
+   row keeps its height. */
+.row-link + .tag, td .id + .tag { margin: -2px 0 -2px 8px; vertical-align: top; }
 td.num .meta { font-family: var(--sans); word-spacing: 0; }
 td .attempts { min-width: 168px; margin-top: 4px; }
 time { white-space: nowrap; }
@@ -282,6 +298,10 @@ tr.selected { background: var(--layer-selected); outline: 1px solid var(--border
 tr.selected.opens:hover { background: var(--layer-accent-hover); }
 tr.dead { background: var(--background); }
 tr.ready { background: var(--wait-fill); }
+/* A total row names itself in Body strong; its figures stay Mono figure. It is
+   set off from the rows it sums by 8 px of ground, as a later group is. */
+tr.total > td { border-top: 8px solid var(--background); }
+tr.total > td:first-child { font-weight: 600; }
 tr.at, tr.at.opens:hover { background: var(--highlight); }
 /* On a tinted row the link takes its darker blue, which keeps 4.5:1. */
 tr.selected a, tr.ready a, tr.at a, tr.opens:hover a, tr.opens:hover .ghost { color: var(--link-hover); }
@@ -304,6 +324,35 @@ table.events td { padding: 6px 16px 5px; }
 table.events td.tight, table.events th.tight { width: 32px; padding: 0; }
 table.events .toggle { width: 32px; height: 31px; }
 table.events tr.detail > td { padding: 0 16px 16px 32px; }
+/* Across cases the columns are fixed, so they stand where they stood whatever
+   the rows shown hold: the seq, the time and the record keep to one line, the
+   actor and the operation wrap where a name is longer than their share, and
+   the cases take the width left, wrapping where an event names several. */
+table.events.across { table-layout: fixed; }
+table.events.across th.seq { width: 80px; }
+table.events.across th.time { width: 168px; }
+table.events.across th.actor, table.events.across th.op { width: 22%; }
+table.events.across th.record { width: 184px; }
+table.events.across tr.opens > td { white-space: nowrap; }
+table.events.across tr.opens > td.actor,
+table.events.across tr.opens > td.op { white-space: normal; overflow-wrap: anywhere; }
+table.events.across tr.opens > td.cases { white-space: normal; }
+
+/* ---- instance: the project's facts in Carbon's short row, a line under a
+   table, and what an opened pack says under its cases ---- */
+#project-table { max-width: 72ch; }
+#project-table th { height: 32px; }
+#project-table td { padding: 6px 16px 5px; }
+/* Each row is headed by what it gives, a Body cell on the layer like the
+   value beside it. */
+#project-table tbody th { padding: 6px 16px 5px; border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top; background: var(--layer); font: 400 14px/20px var(--sans); letter-spacing: .16px; }
+.table-wrap + .about { margin: 16px 0 0; }
+.held { margin-top: 8px; max-width: 96ch; color: var(--text-secondary); }
+.held .mono { white-space: nowrap; }
+/* A state's tag in the inner table keeps to the cell's 20 px line, so the
+   row keeps its short height. */
+#packs-table table.inner td > .tag:only-child { margin: -2px 0; vertical-align: top; }
 
 /* ---- evidence: the claim with its candidate, and the chain that backs it ---- */
 .two { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }

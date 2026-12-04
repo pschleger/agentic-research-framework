@@ -1,14 +1,19 @@
 // The overview: the project's running cases as cards, marked when an owner
 // decision is the next step, and its completed cases as a table that filters
-// by pack and sorts by end time or score.
+// by pack and sorts by end time or score. Hidden cases are left out unless
+// the switch shows them.
 
 import { DASH, el, figure, icon, moment, number, seconds, strip, table, tag, tokens,
          duration, when } from "./dom.js";
+import { hiddenSwitch, hiddenTag, showHidden } from "./hidden.js";
 
-// The completed table's choices, kept across re-renders.
+// The completed table's choices, kept across re-renders. The pack chosen is
+// the address's (`/?pack=<name>`) when the overview is arrived at, and the
+// address follows the owner's choice of pack.
 const choice = { pack: null, key: "ended", reversed: false };
 
-export function render(root, cases, project) {
+export function render(root, cases, project, arrived) {
+  if (arrived) choice.pack = new URLSearchParams(location.search).get("pack");
   const { running, completed } = cases;
   root.append(el("header", { class: "page-head" },
     el("h1", {}, project.name),
@@ -25,24 +30,37 @@ export function render(root, cases, project) {
                       " in a Claude Code session. Its case appears here once the run is recorded."));
     return;
   }
-  root.append(el("p", { class: "lede" }, lede(running, completed)));
+  const said = el("p", { class: "lede" });
+  const say = () => said.replaceChildren(lede(running, completed));
+  say();
+  root.append(said);
   root.append(el("section", { "aria-labelledby": "running" },
     heading("running", "Running", running.length),
     running.length
       ? el("div", { class: "cards" }, running.map(card))
       : el("p", { class: "none" }, "No case is running.")));
-  root.append(completedSection(completed));
+  root.append(completedSection(completed, say));
+}
+
+// The completed cases the overview shows: hidden ones only with the switch on.
+function shownOf(completed) {
+  return showHidden() ? completed : completed.filter((c) => !c.hidden);
 }
 
 function empty(title, ...sentence) {
   return el("div", { class: "empty" }, el("h2", {}, title), el("p", {}, sentence));
 }
 
+// The opening sentence. Where every completed case is hidden, it says how
+// many; otherwise the Completed section's switch tells of them.
 function lede(running, completed) {
   const ready = running.filter((c) => c.ready.length).length;
   const waiting = ready ? `, ${ready} ready for your decision` : "";
   const now = running.length ? `${running.length} running${waiting}.` : "None running.";
-  return `${now} ${completed.length || "None"} completed.`;
+  const shown = shownOf(completed).length;
+  const hidden = completed.length - shown;
+  const done = shown ? `${shown} completed.` : hidden ? `None completed (${hidden} hidden).` : "None completed.";
+  return `${now} ${done}`;
 }
 
 function heading(id, text, count) {
@@ -133,6 +151,7 @@ function row(c, named) {
     href: href(c),
     cells: [
       [el("a", { href: href(c), class: "row-link" }, c.pack),
+       c.hidden ? hiddenTag() : null,
        el("div", { class: "meta ids" }, el("span", { class: "mono" }, c.id),
           ` · tier ${c.tier} · ${c.mode} mode`),
        c.pack_missing ? el("div", { class: "meta" }, missingPack(c)) : null],
@@ -148,12 +167,16 @@ function row(c, named) {
   };
 }
 
-function completedSection(completed) {
+// The completed table under its head. `toggled` is called when the switch
+// for hidden cases changes what is shown.
+function completedSection(completed, toggled) {
   const section = el("section", { "aria-labelledby": "completed" });
+  const hidden = completed.filter((c) => c.hidden).length;
   const draw = () => {
-    const packs = [...new Set(completed.map((c) => c.pack))].sort();
+    const visible = shownOf(completed);
+    const packs = [...new Set(visible.map((c) => c.pack))].sort();
     if (!packs.includes(choice.pack)) choice.pack = null;
-    const shown = completed.filter((c) => choice.pack === null || c.pack === choice.pack)
+    const shown = visible.filter((c) => choice.pack === null || c.pack === choice.pack)
       .sort(choice.key === "score" ? byScore : byEnd);
     if (choice.reversed) shown.reverse();
     const sortBy = (key) => () => {
@@ -175,13 +198,18 @@ function completedSection(completed) {
         sort: choice.key !== "ended" ? "none" : choice.reversed ? "ascending" : "descending" },
     ];
     const focused = section.contains(document.activeElement) ? document.activeElement.id : null;
+    let body = el("p", { class: "none" }, "No case has ended yet.");
+    if (visible.length) body = table(columns, shown.map((c) => row(c, named)), "Completed cases");
+    else if (hidden) body = el("p", { class: "none" }, `No case to show. ${hidden} hidden.`);
     section.replaceChildren(
       el("div", { class: "section-head" },
         heading("completed", "Completed", shown.length),
-        completed.length ? packFilter(packs, draw) : null),
-      completed.length
-        ? table(columns, shown.map((c) => row(c, named)), "Completed cases")
-        : el("p", { class: "none" }, "No case has ended yet."));
+        hidden || visible.length
+          ? el("div", { class: "controls" },
+               hidden ? hiddenSwitch(() => { draw(); toggled(); }) : null,
+               visible.length ? packFilter(packs, draw) : null)
+          : null),
+      body);
     if (focused) section.querySelector(`#${focused}`)?.focus();
   };
   draw();
@@ -194,6 +222,10 @@ function packFilter(packs, draw) {
     packs.map((p) => el("option", { value: p, selected: choice.pack === p }, p)));
   select.addEventListener("change", () => {
     choice.pack = select.value || null;
+    const query = choice.pack === null ? "" : `?pack=${encodeURIComponent(choice.pack)}`;
+    history.replaceState(history.state, "", location.pathname + query);
+    // The shell learns the address the view now stands at.
+    document.dispatchEvent(new Event("arf-ui:replaced"));
     draw();
   });
   return el("div", { class: "field" },

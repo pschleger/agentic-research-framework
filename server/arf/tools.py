@@ -1,5 +1,9 @@
 """The ledger's tools: one per service tool, plus `status`.
 
+`remove_pack` is prepared by the service and carried out by the server,
+which holds the project, both under one hold of the record; called without
+the server, it is refused.
+
 Each tool's input schema lists its arguments and allows no others, so no
 argument can say who is calling. Content the service takes as bytes is given
 as a `path` to a file or as `text`; a tool returns the bytes of a stored
@@ -15,6 +19,7 @@ from typing import Any, Callable
 from .cyoda.ledger import CyodaLedger
 from .ledger import Actor, GuardError
 from .project import Project
+from .removal import Removal
 from .service import LedgerService, ask_the_owner
 
 # The plugin's agent types and the role each acts in.
@@ -25,7 +30,7 @@ ROLE_OF_AGENT_TYPE = {
 }
 # The tools that carry out a decision of the owner's.
 OWNER_TOOLS = frozenset({"start_run", "freeze_checker", "accept_result", "approve_branch",
-                         "set_mode", "end_run"})
+                         "set_mode", "end_run", "set_hidden", "remove_pack"})
 
 STRING = {"type": "string"}
 NUMBER = {"type": "number"}
@@ -50,8 +55,12 @@ _JSON_TYPES = {"string": str, "number": (int, float), "boolean": bool, "object":
 @dataclass(frozen=True)
 class CallContext:
     """What the server knows about a call beyond its arguments: the run the
-    calling session is attached to."""
+    calling session is attached to, and how the server prepares a removal
+    with a given function of the service and carries it out on the project,
+    returning the removal and the paths that remain."""
     attached_run: str | None = None
+    remove: Callable[[Callable[[LedgerService], Removal]],
+                     tuple[Removal, list[str]]] | None = None
 
 
 @dataclass(frozen=True)
@@ -180,6 +189,21 @@ def status_before_record(project: Project, actor: Actor) -> dict:
             "attached_run": None, "last_run": None, "open_runs": [], "packs": project.packs()}
 
 
+def _remove_pack(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
+    """Prepare the removal through the service and carry it out through the
+    server, under one hold of the record: the record without the pack, and
+    its files deleted."""
+    def prepare(service: LedgerService) -> Removal:
+        return service.remove_pack(actor, args["pack"], args["also"], args["decision"])
+    if context.remove is None:
+        prepare(svc)  # what the service refuses is refused first
+        raise GuardError("remove_pack is carried out by the ledger server, which holds the "
+                         "project; nothing was changed")
+    prepared, remaining = context.remove(prepare)
+    return {"pack": prepared.pack, "removed": prepared.summary, "remaining_paths": remaining,
+            "events": len(prepared.events)}
+
+
 def _export(svc: LedgerService, actor: Actor, args: dict, context: CallContext) -> dict:
     """Write the run's export into `<project>/runs/<run_id>/export/`."""
     run_id = args["run_id"]
@@ -215,10 +239,24 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
     ("end_run", "End a run, which fixes its score.",
      _schema({"run_id": STRING, "decision": DECISION}),
      lambda s, a, x, c: s.end_run(a, x["run_id"], x["decision"])),
+    ("set_hidden", "Hide an ended run from the case UI's views, or show it again.",
+     _schema({"run_id": STRING, "hidden": BOOLEAN, "decision": DECISION}),
+     lambda s, a, x, c: s.set_hidden(a, x["run_id"], x["hidden"], x["decision"])),
+    ("remove_pack", "Remove a pack from the project for good: its records and events from "
+                    "the ledger, its files and the confirmed working directories from disk.",
+     _schema({"pack": STRING,
+              "also": {**STRINGS, "description": "The candidate working directories the owner "
+                                                 "confirmed, each by its path as "
+                                                 "removal_plan lists it"},
+              "decision": DECISION}),
+     _remove_pack),
     # coordinator
     ("run_state", "Show a run's state, targets, attempts, best scores and score.",
      _schema({"run_id": STRING}),
      lambda s, a, x, c: s.run_state(a, x["run_id"])),
+    ("removal_plan", "Show what removing a pack would delete and what stands in its way.",
+     _schema({"pack": STRING}),
+     lambda s, a, x, c: s.removal_plan(a, x["pack"])),
     ("query", "Return the named fields of the ledger records of a kind that match the filters.",
      _schema({"kind": STRING, "fields": STRINGS}, {"filters": OBJECT}),
      lambda s, a, x, c: s.query(a, x["kind"], x["fields"], x.get("filters"))),

@@ -90,3 +90,19 @@ def test_failed_append_leaves_no_partial_bytes(tmp_path, monkeypatch):
     led.create("Target", {"pack": "toy", "version": 5, "role": "scoring",
                           "statement": "s", "baseline_rev": "b1"}, OWNER)
     assert [e["data"]["version"] for e in FileLedger(tmp_path / "l").export()] == [1, 2, 3, 5]
+
+
+def test_a_log_with_a_removal_event_verifies(tmp_path):
+    led = three_targets(tmp_path / "l")
+    led.pack_removed("toy", {"runs": [], "targets": [], "events": 0, "records": {}},
+                     {"question": "q", "answer": "a"}, 3, {"t": ["m"]}, OWNER)
+    events = led.export()
+    assert events[-1]["prev"] == event_hash(events[-2])
+    FileLedger(tmp_path / "audit").replay(events)
+    assert FileLedger(tmp_path / "l").export() == events
+    led.create("Target", {"pack": "toy", "version": 4, "role": "scoring",
+                          "statement": "s", "baseline_rev": "b1"}, OWNER)
+    events = led.export()
+    events[-2]["counted"] = {"t": ["other"]}
+    with pytest.raises(ChainError):
+        FileLedger(tmp_path / "audit2").replay(events)

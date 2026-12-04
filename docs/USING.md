@@ -65,7 +65,7 @@ The toy pack also holds a reference `checker.py`, which the framework's own test
 
 ## What you will be asked and why
 
-Six decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
+Eight decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
 
 - **Starting a run:** the pack, tier, mode and budget. The run checks against a copy of the pack as it is at that moment.
 - **Freezing a checker:** which of two independently written checkers judges every result on the target. Once frozen it cannot be changed for that target version, which is what makes its verdicts comparable.
@@ -73,6 +73,8 @@ Six decisions are yours. The coordinator puts each to you in plain language, wit
 - **Approving a branch target:** whether a related question found during the run may have its results accepted and reported, beside the run's score and never in it.
 - **Changing the mode:** how often the coordinator stops for you. It never changes what counts as verified.
 - **Ending the run:** the run's score is fixed at its best verified results, and nothing more can be done in the run.
+- **Hiding or showing an ended case:** whether the case appears in the case UI's views. See "Looking at cases in the browser".
+- **Removing a pack:** whether a finished pack is deleted from the project with everything it holds. See "Removing a pack".
 
 The modes are:
 
@@ -106,7 +108,7 @@ Everything a run records is in `.arf/` in the project: the ledger, every artifac
 
 Your messages in a session reach the ledger through `.arf/inbox.jsonl` while that session's ledger service runs. They are recorded from the moment the session starts or resumes a run; what you wrote in the session before that is passed over. If the ledger service restarts during a run, the messages you send before the coordinator's next step on the run are recorded with that step. The file is emptied as it is read, and when the last session's ledger service ends.
 
-One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended nothing more can be done in it, and it can still be reported on, exported and replayed.
+One Claude Code session works on a project's record at a time; a second session is told that another holds it. A run is open until you end it, and a later session can resume it: `/arf:run` offers to. Once a run has ended nothing more can be done in it, apart from hiding it from the case UI or showing it again, and it can still be reported on, exported and replayed.
 
 ## Looking at cases in the browser
 
@@ -118,9 +120,25 @@ uvx --from <checkout>/server arf-ui
 
 It prints the page's address, on `127.0.0.1` only, and opens it. `--project <directory>` names a project other than the current directory, `--port <number>` names the port, and `--no-open` leaves the browser alone. It runs until interrupted.
 
+The bar at the top of the page leads to four areas. **Cases** is the overview and the pages of the cases. The other three look across the project:
+
+- **Activity**: the record's events across cases, newest first, each naming its cases and opening to its full JSON, with a choice of one case.
+- **Statistics**: what each pack achieved and cost, with a row for all packs when there are several: cases, instances covered, results accepted, dead ends, defects, tokens, agent time and first and last activity; and the project's tokens by role, as a case's Cost section gives them. Scores are not added up across packs, since each pack defines its own.
+- **Instance**: what the project holds. The store and how far the record's chain is verified, with the size on disk of the record, the artifacts and the service's copies of the packs; then each pack with its cases, events, records and artifacts (and how many of those artifacts another pack shares), and the size on disk of its directory under `packs/` and of its cases' directories under `runs/`. A pack opens to its cases. A pack whose directory under `packs/` is missing is marked "Source missing". When the record is kept in Cyoda, the database keeps the history of everything it has held, so the record's size on disk only grows.
+
 It works with or without a session. Beside a running session it follows the record and shows new steps within a few seconds; alone, days later, it shows the cases as they were left. When the record is kept in Cyoda and no session runs, it starts the project's instance and stops it on exit; a session's instance it uses as it is and leaves running.
 
 The page only reads. Decisions are answered in the session. A running case is marked "Ready for your decision" when the record shows that the next step is yours: a verified result that is the best of its instance and not yet accepted, a target with a checker draft and no frozen checker, or a branch target not yet approved. The mark is read from the state of the record, not from a question, so a verified result you leave unaccepted stays marked until the run ends.
+
+A spike, or a run that went wrong, can clutter the overview. `/arf:hide-case <run id>` hides an ended case: it leaves the overview, Activity and Statistics of the case UI, and the "Show hidden cases" switch on those pages brings hidden cases back into view. Instance always lists hidden cases, marked "Hidden", since it shows what the project holds. `/arf:hide-case <run id> --show` shows a hidden case again. Only an ended run can be hidden. Nothing is deleted: a hidden case keeps its record, and can still be reported on, exported and replayed. Like your other decisions, the coordinator puts it to you and records your answer.
+
+## Removing a pack
+
+A pack whose work is finished, and whose result is published elsewhere, can be taken out of the project. `/arf:remove-pack <pack>` deletes the pack with everything it holds: its cases, the events and records of those cases, the artifact files that only this pack's records name, its directory under `packs/`, the framework's copy of it and its cases' directories under `runs/`. The Instance page shows what each pack holds; the plan the coordinator shows you says exactly what a removal would take. A pack with a case still open is not removed; end the case first.
+
+The coordinator shows you the plan before it asks: the cases, the number of events and records, the files and their sizes, and how many artifact files stay because a remaining record names them. It also lists directories that look like the pack's working directories, named after one of its cases or targets, and asks which of them to delete as well; one you do not name stays. You confirm by typing the pack's name, and your answer is recorded in the removal itself.
+
+A removal cannot be taken back. The record is rewritten without the pack's events, so reports and exports written earlier still replay on their own but no longer match the project's record, and an earlier export of another pack's case still holds this pack's events, since an export holds the whole log. When the record is kept in Cyoda, the pack's entities are deleted, but cyoda-go deletes logically: the instance's database keeps the history of what it held and does not shrink. A session attached to one of the pack's cases is attached to none afterwards, and the case UI reads the record again. A removal that is interrupted is completed the next time the project is opened. A path that could not be deleted is named for you to delete by hand.
 
 Scores are shown under the pack's own name for its score. Tokens are recorded when an agent stops, so a running agent's tokens appear then.
 

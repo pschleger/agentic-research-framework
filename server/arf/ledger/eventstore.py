@@ -45,6 +45,7 @@ UPDATABLE: dict[tuple[str, str], set[str]] = {
     ("Run", "final_score"): {"human_owner"},
     ("Run", "covered"): {"human_owner"},
     ("Run", "instances"): {"human_owner"},
+    ("Run", "hidden"): {"human_owner"},
     ("Attempt", "review_slots"): {"coordinator", "service"},
     ("Attempt", "claim"): {"worker"},
     ("Attempt", "notes"): {"worker"},
@@ -106,6 +107,7 @@ class EventLedger(abc.ABC):
         self._revisions: dict[str, list[dict[str, Any]]] = {}
         self._events: list[dict[str, Any]] = []
         self._counter = 0
+        self._counted: dict[str, set[str]] = {}  # transcript -> messages removal events kept
         self._replaying = False
         # The time of the event being replayed, which its operation logs again.
         self._replayed_at: str | None = None
@@ -171,6 +173,9 @@ class EventLedger(abc.ABC):
                     self.approve_target(e["id"], actor)
                 elif op == "mark_reproduced":
                     self.mark_reproduced(e["id"], actor)
+                elif op == "remove_pack":
+                    self.pack_removed(e["id"], e["removed"], e["decision"], e["counter"],
+                                      e["counted"], actor)
                 else:
                     raise ValueError(f"unknown op {op!r}")
         finally:
@@ -403,6 +408,38 @@ class EventLedger(abc.ABC):
         self._log("mark_reproduced", "Defect", defect_id, actor)
         defect["reproduced"] = True
 
+    @_operation
+    def pack_removed(self, pack: str, removed: dict[str, Any], decision: dict[str, Any],
+                     counter: int, counted: dict[str, list[str]], actor: Actor) -> None:
+        """Record that the owner removed `pack` and what went with it:
+        `removed` holds `runs` and `targets` (IDs), `events` (how many) and
+        `records` (a count per kind). The event changes no record. It keeps
+        the ID counter at `counter` or above, so no removed ID is issued
+        again, and `counted`, the IDs of the messages each transcript had
+        counted, so they are not counted again."""
+        if actor.role != "human_owner":
+            _refuse("only the human owner removes a pack")
+        if not (isinstance(pack, str) and pack):
+            _refuse("a removed pack is named by a non-empty string")
+        if not (isinstance(removed, dict) and isinstance(decision, dict)):
+            _refuse("a removal holds `removed` and `decision` as objects")
+        if not (isinstance(counter, int) and not isinstance(counter, bool) and counter >= 0):
+            _refuse("a removal's counter is an integer, zero or more")
+        if not (isinstance(counted, dict) and all(
+                isinstance(t, str) and isinstance(ids, list)
+                and all(isinstance(i, str) for i in ids) for t, ids in counted.items())):
+            _refuse("a removal's counted messages are lists of IDs by transcript")
+        self._log("remove_pack", "Pack", pack, actor, removed=removed, decision=decision,
+                  counter=counter, counted=counted)
+        self._counter = max(self._counter, counter)
+        for transcript, ids in counted.items():
+            self._counted.setdefault(transcript, set()).update(ids)
+
+    def counted(self, transcript: str) -> set[str]:
+        """The IDs of the transcript's messages that removal events kept as
+        counted."""
+        return set(self._counted.get(transcript, ()))
+
     # ---- reads --------------------------------------------------------
     def get(self, kind: str, entity_id: str, revision: int | None = None) -> dict[str, Any]:
         if kind == "Attempt" and revision is not None:
@@ -413,3 +450,18 @@ class EventLedger(abc.ABC):
     def query(self, kind: str, /, **filters: Any) -> list[dict[str, Any]]:
         return [copy.deepcopy(e) for e in self._entities[kind].values()
                 if all(e.get(k) == v for k, v in filters.items())]
+
+
+class MemoryLedger(EventLedger):
+    """A ledger over the given events that keeps new events in memory only."""
+
+    def __init__(self, events: Iterable[dict[str, Any]] = (),
+                 clock: Callable[[], float] = time.time) -> None:
+        self._given = list(events)
+        super().__init__(clock)
+
+    def _load_events(self) -> list[dict[str, Any]]:
+        return self._given
+
+    def _append_event(self, event: dict[str, Any]) -> None:
+        """Nothing is stored beyond the ledger's own list of events."""

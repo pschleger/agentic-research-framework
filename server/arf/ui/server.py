@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from arf.cyoda.client import CyodaError
-from arf.ui import case, views
+from arf.ui import areas, case, views
 from arf.ui.source import UiProject
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -157,6 +157,13 @@ class Handler(BaseHTTPRequestHandler):
                 return _json(views.project(project.status(), record))
             if path == "/api/cases":
                 return _json(views.cases(self._record(project), project.pack))
+            if path == "/api/statistics":
+                hidden = _number(query, "hidden", 0)
+                if hidden not in (0, 1):
+                    raise Refused(400, "hidden must be 0 or 1")
+                return _json(areas.statistics(self._record(project), project.pack, bool(hidden)))
+            if path == "/api/instance":
+                return _json(areas.instance(self._record(project), project))
             if path.startswith("/api/cases/"):
                 run_id = path[len("/api/cases/"):]
                 record = self._record(project)
@@ -169,7 +176,12 @@ class Handler(BaseHTTPRequestHandler):
                 after, before = _number(query, "after", 0), _number(query, "before")
                 limit = min(_number(query, "limit", EVENTS_LIMIT), EVENTS_LIMIT)
                 run_id = (query.get("run") or [None])[-1]
-                return _json(case.events(self._record(project), after, run_id, before, limit))
+                skip_hidden = _number(query, "skip_hidden", 0)
+                if skip_hidden not in (0, 1):
+                    raise Refused(400, "skip_hidden must be 0 or 1")
+                page = case.events(self._record(project), after, run_id, before, limit,
+                                   bool(skip_hidden))
+                return _json({**page, "record_epoch": project.record_epoch})
             if path.startswith("/api/artifacts/"):
                 return self._artifact(project, path[len("/api/artifacts/"):], query)
         raise Refused(404, f"there is nothing at {path}")

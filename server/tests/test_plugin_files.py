@@ -14,7 +14,7 @@ TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent.parent
 PLUGIN = REPO
 AGENTS = ("worker", "referee", "checker-author")
-SKILLS = ("run", "status", "pack", "report")
+SKILLS = ("run", "status", "pack", "report", "hide-case", "remove-pack")
 
 
 def front_matter(path: Path) -> dict[str, str]:
@@ -181,3 +181,62 @@ def test_the_run_skill_says_how_to_put_each_decision_to_the_owner():
 def test_the_guide_covers_reproducing_and_reporting():
     text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
     assert "arf-replay" in text and "/arf:report" in text
+
+
+def test_the_hide_case_skill_calls_set_hidden_with_the_owners_decision():
+    text = skill_text("hide-case")
+    assert "disable-model-invocation: true" in text
+    assert 'argument-hint: "<run id> [--show]"' in text
+    for phrase in ("`set_hidden`", "`query`", "--show", "decision"):
+        assert phrase in text, phrase
+
+
+def test_the_guide_covers_hiding_a_case():
+    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
+    assert "/arf:hide-case" in text and "Show hidden cases" in text
+
+
+def test_the_guide_says_what_each_area_of_the_case_ui_shows():
+    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
+    start = text.index("\n## Looking at cases in the browser\n")
+    section = text[start:text.index("\n## ", start + 1)]
+    for area in ("Activity", "Statistics", "Instance"):
+        assert f"**{area}**" in section, area
+
+
+def test_the_remove_pack_skill_calls_the_removal_tools_with_the_owners_decision():
+    text = skill_text("remove-pack")
+    assert "disable-model-invocation: true" in text
+    assert 'argument-hint: "<pack>"' in text
+    for phrase in ("`removal_plan`", "`remove_pack`", "`status`", "also", "decision",
+                   "cannot be taken back"):
+        assert phrase in text, phrase
+    assert "Do not call `run_state`" in text
+
+
+def test_the_remove_pack_skill_reports_what_the_answer_holds_and_takes_any_pack_name():
+    text = skill_text("remove-pack")
+    report = text[text.index("Report what was removed"):]
+    for phrase in ("`removed`", "`runs`", "`targets`", "`events`", "`records`", "`paths`",
+                   "`remaining_paths`"):
+        assert phrase in report, phrase
+    assert "`removal_plan` answers for any name" in text
+
+
+def test_the_guide_covers_removing_a_pack():
+    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
+    assert "/arf:remove-pack" in text
+
+
+def test_the_cyoda_document_says_the_service_deletes_entities_when_a_pack_is_removed():
+    text = (REPO / "docs" / "ledger-cyoda.md").read_text(encoding="utf-8")
+    assert "deletes" in text and "pack is removed" in text
+
+
+def test_the_counts_of_owner_decisions_match_the_owner_tools():
+    assert len(OWNER_TOOLS) == 8
+    for path in ("skills/run/SKILL.md", "docs/USING.md",
+                 "docs/superpowers/specs/2026-11-28-plugin-core-design.md"):
+        text = (REPO / path).read_text(encoding="utf-8")
+        assert re.search(r"\bEight decisions are\b", text), path
+        assert not re.search(r"\bseven\b", text, re.I), path

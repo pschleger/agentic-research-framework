@@ -29,6 +29,8 @@ TOOL_TABLE = {
     "start_run": {"human_owner"}, "freeze_checker": {"human_owner"},
     "accept_result": {"human_owner"}, "approve_branch": {"human_owner"},
     "set_mode": {"human_owner"}, "end_run": {"human_owner"},
+    "set_hidden": {"human_owner"}, "remove_pack": {"human_owner"},
+    "removal_plan": {"coordinator", "human_owner"},
     "open_output": {"coordinator", "human_owner", "worker", "referee"},
     "export": {"coordinator"}, "report": {"coordinator"},
 }
@@ -42,7 +44,7 @@ def test_tool_table_matches_the_service():
     # Everything else public takes no actor: lookups and the service's own writes.
     assert public - set(ENTITLED) == {"pack", "log_message", "record_usage",
                                       "counted_messages", "open_runs", "expire_due",
-                                      "run_is_open", "open_run_changed"}
+                                      "run_is_open", "open_run_changed", "held", "close"}
 
 
 # The main session's stamp and a stamp for each of the plugin's agent types.
@@ -65,7 +67,7 @@ def entitled(tool_name):
 
 # Values for the arguments that are not identifiers, and a value of each type.
 GIVEN = {"decision": decided(), "pack": "toy-pack", "tier": "smoke", "mode": "autonomous"}
-OF_TYPE = {"string": "x", "array": ["x"], "object": {}}
+OF_TYPE = {"string": "x", "array": ["x"], "object": {}, "boolean": True}
 
 
 def well_formed(spec):

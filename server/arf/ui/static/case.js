@@ -12,6 +12,8 @@ import { path } from "./case-path.js";
 import { decisions } from "./case-decisions.js";
 import { cost } from "./case-cost.js";
 import { record, older } from "./case-record.js";
+import { know } from "./events-table.js";
+import { hiddenTag } from "./hidden.js";
 
 const SECTIONS = [["result", "Result", result], ["evidence", "Evidence", evidence],
                   ["path", "Path", path], ["decisions", "Decisions", decisions],
@@ -30,7 +32,7 @@ let kept = { id: null };
 function choices(id) {
   if (kept.id !== id) {
     kept = { id, selected: null, grouping: "instance", timelines: new Set(), opened: new Set(),
-             events: new Map(), more: false, arrived: true, view: null };
+             events: new Map(), more: false, epoch: null, arrived: true, view: null };
   }
   return kept;
 }
@@ -42,18 +44,6 @@ function named(hash) {
   } catch {
     return "";
   }
-}
-
-// Take a page of the run's events into the events known. A page that does not
-// reach the events known replaces them, so the table never has a gap.
-function know(ui, page) {
-  const seqs = page.events.map((e) => e.seq);
-  const reaches = !ui.events.size || !page.more ||
-    Math.min(...seqs) <= Math.max(...ui.events.keys()) + 1;
-  if (!reaches) ui.events.clear();
-  const oldest = ui.events.size ? Math.min(...ui.events.keys()) : Infinity;
-  for (const e of page.events) ui.events.set(e.seq, e);
-  if (!seqs.length || Math.min(...seqs) <= oldest) ui.more = page.more;
 }
 
 // The attempt Evidence shows: the one chosen while it still has evidence,
@@ -91,8 +81,17 @@ function places(c, ui) {
 
 // ---- the page -----------------------------------------------------------------------
 
-export function render(root, c) {
+export function render(root, c, project, arrived) {
   const ui = choices(c.summary.id);
+  // Events loaded of a record since rewritten are dropped.
+  const rewritten = ui.epoch !== null && ui.epoch !== project.record_epoch ||
+    (ui.events.size > 0 && Math.max(...ui.events.keys()) > project.last_seq);
+  if (rewritten) {
+    ui.events.clear();
+    ui.more = false;
+    ui.opened.clear();
+  }
+  ui.epoch = project.record_epoch;
   know(ui, c.record.events);
   ui.selected = chosen(c, ui);
   const at = places(c, ui);
@@ -146,6 +145,7 @@ export function render(root, c) {
   const page = el("div", { class: "case" },
     el("a", { class: "crumb", href: "/" }, icon("arrow-left"), "Cases"),
     head(c),
+    c.summary.hidden ? hiddenLine(c.summary.id) : null,
     c.summary.pack_missing ? el("p", { class: "lede" }, MISSING_PACK) : null,
     tabs(c));
   for (const [id, , build] of SECTIONS) {
@@ -160,10 +160,12 @@ export function render(root, c) {
   });
   root.append(page);
   ui.view = view;
-  const arrived = ui.arrived;
+  // Come to (the case's first render, or the shell's arrival at its address),
+  // the page goes to the place the address names.
+  const come = ui.arrived || arrived;
   ui.arrived = false;
   requestAnimationFrame(() => {
-    if (arrived && location.hash) reveal(view, location.hash);
+    if (come && location.hash) reveal(view, location.hash);
     mark();
   });
 }
@@ -180,7 +182,7 @@ function head(c) {
       el("p", { class: "sub" }, el("span", { class: "mono" }, s.id),
          ` · tier ${s.tier} · ${s.mode} mode · ${reviews}`),
       el("div", { class: "tags" }, tag(ended ? "ended" : "running"),
-         s.ready.length ? tag("ready") : null),
+         s.hidden ? hiddenTag() : null, s.ready.length ? tag("ready") : null),
       strip(s.attempt_states, true)),
     el("div", { class: "figs" },
       figure(number(s.score), (ended ? "final score" : "score so far") + named, "#result"),
@@ -188,6 +190,12 @@ function head(c) {
              "instances covered", "#result"),
       figure(span, ended ? "from start to end" : "since the start", "#cost"),
       figure(tokens(s.tokens), "tokens", "#cost")));
+}
+
+// What a hidden case's page says under its header: the way to show it again.
+function hiddenLine(id) {
+  return el("p", { class: "lede" }, "This case is hidden from the overview. ",
+            el("code", {}, `/arf:hide-case ${id} --show`), " in a session shows it again.");
 }
 
 function tabs(c) {

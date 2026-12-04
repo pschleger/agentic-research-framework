@@ -139,13 +139,13 @@ Text a participant wrote (claims, briefs, routes, blockers, root causes, questio
 
 Every record ID on the page links to where that record is shown.
 
-## 9. Navigation and later areas
+## 9. Navigation and the other areas
 
-The top bar holds Cases, Activity, Statistics and Instance, and the instance's status with the last `seq`. In this piece the last three open a page that names what the area will hold:
+The top bar holds Cases, Activity, Statistics and Instance, and the instance's status with the last `seq`. The three areas after Cases look across the project's cases; they are designed in [`2026-12-02-ui-areas-hide-remove-design.md`](2026-12-02-ui-areas-hide-remove-design.md):
 
-- **Activity:** the event stream across runs, filterable by run, agent, role and kind, and each entity's audit history from Cyoda.
-- **Statistics:** tokens, timing, storage and outcome rates across cases.
-- **Instance:** instance status, entities behind the event log, chain verification, the instance log.
+- **Activity:** the record's events across cases, newest first, each naming its cases, with a filter by case.
+- **Statistics:** what each pack achieved and cost, with a row for all packs, and the project's tokens by role.
+- **Instance:** what the project holds: the store, the record's chain and sizes on disk, then each pack with everything a removal would take, opening to its cases.
 
 ## 10. Look
 

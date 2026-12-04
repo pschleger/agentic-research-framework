@@ -9,6 +9,9 @@ process or machine stopped part way). Opening the ledger moves those bytes
 to `events.jsonl.partial-<n>` beside the log, with a warning, and opens with
 the events before them. A complete line that is not an event, or a broken
 chain, is an error.
+
+A closed ledger takes no more writes: the log may be replaced under it (see
+arf.removal), and a call still holding it is refused and changes nothing.
 """
 from __future__ import annotations
 
@@ -23,10 +26,20 @@ import time
 from typing import Any, Callable
 
 from .eventstore import ChainError, EventLedger, event_hash, verify_chain
+from .interface import GuardError
 
-__all__ = ["ArtifactFiles", "ChainError", "FileLedger", "event_hash", "verify_chain"]
+__all__ = ["ArtifactFiles", "ChainError", "FileLedger", "event_hash", "event_line",
+           "verify_chain"]
 
 log = logging.getLogger(__name__)
+
+CLOSED = ("the ledger this call was given has been closed and takes no more writes; nothing "
+          "was changed. Call again")
+
+
+def event_line(event: dict[str, Any]) -> bytes:
+    """An event as one line of events.jsonl."""
+    return (json.dumps(event, sort_keys=True) + "\n").encode("utf-8")
 
 
 class ArtifactFiles:
@@ -78,7 +91,18 @@ class FileLedger(ArtifactFiles, EventLedger):
                                else self.root / "artifacts")
         self.artifacts_root.mkdir(parents=True, exist_ok=True)
         self.events_path = self.root / "events.jsonl"
+        self._closed = False
         super().__init__(clock)
+
+    def close(self) -> None:
+        """Take no more writes: every later write is refused with
+        GuardError and changes nothing."""
+        self._closed = True
+
+    def put_artifact(self, data: bytes) -> str:
+        if self._closed:
+            raise GuardError(CLOSED)
+        return super().put_artifact(data)
 
     # ---- events -------------------------------------------------------
     def _set_aside_partial_line(self) -> None:
@@ -120,7 +144,9 @@ class FileLedger(ArtifactFiles, EventLedger):
     def _append_event(self, event: dict[str, Any]) -> None:
         """Append one line. An append that fails part way is cut back to the
         log's size before it, so no later event is joined to partial bytes."""
-        line = (json.dumps(event, sort_keys=True) + "\n").encode("utf-8")
+        if self._closed:
+            raise GuardError(CLOSED)
+        line = event_line(event)
         fd = os.open(self.events_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             size = os.fstat(fd).st_size

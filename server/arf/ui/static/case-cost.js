@@ -9,19 +9,28 @@ const SVG = "http://www.w3.org/2000/svg";
 const KINDS = ["input", "cache_read", "cache_creation", "output"];
 const NOT_YET = "Usage is recorded when an agent stops, so a running agent's tokens appear then.";
 
-function kindsOf(c) {
+// The kinds of token that `bys` (tokens by kind, one object per row) count,
+// in the order they are shown.
+export function kindsOf(bys) {
   const seen = new Set();
-  for (const by of Object.values(c.cost.by_role)) {
+  for (const by of bys) {
     for (const k of Object.keys(by)) if (k !== "wall_clock_s") seen.add(k);
   }
   return [...KINDS.filter((k) => seen.has(k)), ...[...seen].filter((k) => !KINDS.includes(k))];
+}
+
+// A kind of token as a column names it: "Input", "Cache read".
+export function kindName(kind) {
+  const words = plain(kind);
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 function swatch(kind) {
   return el("i", { class: `swatch ${KINDS.includes(kind) ? `c-${kind}` : "c-other"}`, "aria-hidden": "true" });
 }
 
-function total(by, kinds) {
+// The tokens of `by` over `kinds`.
+export function total(by, kinds) {
   return kinds.reduce((n, k) => n + (by[k] ?? 0), 0);
 }
 
@@ -71,9 +80,9 @@ export function cost(view) {
   if (!roles.length) {
     return [head, times, el("p", { class: "none" }, "No usage is recorded for this case yet.")];
   }
-  const kinds = kindsOf(c);
+  const kinds = kindsOf(Object.values(c.cost.by_role));
   const most = Math.max(...roles.map(([, by]) => total(by, kinds)));
-  const kindColumns = kinds.map((k) => ({ label: [swatch(k), plain(k)], num: true }));
+  const kindColumns = kinds.map((k) => ({ label: [swatch(k), kindName(k)], num: true }));
   const byRole = table(
     [{ label: "Role" }, { label: "Tokens by kind" }, ...kindColumns,
      { label: "Total", num: true }, { label: "Agent time", num: true }],
@@ -82,7 +91,7 @@ export function cost(view) {
                                number(total(by, kinds)), duration(by.wall_clock_s)]),
     "Tokens by role", "cost-by-role");
   const byAgent = table(
-    [{ label: "Agent" }, { label: "Role" }, ...kinds.map((k) => ({ label: plain(k), num: true })),
+    [{ label: "Agent" }, { label: "Role" }, ...kinds.map((k) => ({ label: kindName(k), num: true })),
      { label: "Total", num: true }, { label: "Agent time", num: true }, { label: "Usage" }],
     c.cost.by_agent.map((a) => [a.agent_id, plain(a.role),
                                 ...kinds.map((k) => number(a.tokens[k] ?? 0)),

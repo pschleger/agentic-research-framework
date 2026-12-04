@@ -33,6 +33,20 @@ def test_the_page_has_no_inline_script_style_or_handler():
         assert not re.search(r"""setAttribute\(\s*["'](style|on[a-z]+)["']""", f.read_text()), f
 
 
+def test_the_switch_for_hidden_cases_is_served_to_both_views():
+    assert (STATIC / "hidden.js").is_file()
+    for name in ("overview.js", "case.js"):
+        assert re.search(r"""\bfrom\s+["']\./hidden\.js["']""", (STATIC / name).read_text()), name
+
+
+def test_the_scripts_set_no_style_or_handler_through_el():
+    """`el()` refuses both at run time; this finds them before a page throws."""
+    files = list(STATIC.glob("*.js"))
+    assert STATIC / "hidden.js" in files
+    for f in files:
+        assert not re.search(r"""[{,]\s*["']?(style|on[a-z]+)["']?\s*:""", f.read_text()), f
+
+
 def test_the_fonts_ship_with_their_licence():
     fonts = STATIC / "fonts"
     assert len(list(fonts.glob("*.woff2"))) == 4 and (fonts / "LICENSE.txt").is_file()
@@ -69,6 +83,39 @@ def test_every_file_the_page_names_exists():
 def test_the_page_declares_its_icon():
     page = (STATIC / "index.html").read_text()
     assert re.search(r"""<link rel="icon" href="/static/favicon\.svg" type="image/svg\+xml">""", page)
+
+
+def test_the_activity_page_shares_the_case_pages_events_table():
+    for name in ("activity.js", "events-table.js"):
+        assert (STATIC / name).is_file(), name
+    for name in ("case-record.js", "activity.js"):
+        assert re.search(r"""\bfrom\s+["']\./events-table\.js["']""", (STATIC / name).read_text()), name
+    assert "This area will hold the event stream" not in (STATIC / "app.js").read_text()
+
+
+def test_the_statistics_page_shows_tables_not_charts_trends_or_money():
+    assert (STATIC / "statistics.js").is_file()
+    assert re.search(r"""\bfrom\s+["']\./statistics\.js["']""", (STATIC / "app.js").read_text())
+    assert "This area will hold tokens" not in (STATIC / "app.js").read_text()
+    text = (STATIC / "statistics.js").read_text()
+    for word in ("chart", "trend", "$"):
+        assert word not in text.lower(), word
+
+
+def test_the_instance_page_is_served_in_place_of_the_placeholder():
+    assert (STATIC / "instance.js").is_file()
+    app = (STATIC / "app.js").read_text()
+    assert re.search(r"""\bfrom\s+["']\./instance\.js["']""", app)
+    assert "This area will hold" not in app
+
+
+def test_the_instance_page_says_what_a_packs_row_shows_and_not_what_a_removal_takes():
+    """Shared artifacts stay when a pack is removed, and the service's copies
+    and the working directories are not in the row: the row is no removal's
+    plan, and the page names the skill that shows one."""
+    text = (STATIC / "instance.js").read_text()
+    assert "would go if it were removed" not in text
+    assert "/arf:remove-pack" in text
 
 
 def test_the_case_page_names_its_six_sections():

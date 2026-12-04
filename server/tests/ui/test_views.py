@@ -4,7 +4,7 @@ from arf.ui import views
 from arf.ui.record import Record
 from helpers import (CA1, COORD, OWNER, TOY_COMMAND, claimed, decided, even_drafts, frozen_run,
                      open_branch, review_run, toy_checker, toy_run)
-from make_demo import verified_run
+from make_demo import hidden_run, verified_run
 
 
 def record_of(svc):
@@ -129,6 +129,28 @@ def test_cases_puts_running_first_and_newest_first(svc):
     assert [c["id"] for c in result["running"]] == [open_run, review]
     assert [c["id"] for c in result["completed"]] == [ended]
     assert len(packs) == 3
+
+
+def test_a_hidden_run_is_marked_in_its_summary(svc):
+    run_id = toy_run(svc)
+    svc.set_hidden(OWNER, run_id, True, decided("hide the run"))
+    _, _, _, s = summary_of(svc, run_id)
+    assert s["hidden"] is True
+
+
+def test_a_run_without_the_field_is_not_hidden(svc):
+    ended = toy_run(svc)
+    run = frozen_run(svc)
+    for run_id in (ended, run["run_id"]):
+        _, record_run, _, s = summary_of(svc, run_id)
+        assert "hidden" not in record_run and s["hidden"] is False
+
+
+def test_cases_keeps_hidden_runs_in_the_list(svc):
+    shown = toy_run(svc)
+    hidden = hidden_run(svc)
+    result = views.cases(record_of(svc), svc._run_pack)
+    assert [(c["id"], c["hidden"]) for c in result["completed"]] == [(hidden, True), (shown, False)]
 
 
 def test_no_runs_gives_empty_lists():

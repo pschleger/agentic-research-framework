@@ -222,6 +222,51 @@ def test_edge_message_round_trips(cyoda):
     assert missing.value.status == 404
 
 
+def test_an_entity_is_deleted(cyoda):
+    client = cyoda.client()
+    entity = client.create("Decision", {"ledger_id": "decision-000901", "kind": "Decision",
+                                        "record": "{}"})
+    assert client.delete(entity) is None
+    with pytest.raises(CyodaError) as missing:
+        client.get(entity)
+    assert missing.value.status == 404
+
+
+def seq_between(low, high):
+    return {"type": "group", "operator": "AND", "conditions": [
+        {"type": "simple", "jsonPath": "$.seq", "operatorType": "GREATER_OR_EQUAL", "value": low},
+        {"type": "simple", "jsonPath": "$.seq", "operatorType": "LESS_OR_EQUAL", "value": high}]}
+
+
+def test_entities_are_deleted_where_a_condition_holds(cyoda):
+    client = cyoda.client()
+
+    def event(seq):
+        return {"seq": seq, "prev": "", "kind": "Run", "ledger_id": "run-000001",
+                "record": json.dumps({"seq": seq})}
+
+    for seq in range(9101, 9106):
+        client.create("Event", event(seq))
+    assert client.delete_where("Event", seq_between(9103, 9105)) == 3
+    held = sorted(e["data"]["seq"] for e in client.list("Event")
+                  if 9101 <= e["data"]["seq"] <= 9105)
+    assert held == [9101, 9102]
+    assert client.delete_where("Event", seq_between(9103, 9105)) == 0
+    client.create("Event", event(9104))  # a seq a deletion freed is taken again
+
+
+def test_messages_are_deleted_and_a_missing_one_is_no_error(cyoda):
+    client = cyoda.client()
+    made = [client.create_message("arf.Event", f"piece {n}", {"chunk": n}) for n in range(2)]
+    delete_message(client, made[1])
+    assert client.delete_messages(made + ["00000000-0000-1000-8000-000000000001"]) is None
+    for message in made:
+        with pytest.raises(CyodaError) as missing:
+            client.get_message(message)
+        assert missing.value.status == 404
+    assert client.delete_messages([]) is None
+
+
 def test_token_is_renewed_once_for_concurrent_callers(monkeypatch):
     """Threads that find no token wait for one renewal instead of each
     making their own."""

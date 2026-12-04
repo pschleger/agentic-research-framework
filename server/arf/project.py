@@ -8,6 +8,7 @@ Nothing is created until the record is first opened. Then `.arf/` holds:
     store           `cyoda` or `file`: the store the record was created on, written
                     once the record first opens on it
     session.json    the run last worked on, a hint for the next session
+    removal/        the journal of a pack's removal not yet complete (see arf.removal)
     inbox.jsonl     what the plugin's hooks hand over (see arf.inbox)
     inbox.offset    how much of the inbox has been read
     packs/          the service's copies of the packs runs started with
@@ -19,11 +20,17 @@ The record stays on the store it was created on. A new record goes to
 Cyoda when the `cyoda` binary is on PATH and to a plain file otherwise; the
 environment variable ARF_STORE (`cyoda` or `file`) chooses instead, and is
 ignored once the record exists. Packs are read from `<project>/packs/<name>`.
+
+Opening the record first completes a pack's removal that was interrupted,
+before the record is read: on Cyoda, once the instance runs and before the
+ledger reads it.
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
+import logging
 import os
 import shutil
 import socket
@@ -33,15 +40,24 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import removal as removals
+from .cyoda import removal as cyoda_removal
 from .cyoda.client import CyodaError
 from .cyoda.instance import CyodaInstance
 from .cyoda.ledger import CyodaLedger
-from .ledger import FileLedger
+from .ledger import ChainError, FileLedger, GuardError
 from .pack import PackError, load_pack
 from .registry import PackRegistry
+from .removal import Removal
 from .service import LedgerService
 
+log = logging.getLogger(__name__)
+
 STORES = ("cyoda", "file")
+
+# How a removal's new log takes the place of the stored one: called with the
+# journal and the new log's events, and idempotent.
+ReplaceLog = Callable[[dict, list[dict]], None]
 
 
 class ProjectBusy(Exception):
@@ -117,15 +133,21 @@ class Project:
         self.arf.mkdir(parents=True, exist_ok=True)
         if not (self.arf / ".gitignore").exists():
             _write(self.arf / ".gitignore", "*\n")
-        self._take_lock()
+        if self._lock is None:  # a removal keeps the lock while the record is closed
+            self._take_lock()
         try:
             store = self.store
             if store not in STORES:
                 named = (self.arf / "store") if self.created() else "ARF_STORE"
                 raise StoreUnavailable(f"{named} names the store {store!r}, which is not one "
                                        f"of {', '.join(STORES)}")
-            ledger = self._cyoda_ledger() if store == "cyoda" else FileLedger(
-                self.arf / "ledger", artifacts_root=self.arf / "artifacts", clock=self.clock)
+            journal = self._pending_removal(store)
+            if store == "cyoda":
+                ledger = self._cyoda_ledger(journal)
+            else:
+                self._complete_removal(journal, self._replace_log(store))
+                ledger = FileLedger(self.arf / "ledger", artifacts_root=self.arf / "artifacts",
+                                    clock=self.clock)
             # The record exists once it has opened on its store.
             if not self.created():
                 _write(self.arf / "store", store + "\n")
@@ -135,6 +157,119 @@ class Project:
             self.close()
             raise
         return self.service
+
+    def _replace_log(self, store: str) -> ReplaceLog | None:
+        """How a removal's new log takes the place of the record's log on
+        `store`; None when this process does not have the store open (a
+        record kept in Cyoda whose instance it does not run)."""
+        if store == "file":
+            return lambda journal, events: removals.replace_file_log(self.arf)
+        if store == "cyoda" and self._cyoda is not None:
+            client = self._cyoda.client()
+            return lambda journal, events: cyoda_removal.replace_log(client, journal, events,
+                                                                     arf=self.arf)
+        return None
+
+    def _pending_removal(self, store: str) -> dict | None:
+        """The journal of a pack's removal that was interrupted, if there is
+        one. Raise StoreUnavailable when it cannot be read, or is for a
+        record kept on another store."""
+        try:
+            journal = removals.pending(self.arf)
+        except ValueError as exc:
+            raise StoreUnavailable(f"a pack's removal was interrupted, and {exc}. Nothing was "
+                                   "changed") from exc
+        if journal is not None and journal["store"] != store:
+            raise StoreUnavailable(
+                f"the removal of pack {journal['pack']!r} was interrupted; its journal "
+                f"({self.arf / removals.JOURNAL}) is for a record kept on {journal['store']!r}, "
+                f"and this record is kept on {store!r}, so it is not completed. Nothing was "
+                "changed")
+        return journal
+
+    def _complete_removal(self, journal: dict | None, replace: ReplaceLog | None) -> None:
+        """Complete the interrupted removal whose journal is `journal`, if
+        there is one, putting its new log in place with `replace`. Raise
+        StoreUnavailable when it cannot be completed."""
+        if journal is None:
+            return
+        pack = journal["pack"]
+        if replace is None:
+            raise StoreUnavailable(
+                f"the removal of pack {pack!r} was interrupted, and its record's store is not "
+                f"open, so it is not completed and the record does not open. Its journal is "
+                f"{self.arf / removals.JOURNAL}. Nothing was changed")
+        try:
+            remaining = removals.complete(self.root, self.arf, replace)
+        except (OSError, ValueError, ChainError, CyodaError) as exc:
+            raise StoreUnavailable(
+                f"the removal of pack {pack!r} was interrupted and cannot be completed: {exc}. "
+                f"Its journal is {self.arf / removals.JOURNAL}") from exc
+        if remaining:
+            log.warning("the removal of pack %r is complete; these paths could not be deleted "
+                        "and remain: %s", pack, ", ".join(remaining))
+        self._forget_runs(journal["removed"].get("Run", []))
+
+    def _forget_runs(self, run_ids) -> None:
+        """No longer name a run of `run_ids` as the run last worked on."""
+        if self.last_run() in set(run_ids):
+            with contextlib.suppress(FileNotFoundError):
+                (self.arf / "session.json").unlink()
+
+    def remove(self, prepare: Callable[[LedgerService], Removal]) -> list[str]:
+        """Prepare a removal with `prepare(service)` on the open record and
+        carry it out, under one hold of the service: prepare it, write its
+        journal, close the record (keeping the lock), put the new log in
+        place, delete the files, and remove the journal. Return the paths that
+        could not be deleted and remain. The record is left closed, ready to
+        open again; a session that named a removed run as the last worked on
+        names none. Raise what `prepare` raises, and GuardError, having
+        changed nothing, when the record is kept on a store this process does
+        not have open, when an earlier removal is not complete, or when the
+        record is not the one the removal was prepared on. Once the journal is
+        in place the service is closed for good; if the removal then stops
+        short, the error is raised and opening the record completes it."""
+        service = self.service
+        if service is None:
+            raise GuardError("the project's record is not open; open it and prepare the "
+                             "removal on it")
+        journal = self.arf / removals.JOURNAL
+        # While the service is held no call changes the record: a call under
+        # way ends first, and a later one waits. The removal is prepared and
+        # its journal written within the one hold. From the moment the journal
+        # is in place, the service and its ledger are closed for good, and the
+        # removal goes on to its end; a removal that stops short is completed
+        # when the record opens.
+        with service.held():
+            removal = prepare(service)
+            store = self.store
+            replace = self._replace_log(store)
+            if replace is None:
+                raise GuardError(f"a pack is not removed from this record: it is kept in "
+                                 f"{store}, which is not open in this process. Nothing was "
+                                 "changed")
+            if os.path.lexists(journal):
+                raise GuardError(removals.PENDING)
+            held = len(service.ledger.export())
+            if held != len(removal.events) - 1 + removal.summary["events"]:
+                raise GuardError("the record has changed since this removal was prepared. "
+                                 "Nothing was changed; prepare the removal again")
+            try:
+                removals.write_journal(self.arf, removal, store)
+            except Exception as exc:
+                if not os.path.lexists(journal):
+                    raise
+                log.warning("writing the journal of the removal of pack %r ended in an error "
+                            "once the journal was in place (%s); the removal goes on",
+                            removal.pack, exc)
+            finally:
+                if os.path.lexists(journal):
+                    service.close()
+                    service.ledger.close()
+                    self.service = None
+        remaining = removals.complete(self.root, self.arf, replace)
+        self._forget_runs(removal.removed.get("Run", []))
+        return remaining if remaining is not None else []
 
     def _take_lock(self) -> None:
         """Hold the record's lock for as long as this process has it open. It
@@ -148,7 +283,10 @@ class Project:
                               "work in that session, or end it and call again") from None
         self._lock = fd
 
-    def _cyoda_ledger(self) -> CyodaLedger:
+    def _cyoda_ledger(self, journal: dict | None) -> CyodaLedger:
+        """The ledger on the project's Cyoda instance, which is started if
+        this process does not run it yet; an interrupted removal (`journal`)
+        is completed first."""
         created = self.created()
         binary = shutil.which("cyoda")
         if binary is None:
@@ -161,10 +299,11 @@ class Project:
                 "ARF_STORE asks for a Cyoda record, and the cyoda binary is not on PATH: put "
                 "cyoda on PATH, or set ARF_STORE=file for the session to keep the record in a "
                 "plain file")
-        instance = self._instance(binary)
+        instance = self._cyoda or self._instance(binary)
         try:
             instance.provision()
             self._cyoda = instance
+            self._complete_removal(journal, self._replace_log("cyoda"))
             return CyodaLedger(instance.client(), self.arf / "artifacts", clock=self.clock)
         except (OSError, RuntimeError, ValueError, CyodaError,
                 subprocess.SubprocessError) as exc:

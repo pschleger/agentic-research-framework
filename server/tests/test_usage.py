@@ -3,7 +3,8 @@ import json
 import shutil
 from pathlib import Path
 
-from arf.usage import read_usage
+from arf.usage import new_usage, read_usage
+from helpers import OWNER, decided
 
 FIXTURES = Path(__file__).parent / "fixtures" / "transcripts"
 
@@ -61,3 +62,15 @@ def test_usage_ignores_a_line_cut_inside_a_multibyte_character(tmp_path):
     tokens, _, ids = read_usage(path, set())
     assert ids == {"n1", "n2"}
     assert tokens["output"] == 10
+
+
+def test_messages_a_removed_pack_counted_are_not_counted_again(svc):
+    transcript = FIXTURES / "main.jsonl"
+    svc.ledger.pack_removed("gone", {"runs": [], "targets": [], "events": 0, "records": {}},
+                            decided("remove the pack"), 0,
+                            {str(transcript): ["m1", "m2"]}, OWNER)
+    tokens, _, ids = new_usage(svc, str(transcript))
+    assert ids == {"m3"}
+    assert tokens["output"] == 9
+    assert svc.counted_messages(str(transcript)) == {"m1", "m2"}
+    assert svc.counted_messages(str(transcript), "run-000001") == set()

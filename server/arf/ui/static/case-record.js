@@ -2,56 +2,23 @@
 // events by the page; and the `seq` to which the record's chain is verified.
 
 import { api } from "./api.js";
-import { DASH, el, icon, moment, plain, stamp, whenRowClicked } from "./dom.js";
+import { el, icon } from "./dom.js";
+import { eventColumns, eventRows } from "./events-table.js";
 
 // Load the page of events before the oldest known.
 export async function older(view) {
   const { ui, c } = view;
   const before = Math.min(...ui.events.keys());
   const page = await api(`/api/events?run=${encodeURIComponent(c.summary.id)}&before=${before}`);
+  if (page.record_epoch !== ui.epoch) return;  // the page is of another record than the events held
   for (const e of page.events) ui.events.set(e.seq, e);
   ui.more = page.more;
-}
-
-// What an event did, in the record's own words.
-function operation(e) {
-  return [plain(e.op), e.op === "create" ? ` ${e.kind}` : "", e.to ? ` to ${plain(e.to)}` : ""].join("");
-}
-
-function eventRows(view, e) {
-  const { ui } = view;
-  const open = ui.opened.has(e.seq);
-  const json = () => el("pre", { class: "written", id: `event-${e.seq}-json`, role: "group",
-                                tabindex: "0", "aria-label": `Event ${e.seq} as JSON` },
-                        JSON.stringify(e, null, 2));
-  const detail = el("tr", { class: "detail", id: `json-${e.seq}`, hidden: !open },
-                    el("td", { colspan: 6 }, open ? json() : null));
-  const toggle = el("button", { type: "button", class: "toggle", id: `open-event-${e.seq}`,
-                                "aria-expanded": String(open), "aria-controls": detail.id,
-                                "aria-label": `Event ${e.seq} as JSON` }, icon("chevron-right"));
-  toggle.addEventListener("click", () => {
-    const now = !ui.opened.has(e.seq);
-    if (now) ui.opened.add(e.seq);
-    else ui.opened.delete(e.seq);
-    toggle.setAttribute("aria-expanded", String(now));
-    detail.hidden = !now;
-    if (now && !detail.firstChild.firstChild) detail.firstChild.append(json());
-  });
-  const row = el("tr", { id: `event-${e.seq}`, class: "opens" },
-    el("td", { class: "tight" }, toggle),
-    el("td", { class: "num" }, e.seq),
-    el("td", {}, moment(e.at, stamp(e.at))),
-    el("td", {}, e.actor?.id ?? DASH,
-       e.actor?.role ? el("span", { class: "meta" }, ` · ${plain(e.actor.role)}`) : null),
-    el("td", {}, operation(e)),
-    el("td", {}, view.ref(e.id, `event-${e.seq}`)));
-  whenRowClicked(row, () => toggle.click());
-  return [row, detail];
 }
 
 export function record(view) {
   const { c, ui } = view;
   const events = [...ui.events.values()].sort((a, b) => b.seq - a.seq);
+  const opts = { opened: ui.opened, ref: (e) => view.ref(e.id, `event-${e.seq}`) };
   const head = el("h2", { id: "record-h" }, "Record");
   const chain = c.record.problem
     ? el("div", { class: "notice notice-error" }, icon("error"),
@@ -90,10 +57,7 @@ export function record(view) {
   return [head, chain,
     el("div", { class: "table-wrap", id: "events-table" },
       el("table", { class: "events" }, el("caption", {}, "Events of the case, newest first"),
-        el("thead", {}, el("tr", {},
-          el("th", { scope: "col", class: "tight" }, el("span", { class: "hidden" }, "JSON")),
-          el("th", { scope: "col", class: "num" }, "Seq"),
-          ["Time", "Actor", "Operation", "Record"].map((label) => el("th", { scope: "col" }, label)))),
-        el("tbody", {}, events.map((e) => eventRows(view, e))))),
+        el("thead", {}, el("tr", {}, eventColumns(opts))),
+        el("tbody", {}, eventRows(events, opts)))),
     ui.more ? more : null];
 }
