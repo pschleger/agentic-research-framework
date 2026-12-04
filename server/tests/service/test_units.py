@@ -577,10 +577,10 @@ def test_a_run_with_listed_instances_shows_no_unit_revisions(svc):
 
 def test_a_next_that_does_not_answer_in_time_takes_nothing(svc_desk, packs_root):
     manifest = packs_root / "desk-pack" / "pack.toml"
-    manifest.write_text(manifest.read_text().replace("timeout_s = 120\n", "timeout_s = 1\n"))
+    manifest.write_text(manifest.read_text().replace("timeout_s = 120\n", "timeout_s = 5\n"))
     run = desk_run(svc_desk, tier="solid")
-    desk_says(svc_desk, next=[{**unit("u-1"), "sleep": 5}])
-    with pytest.raises(GuardError, match="timed out after 1s.*Nothing was taken"):
+    desk_says(svc_desk, next=[{**unit("u-1"), "sleep": 30}])
+    with pytest.raises(GuardError, match="timed out after 5s.*Nothing was taken"):
         svc_desk.next_unit(COORD, run["run_id"])
     assert units(svc_desk) == [] and commands(svc_desk) == ["next"]
     assert svc_desk._unit_calls == {}
