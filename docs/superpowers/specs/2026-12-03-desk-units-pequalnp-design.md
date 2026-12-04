@@ -67,7 +67,7 @@ A tier may say that its instances come from a source instead of listing them. Th
 
 The service runs these; agents do not. A unit taken is recorded in the run's record as an instance with its parameters, and from then on every place that reads a tier's instances (opening an attempt, a worker's brief, a check's parameters, coverage, the report, the case UI) reads the run's recorded instances for such a tier. Coverage for such a run is "units verified of units taken".
 
-Two tools for the coordinator: one takes the next unit, one hands a unit back. Taking a unit is refused while the run holds one that is not settled: published, handed back, withdrawn or lapsed. It is also refused on an ended run, on a run whose source said to stop, and while a command of the run's source (a beat or a publication) is running. A source that has no unit says when to ask again. Ending a run is refused while it holds a unit: the ways out are the publication run again, for a unit whose result is accepted, and handing the unit back with a reason, which gives a pending publication up. A tier's source may carry fixed parameters of its own, so that tiers can differ in what they ask the source for.
+Three tools for the coordinator: one takes the next unit, one hands a unit back, and one runs the publish step again (4.3). Taking a unit is refused while the run holds one that is not settled: published, handed back, withdrawn or lapsed. It is also refused on an ended run, on a run whose source said to stop, and while a command of the run's source (a beat or a publication) is running. A source that has no unit says when to ask again. Ending a run is refused while it holds a unit: the ways out are the publication run again, for a unit whose result is accepted, and handing the unit back with a reason, which gives a pending publication up. Only a held unit blocks the end: a lapsed unit does not, so the coordinator publishes its accepted result before the run ends. A tier's source may carry fixed parameters of its own, so that tiers can differ in what they ask the source for.
 
 What the source answers is checked before it is recorded: the ID and every parameter that becomes part of a path or a command must match the forms the pack declares for them, and a unit that fails is refused and reported, not worked. When its ID matches, the unit is also handed back to the source as `other`; when its ID does not match, it reaches no command, and its lease runs out at the source. A parameter the pack does not declare fails the same way. A unit's ID is recorded once in a run.
 
@@ -81,7 +81,7 @@ Without the pack's permission, or without the owner's choice at the start, nothi
 
 ### 4.3 A publish step
 
-A pack may name a publish command. After an attempt is accepted in a run whose pack names one, the service runs it once for that attempt, with the candidate and the instance's parameters, and records the outcome on the attempt: when, the exit, and the reference the command reports (here the pull request's address). The publication succeeded when the command reports a reference; its exit code alone does not decide, because a command can fail after the outward step is done. A publish step that reports none is recorded as failed with its output, the attempt stays accepted, and the coordinator is told; it can be run again by a tool. The publish command is written so that running it again finds what is already published and reports its reference instead of publishing twice.
+A pack may name a publish command. After an attempt is accepted in a run whose pack names one, the service runs it once for that attempt, with the candidate's file and the unit's ID (and the workspace, when the pack has one), and records the outcome on the attempt: when, the exit, and the reference the command reports (here the pull request's address). The publication succeeded when the command reports a reference; its exit code alone does not decide, because a command can fail after the outward step is done. A publish step that reports none is recorded as failed with its output, the attempt stays accepted, and the coordinator is told; it can be run again by a tool. The publish command is written so that running it again finds what is already published and reports its reference instead of publishing twice.
 
 Publishing is tied to acceptance and to nothing else, so a pack without a standing acceptance publishes when the owner accepts.
 
@@ -93,7 +93,7 @@ A beat answers one of four things, and the source command tells them apart:
 
 - **held**: the lease is renewed.
 - **withdrawn**: the unit was settled by someone else or stood down. The service marks the unit withdrawn and beats no more; the coordinator stops the worker and takes the next unit. A withdrawn unit is never published.
-- **stop for everyone**: a stop notice. The service marks the unit withdrawn, refuses to take further units in this run, and the coordinator tells the owner.
+- **stop for everyone**: a stop notice. The service marks the unit withdrawn, refuses to take further units in this run, and the coordinator tells the owner. A source that reports the notice when it is asked for a unit (`next`) stops the run the same way, and `next_unit` answers `stopped` with the reason.
 - **not renewed**: the lease ran out, the source's own limit on a lease's age was reached, or the source could not be reached. The service tries again at the next interval and records the unit as lapsed once the lease's end has passed. A beat that fails (a command that does not answer, or an answer outside the protocol) lapses the unit only when the lease's end has passed and it is the second failure in a row. Work in progress may finish, and a verified proof of a lapsed unit is still published.
 
 Every later call of the run's tools about a withdrawn unit says so.
@@ -112,7 +112,7 @@ The pack's fixtures run as fixtures do, isolated and without the workspace: they
 
 ### 4.6 A precondition
 
-A pack may name a command that must pass before a run starts. The service runs it at `start_run`, refuses the start with its output when it fails, and records what it reports with the run.
+A pack may name a command that must pass before a run starts. The service runs it at `start_run`, refuses the start with its output when it fails, and records what it reports with the run. The coordinator tool `check_setup` runs it the same way and records nothing, so that the owner is told what it reports (here, the GitHub login the run will act as) before they decide to start.
 
 ## 5. The pequalnp pack
 
@@ -120,11 +120,11 @@ A pack may name a command that must pass before a run starts. The service runs i
 
 ### 5.1 Setup, once
 
-The pack's precondition (section 4.6) checks each time a run starts that the setup holds, and says what is missing. The guide and the pack's `SPEC.md` describe the setup, and the run skill shows the owner what the precondition names when it refuses a start:
+The pack's precondition (section 4.6) checks that the setup holds, and says what is missing. The run skill has the coordinator run it with `check_setup` before the start decision, report what is missing and stop there if it is not met, and otherwise name the login in the question to the owner; `start_run` runs it again. The guide and the pack's `SPEC.md` describe the setup:
 
 - `git`, `gh` signed in, `elan`, `curl`, `python3` are present. The setup installs nothing by itself; it says what is missing and how the owner gets it.
 - The workspace exists: the owner's fork of `open-goat/pequalnp-proofs`, cloned, `origin` pointing at the fork, with `lake exe cache get` done. The owner runs the commands; the download is several gigabytes.
-- **The email.** The clone's `user.email` is a GitHub no-reply address, or the owner has set `arf.pequalnp.publicEmail` in the clone to say that their address may be public. The setup sets nothing in the owner's global git configuration.
+- **The email.** The clone's `user.email` is a GitHub no-reply address, or the owner has set `arf.pequalnp.publicEmail` in the clone to say that their address may be public. The setup sets nothing in the owner's global git configuration. Git's credentials need no setup: every git the pack runs is given the GitHub CLI's credential helper through its environment, so a push over https uses the sign-in `gh` uses. Publishing checks the account, the fork and the email again before it sends anything.
 - **The reference script.** The workspace is brought up to date with the proofs repository before each unit, and the script comes with it. The script's hash and the workspace's revision are recorded with every unit taken. A changed script does not stop the run: the unit's record shows the change, and the coordinator tells the owner when the run next reports.
 
 ### 5.2 The source
@@ -144,9 +144,9 @@ Lean's kernel decides, so no checker author writes a checker. The pack ships one
 1. writes the candidate to the unit's file in the workspace;
 2. runs the reference script's `check`, which enforces the project's format rules, strips comments and builds the module;
 3. refuses a candidate that the script's tidy step would change, so that the candidate in the record is, byte for byte, the file that is sent. A worker runs the script's `tidy` before it submits;
-4. checks what the script does not: that the file's one theorem states exactly the unit's statement under the unit's name; that the proof depends on no axiom beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); and that the build stays inside the project's time limit (twenty minutes plus four per imported outside module, forty-five at most). The project's memory limit is not enforced on the owner's machine.
+4. checks what the script does not: that the file is imports, helpers in the unit's namespace and the one theorem under the unit's name, with the words `SPEC.md` lists refused anywhere in it; that the statement, normalised, hashes to the unit's, and that Lean gives the theorem the type of the statement elaborated by itself: the statement is compiled as a definition in a file where nothing the candidate declares exists (`ArfUnitStatement`), and a second file checks that the theorem has that type; that the proof depends on no axiom beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); and that the build stays inside the project's time limit (twenty minutes plus four per imported outside module, forty-five at most). The project's memory limit is not enforced on the owner's machine.
 
-A pass is `accepted`; a failed build or format refusal is `unmet` with the script's output as the reason; a statement or axiom mismatch is `malformed`.
+What a worker's file held before the check wrote the candidate over it, when it differs, is kept as `.pnp/<unit>.draft`. The checker's time limit, `[checker] timeout_s`, is above the sum of its steps' limits. A pass is `accepted`; a failed build or format refusal is `unmet` with the script's output as the reason; a statement or axiom mismatch is `malformed`.
 
 The pack's fixtures exercise these steps against a miniature workspace with a stand-in for the script and the build, without network.
 
@@ -158,17 +158,17 @@ The publish command writes the accepted candidate to the unit's file, runs the r
 
 ### 5.5 The run skill
 
-The run skill gains a short section for runs whose instances come from a source: take a unit, work it, hand it back or see it published, take the next; never sit idle between units; stop at once on a stop notice; give a hard unit real time before handing it back, and hand back with the honest reason. It shows the desk's text to workers as quoted material about the unit.
+The run skill has a section for runs whose instances come from a source: take a unit, work it, hand it back or see it published, take the next; never sit idle between units; stop at once on a stop notice; give a hard unit real time before handing it back, and hand back with the honest reason. It shows the desk's text to workers as quoted material about the unit.
 
-At the start the skill puts one decision to the owner: the pack, the level of units (the tier), that verified proofs are submitted as public pull requests under the owner's GitHub account without asking again, what becomes public, and that the run goes on until stopped.
+Before the start the skill has the coordinator run the pack's setup check, and then puts one decision to the owner: the pack, the level of units (the tier), that verified proofs are submitted as public pull requests under the owner's GitHub account (named from the setup check) without asking again, what becomes public, and that the run goes on until stopped.
 
 ## 6. What the owner sees
 
-- **Overview and case page:** the run with units verified of units taken; each unit a row with its state (working, published with the pull request's address, handed back with the reason, withdrawn).
+- **Overview and case page:** the run with units verified of units taken; each unit a row with its state (working, published with the pull request's address, handed back with the reason, withdrawn, lapsed).
 - **Statistics:** the pack's row counts units as instances; tokens by role as for any pack.
 - **Activity:** taking, beating failures, checks, acceptances and publications are events like any other. Beats that succeed are not recorded.
 
-The pages need no new parts; the instance rows gain the publication's reference and the hand-back reason.
+The pages need no parts of their own; the instance rows show the publication's reference and the hand-back reason.
 
 ## 7. Left to the builder
 

@@ -166,8 +166,8 @@ The manifest schema has these tables: `[pack]`, `[target]`, `[checker]` (command
 - `[tiers.<name>] source = {...}` and `[source]`: a tier takes its instances from the source instead of listing them. `[source]` holds the `next`, `beat` and `release` commands the service runs, `beat_interval_s` (default 300), `timeout_s` (default 120), the `id` pattern, `[source.params]` with a pattern for each parameter a unit carries, the `reasons` a unit may be handed back with, and `env`. A unit whose ID or parameters do not match is refused before anything is recorded.
 - `[acceptance]`: `standing = true` permits the owner to give a standing acceptance at `start_run`.
 - `[publish]`: the `command` that publishes an accepted result, `timeout_s` (default 600) and `env`. It reports a reference; the publication succeeded when it does, whatever the exit code.
-- `[workspace]`: a `path` relative to the project directory, and an optional `revision` command; the directory is given to commands as `{workspace}`, is not copied into the pack's copy, and its revision is recorded with each check and unit.
-- `[precondition]`: a `command` that must exit 0 with one JSON object when a run starts; the answer is recorded with the run.
+- `[workspace]`: a `path` relative to the project directory, and an optional `revision` command; the directory is given to commands as `{workspace}`, is not copied into the pack's copy, and its revision is recorded with each check. A unit carries the revision the source gave it.
+- `[precondition]`: a `command` that must exit 0 with one JSON object when a run starts; the answer is recorded with the run, and `check_setup` runs it without starting anything.
 - `[checker]` also takes `timeout_s` (default 600) and `env`.
 
 The service runs every command of these tables as an argv list, with the environment names the table lists besides `PATH` and `TMPDIR`.

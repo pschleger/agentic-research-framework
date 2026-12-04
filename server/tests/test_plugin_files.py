@@ -255,8 +255,13 @@ NARRATIVE = ("previously", "no longer", "formerly", "added", "now", "newly")
 def test_the_run_skill_describes_runs_that_take_units_from_a_source():
     text = section(skill_text("run"), "Runs that take units from a source")
     for phrase in ("`next_unit`", "`release_unit`", "`publish_again`", "`standing_acceptance`",
-                   "`run_state`", "`stopped`", "`source_text`", "`revision`", "twenty minutes"):
+                   "`run_state`", "`stopped`", "`source_text`", "`unit_revisions`",
+                   "twenty minutes", "`check_setup`", "`not_accepted`", "`not_published`", "lapsed"):
         assert phrase in text, phrase
+    assert "comes back with `start_run`" not in text
+    start = text.index("**At the start.**")
+    assert text.index("`check_setup`") > start
+    assert text.index("`check_setup`") < text.index("`standing_acceptance`")
     assert not [w for w in NARRATIVE if re.search(rf"\b{w}\b", text, re.I)]
 
 
@@ -284,8 +289,9 @@ def test_the_design_tool_table_names_the_unit_tools():
     design = REPO / "docs" / "superpowers" / "specs" / "2026-11-28-plugin-core-design.md"
     row = next(line for line in design.read_text(encoding="utf-8").splitlines()
                if line.startswith("| Coordinator |"))
-    for name in ("next_unit", "release_unit", "publish_again"):
+    for name in ("next_unit", "release_unit", "publish_again", "check_setup"):
         assert f"`{name}`" in row, name
+    assert {"next_unit", "release_unit", "publish_again", "check_setup"} <= set(ENTITLED)
 
 
 def test_the_plugin_core_design_describes_the_optional_tables_and_the_standing_acceptance():
@@ -312,6 +318,17 @@ def test_the_guide_covers_taking_part_in_pequalnp():
                    "arf.pequalnp.publicEmail"):
         assert phrase in body, phrase
     assert not [w for w in NARRATIVE if re.search(rf"\b{w}\b", body, re.I)]
+    for phrase in ("Lease: <lease ID>", "arf-pequalnp", "stays on your fork"):
+        assert phrase in body, phrase
+    assert "credential.helper" not in body and "git-credential" not in body
+
+
+def test_the_desk_design_describes_the_setup_check_and_states_what_is_built():
+    text = (REPO / "docs" / "superpowers" / "specs"
+            / "2026-12-03-desk-units-pequalnp-design.md").read_text(encoding="utf-8")
+    assert "`check_setup`" in text and "ArfUnitStatement" in text
+    assert not re.search(r"\b(gains?|Two tools)\b", text)
+    assert "instance's parameters" not in text
 
 
 def test_the_brief_says_the_owner_may_confirm_accepting_and_publishing_once_for_a_run():
