@@ -408,6 +408,16 @@ def test_next_sets_aside_the_file_of_a_unit_no_longer_worked(world):
     assert FILE in answer["detail"] and "set aside" in answer["detail"]
 
 
+def test_a_next_that_fails_after_setting_files_aside_names_them(world):
+    take(world)
+    (world.ws / FILE).write_text("a proof in progress\n")
+    (world.ws / "README.md").write_text("changed\n")
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 1 and "README.md" in answer["problem"], answer
+    assert FILE in answer["problem"] and "set aside" in answer["problem"]
+    assert not (world.ws / FILE).exists()
+
+
 def test_no_unit_right_now_gives_retry_after(world):
     world.desk(next=[{"status": 200, "body": {"gap": None, "retry_after_s": 90}}])
     code, answer = desk(world, "next", "--level", "hard")

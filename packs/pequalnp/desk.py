@@ -758,6 +758,16 @@ def next_(ws, level):
         raise Problem("git's configuration for the clone holds %s, %s; nothing was taken"
                       % (", ".join(refused[:20]), REFUSED_WHY))
     moved = set_aside(ws, env)
+    try:
+        return next_unit(ws, env, level, moved)
+    except Problem as exc:
+        if moved:
+            raise Problem(with_note(str(exc), moved)) from None
+        raise
+
+
+def next_unit(ws, env, level, moved):
+    """`next` once the unit files no unit names are set aside (`moved`)."""
     dirty = [path for path in differing(ws, env) if not path.startswith(".pnp/")]
     if dirty:
         raise Problem("the workspace differs from its commit in %s; nothing was taken. Commit, "
