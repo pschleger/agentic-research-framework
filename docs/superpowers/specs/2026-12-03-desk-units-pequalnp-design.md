@@ -144,9 +144,9 @@ Lean's kernel decides, so no checker author writes a checker. The pack ships one
 1. writes the candidate to the unit's file in the workspace;
 2. runs the reference script's `check`, which enforces the project's format rules, strips comments and builds the module;
 3. refuses a candidate that the script's tidy step would change, so that the candidate in the record is, byte for byte, the file that is sent. A worker runs the script's `tidy` before it submits;
-4. checks what the script does not: that the file is imports, helpers in the unit's namespace and the one theorem under the unit's name, with the words `SPEC.md` lists refused anywhere in it; that the statement, normalised, hashes to the unit's, and that Lean gives the theorem the type of the statement elaborated by itself: the statement is compiled as a definition in a file where nothing the candidate declares exists (`ArfUnitStatement`), and a second file checks that the theorem has that type; that the proof depends on no axiom beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); and that the build stays inside the project's time limit (twenty minutes plus four per imported outside module, forty-five at most). The project's memory limit is not enforced on the owner's machine.
+4. checks again, with its own copy, the site's format rules that the script enforces (its forbidden words and characters, and imports only at the top, of `Mathlib` and the unit's imports), and leaves the script's rule on what may stand at the top level to the script; and checks what the script does not: that the statement, normalised, hashes to the unit's, and that Lean gives the theorem the type of the statement elaborated by itself: the statement is compiled as a definition in a file where nothing the candidate declares exists (`ArfUnitStatement`), and a second file checks that the theorem has that type; that the proof depends on no axiom beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`); and that the build stays inside the project's time limit (twenty minutes plus four per imported outside module, forty-five at most). The project's memory limit is not enforced on the owner's machine.
 
-What a worker's file held before the check wrote the candidate over it, when it differs, is kept as `.pnp/<unit>.draft`. The checker's time limit, `[checker] timeout_s`, is above the sum of its steps' limits. A pass is `accepted`; a failed build or format refusal is `unmet` with the script's output as the reason; a statement or axiom mismatch is `malformed`.
+What a worker's file held before the check wrote the candidate over it, when it differs, is kept as a new file `.pnp/set-aside/<unit>-<UTC time>.draft`. The checker's time limit, `[checker] timeout_s`, is above the sum of its steps' limits. A pass is `accepted`; a failed build or format refusal is `unmet` with the script's output as the reason; a statement or axiom mismatch is `malformed`.
 
 The pack's fixtures exercise these steps against a miniature workspace with a stand-in for the script and the build, without network.
 
@@ -166,7 +166,7 @@ Before the start the skill has the coordinator run the pack's setup check, and t
 
 - **Overview and case page:** the run with units verified of units taken; each unit a row with its state (working, published with the pull request's address, handed back with the reason, withdrawn, lapsed).
 - **Statistics:** the pack's row counts units as instances; tokens by role as for any pack.
-- **Activity:** taking, beating failures, checks, acceptances and publications are events like any other. Beats that succeed are not recorded.
+- **Activity:** taking, checks, acceptances, publications and a unit that lapses are events like any other. Beats are not recorded: a failed beat is counted in the service's memory, and only the lapse it leads to is recorded.
 
 The pages need no parts of their own; the instance rows show the publication's reference and the hand-back reason.
 

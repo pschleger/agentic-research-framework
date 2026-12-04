@@ -181,13 +181,13 @@ Git's credentials need no setup: the pack gives every git it runs the GitHub CLI
 
 To take part under your default sign-in, `gh` must already be signed in as that account. There is no `workspace/gh`: leave out step 1, make the `workspace` directory yourself, and run step 2 there without `GH_CONFIG_DIR=$PWD/gh`.
 
-Copy the pack into the project:
+Copy the pack into the project, as committed in the checkout, so that nothing the checkout's tests leave beside it (such as Python's `__pycache__`) is copied with it:
 
 ```
-cp -R <checkout>/packs/pequalnp <project>/packs/pequalnp
+git -C <checkout> archive HEAD packs/pequalnp | tar -x -C <project>
 ```
 
-The pack's setup check names what is missing: a program, `gh` not signed in, a workspace that is not a git clone, an `origin` that is not your fork (the upstream repository itself, or a repository of an account other than the one `gh` acts as), a `user.email` that is not a no-reply address, or no `tools/pnp.sh` in the clone. The coordinator runs it before it asks you to start, and if it is not met it tells you what is missing and stops. If it is met, the question to you names the GitHub login the run will act as. Publishing checks the account, the fork and the email again before each pull request.
+The pack's setup check names what is missing: a program (`lake` among them), `gh` not signed in, a workspace that is not a git clone, git configuration the pack refuses (a `hook.*` entry in your global or system configuration among it; the pack's `SPEC.md`, section "The environment", lists them), an `origin` that is not your fork (the upstream repository itself, or a repository of an account other than the one `gh` acts as), a `user.email` that is not a no-reply address, no `user.name`, or no `tools/pnp.sh` in the clone. The coordinator runs it before it asks you to start, and if it is not met it tells you what is missing and stops. If it is met, the question to you names the GitHub login the run will act as, and the commit's name and no-reply address. Publishing checks the account, the fork and the email again before each pull request.
 
 ### Running it
 
@@ -201,7 +201,7 @@ The first real unit is a public pull request from your account. Do it at level `
 
 You decide once, when the run starts, whether verified proofs are accepted and sent without a question each, which is the standing acceptance. The coordinator puts it in the start decision and tells you what it covers: accepting and publishing. Changing the mode and ending the run stay yours. The pack ships its checker, a program that runs the site's own check and adds checks of the proof's statement and axioms, and starting the run adopts it once it passes the pack's fixtures; the coordinator tells you how it decides. If you say no, each verified proof comes to you as an ordinary acceptance, and is sent after you accept it.
 
-The checker is stricter than the site's own: the pack's `SPEC.md`, section "The candidate", says what a proof file may contain. A check can take up to the pack's `[checker] timeout_s` and sending a proof up to its `[publish] timeout_s`, both set in `packs/pequalnp/pack.toml`.
+A proof file may hold what the site's own rules allow; the pack's `SPEC.md`, section "The candidate", says what that is. The checker runs the site's own check and adds two of its own: that the theorem proves the unit's exact statement, and that the proof uses no axiom beyond Lean's standard three. A check can take up to the pack's `[checker] timeout_s` and sending a proof up to its `[publish] timeout_s`, both set in `packs/pequalnp/pack.toml`.
 
 Before each unit the pack brings the clone's `main` up to date with the upstream repository, and runs the site's own script (`tools/pnp.sh` in the clone) as it finds it. A new version of the script is run as it arrives; each unit records the script it was taken with, and the coordinator tells you when it changes between units.
 
@@ -211,7 +211,7 @@ Before each unit the pack brings the clone's `main` up to date with the upstream
 - The pull request to `open-goat/pequalnp-proofs`, with the proof file, titled with the unit's ID, with the body `Lease: <lease ID>`.
 - Your GitHub account name and picture, on the pull request and the commit.
 - The commit's author name and email, as set in the clone (`user.name` and `user.email`).
-- At the desk: the account's handle with each unit taken, the reason of each unit handed back, and the model name the site's client sends. The pack does not give the client a model name, so the desk sees `unknown`. While a unit is held, the pack also reads two of the desk's pages every five minutes, with the unit's ID and the lease's ID, as `User-Agent: arf-pequalnp`.
+- At the desk: the account's handle with each unit taken, the reason of each unit handed back, and the model name the site's client sends. The pack does not give the client a model name, so the desk sees `unknown`. When the desk refuses to renew a held unit's lease, the pack reads two of the desk's pages, with the unit's ID and the lease's ID, as `User-Agent: arf-pequalnp`, to learn whether the unit was settled.
 
 ### Stopping
 
