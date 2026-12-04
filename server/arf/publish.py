@@ -5,36 +5,49 @@ pack's publish step for it once it is accepted.
 A run started with the owner's standing acceptance (see `start_run`) has each
 result the service's check verifies on its scoring target accepted by the
 service, with evidence `{"standing_decision": <the start's decision ID>}`;
-no Decision is recorded per acceptance. A branch target's result, and the
-result of a unit that is withdrawn, stay verified: the owner may still accept
-them by a decision of their own.
+no Decision is recorded per acceptance. A branch target's result, the result
+of a unit that is neither held nor lapsed, and a result verified once the
+owner has ended the run stay verified: the owner may still accept them by a
+decision of their own while the run is open. A unit the run took has one
+accepted result on the run's scoring target, whoever accepts it; after it, no
+further attempt on the unit is opened or reopened.
 
-A pack may name a publish step ([publish] `command`, `timeout_s`). Once an
-attempt of a run on it is accepted, by the owner's decision or under the
-standing one, the service runs the command once for the attempt: without a
-shell, outside its lock, in a directory of its own, with `{candidate}` a
-file holding the attempt's candidate, `{unit}` the instance's ID (the unit's,
-in a run that takes its units from the pack's source), `{workspace}` and
-`{pack}`. The command answers `{"reference": str | null, "detail": str,
-"settled"?: str}`. The publication is decided by the reference alone: a
-reference (a non-empty string of at most REFERENCE_LIMIT characters) is a
-success whatever the exit, and the unit becomes `published`; no reference is
-a failure, after which the result stays accepted and the coordinator may run
-the step again (`run`, the tool `publish_again`). A command that exits 0
-without a reference and with `settled` says that nothing is to be sent, and
-why: a held unit becomes `withdrawn` with that reason. The attempt records
-`publication: {"at", "reference", "detail", "exit", "settled"}`; `detail` and
-`settled` are cut to DETAIL_LIMIT characters. The reference is data: nothing
-in the service fetches or runs it.
+A pack may name a publish step ([publish] `command`, `timeout_s`, `env`).
+Once an attempt on the run's scoring target is accepted, by the owner's
+decision or under the standing one, the service runs the command once for
+the attempt: without a shell, outside its lock, in a directory of its own,
+with `{candidate}` a file holding the attempt's candidate, `{unit}` the
+instance's ID (the unit's, in a run that takes its units from the pack's
+source), `{workspace}` and `{pack}`, and with `PATH`, `TMPDIR` and the names
+[publish] `env` lists as its environment. The command answers
+`{"reference": str | null, "detail": str, "settled"?: str}`. The publication
+is decided by the reference alone: a reference (stripped of surrounding white
+space, a non-empty string of at most REFERENCE_LIMIT characters) is a success
+whatever the exit, and the unit becomes `published`; no reference is a
+failure, after which the result stays accepted and its unit held. The
+service runs the step once for an accepted result; only the coordinator runs
+it again (`run`, the tool `publish_again`). A command that exits 0 without a
+reference and with `settled` says that nothing is to be sent, and why: a held
+unit becomes `withdrawn` with that reason. The attempt records `publication:
+{"at", "reference", "detail", "exit", "settled"}`; `detail` and `settled` are
+cut to DETAIL_LIMIT characters. The reference is data: nothing in the service
+fetches or runs it.
+
+The step may be run again for a result it already published outwardly: after
+a timeout, a crash, output that is not an answer, or a publication the
+service could not record. The command therefore first looks for what it
+already published for the unit and, when it finds it, reports that
+reference instead of publishing again.
 
 The publish step runs as one of the run's source commands, one at a time per
-run (`service._unit_calls`, see arf.units), so no beat or hand-back runs
-beside it. Acceptance under the standing decision and the choice to publish
-are made under the lock, once no other command of the run's source is
-running: a withdrawal that a beat brings while a check runs is recorded
-first, and a withdrawn unit's result is neither accepted under the standing
-decision nor published. Only the result of a held or lapsed unit is
-published.
+run (`service._unit_calls`, see arf.units), so no hand-back runs beside it,
+and no beat runs for the run while its publish command runs: the publish
+command keeps the lease it needs. Acceptance under the standing decision and
+the choice to publish are made under the lock, once no other command of the
+run's source is running, and only while the run is open: a withdrawal that a
+beat brings while a check runs is recorded first, and a withdrawn unit's
+result is neither accepted under the standing decision nor published. Only
+the result of a held or lapsed unit is published.
 """
 from __future__ import annotations
 
@@ -64,6 +77,25 @@ QUOTED = ("Quoted material from the pack's publish step: its reference, detail a
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise GuardError(message)
+
+
+class NotRecorded(GuardError):
+    """A publish step ran, but its publication could not be recorded;
+    `publication` is what it did."""
+
+    def __init__(self, message: str, publication: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.publication = publication
+
+
+def unrecorded(exc: BaseException) -> dict[str, Any]:
+    """A publication as the coordinator is given it when settling failed
+    after the call's own work was recorded: what the step did, if it ran,
+    with `detail` saying what failed and `recorded: false`."""
+    ran = getattr(exc, "publication", None) or {
+        "at": None, "reference": None, "exit": None, "settled": None}
+    return {**shown({**ran, "detail": cut(f"the result was not settled: {exc}", DETAIL_LIMIT)}),
+            "recorded": False}
 
 
 def shown(publication: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -102,6 +134,10 @@ def _why_not(service, att: dict[str, Any], pack: Pack,
         return f"attempt {att['id']} is {att['state']}; only an accepted result is published"
     if pack.publish is None:
         return f"pack {pack.name} names no publish step"
+    run = service.ledger.get("Run", att["run_id"])
+    if att["target_id"] != run["scoring_target_id"]:
+        return (f"attempt {att['id']} is on branch target {att['target_id']}; only a result on "
+                "the run's scoring target is published")
     if (att.get("publication") or {}).get("reference") is not None:
         return (f"attempt {att['id']} is published: its publication holds a reference, "
                 f"{(att['publication']['reference'])!r}")
@@ -146,8 +182,8 @@ def _publication(outcome: command.Outcome) -> dict[str, Any]:
     reference, detail, settled = (answer.get("reference"), answer.get("detail", ""),
                                   answer.get("settled"))
     detail = detail if isinstance(detail, str) else json.dumps(detail)
-    if reference == "":
-        reference = None
+    if isinstance(reference, str):
+        reference = reference.strip() or None
     if reference is not None and not (isinstance(reference, str)
                                       and len(reference) <= REFERENCE_LIMIT):
         return {**failed, "detail": cut(
@@ -180,10 +216,11 @@ def _record(service, step: _Step, publication: dict[str, Any]) -> None:
 
 def _carry_out(service, step: _Step) -> dict[str, Any]:
     """Run the publish step outside the lock and record its publication; let
-    the run's source go once it is recorded."""
+    the run's source go once it is recorded. No beat runs for the run
+    meanwhile: the publish command keeps the lease it needs."""
     try:
         if step.problem is None:
-            outcome = command.run(step.argv, step.workdir, step.pack.check_env,
+            outcome = command.run(step.argv, step.workdir, step.pack.publish.env,
                                   step.pack.publish.timeout_s)
             publication = _publication(outcome)
         else:
@@ -196,11 +233,11 @@ def _carry_out(service, step: _Step) -> dict[str, Any]:
                 service._still_serving()
                 _record(service, step, publication)
             except Exception as exc:
-                raise GuardError(
+                raise NotRecorded(
                     f"the publish step ran for attempt {step.attempt_id} (its reference: "
                     f"{publication['reference']!r}), but its publication could not be "
                     f"recorded: {exc}. publish_again runs the step again once the record "
-                    "takes it") from exc
+                    "takes it", publication) from exc
         return publication
     finally:
         shutil.rmtree(step.workdir, ignore_errors=True)
@@ -218,13 +255,15 @@ def _claim(service, run_id: str) -> None:
 
 def settle(service, attempt_id: str) -> dict[str, Any]:
     """After an attempt is verified or accepted: accept a verified result
-    under its run's standing decision, unless its unit is withdrawn or it is
-    on a branch target, and publish an accepted one when its pack names a
-    publish step. Waits for any other command of the run's source to end.
-    Return the attempt's `state`, its `publication` (as `shown`) when the step
-    ran, and `not_accepted`, why, when the ledger refused the acceptance;
-    nothing for a run whose pack has neither a standing acceptance nor a
-    publish step."""
+    under its run's standing decision, when it is on the run's scoring target
+    and its unit (if any) is held or lapsed, and publish an accepted one that
+    has no publication yet, when its pack names a publish step. Waits for any
+    other command of the run's source to end, then decides under the lock;
+    nothing is accepted or published once the run has ended. Return the
+    attempt's `state`, its `publication` (as `shown`) when the step ran, and
+    `not_accepted` or `not_published`, why, when either was declined for a
+    reason the answer carries; nothing for a run whose pack has neither a
+    standing acceptance nor a publish step."""
     from .service import SERVICE
 
     with service._serving():
@@ -243,20 +282,32 @@ def settle(service, attempt_id: str) -> dict[str, Any]:
         try:
             out: dict[str, Any] = {}
             att = service.ledger.get("Attempt", attempt_id)
+            run = service.ledger.get("Run", run["id"])
             unit = _unit(service, att)
-            decision = service._standing_decision(run["id"])
-            if (accepting and att["state"] == "verified" and decision is not None
-                    and (unit is None or unit["state"] != "withdrawn")):
-                try:
-                    service.ledger.transition(attempt_id, "accepted",
-                                              {"standing_decision": decision}, SERVICE)
-                except GuardError as exc:
-                    out["not_accepted"] = str(exc)
+            ended = (f"run {run['id']} has ended: the owner's decision to end it stops what its "
+                     "standing acceptance and its publish step would still do")
+            if accepting and att["state"] == "verified":
+                why = _not_accepted(service, unit)
+                if why is None and run["state"] != "open":
+                    why = ended
+                if why is None:
+                    try:
+                        service.ledger.transition(attempt_id, "accepted", {
+                            "standing_decision": service._standing_decision(run["id"])},
+                            SERVICE)
+                    except GuardError as exc:
+                        why = str(exc)
+                if why is not None:
+                    out["not_accepted"] = why
                 att = service.ledger.get("Attempt", attempt_id)
             out["state"] = att["state"]
             step = None
-            if publishing and _why_not(service, att, pack, unit) is None:
-                step = _prepare(service, att, pack, unit)
+            if (publishing and att.get("publication") is None
+                    and _why_not(service, att, pack, unit) is None):
+                if run["state"] == "open":
+                    step = _prepare(service, att, pack, unit)
+                else:
+                    out["not_published"] = ended
         except BaseException:
             service._source_done(run["id"])
             raise
@@ -265,6 +316,16 @@ def settle(service, attempt_id: str) -> dict[str, Any]:
             return out
     out["publication"] = shown(_carry_out(service, step))
     return out
+
+
+def _not_accepted(service, unit: dict[str, Any] | None) -> str | None:
+    """Why a verified result is not accepted under the run's standing
+    decision because of its unit; None when the unit allows it."""
+    if unit is not None and unit["state"] not in ("held", "lapsed"):
+        return (f"unit {unit['unit']} is {unit['state']}{service._settled_why(unit)}; a result "
+                "is accepted under the standing acceptance only on a held or lapsed unit. The "
+                "owner may accept it by a decision of their own")
+    return None
 
 
 def run(service, attempt_id: str) -> dict[str, Any]:

@@ -194,6 +194,12 @@ def desk_calls(svc):
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
+def desk_env(svc, command):
+    """The names of the environment variables the stand-in source's last
+    `command` ran with."""
+    return json.loads((desk_workspace(svc) / f"env-{command}.json").read_text())
+
+
 def desk_beats(svc):
     """The beats the stand-in source has had, oldest first."""
     return [call for call in desk_calls(svc) if call["command"] == "beat"]

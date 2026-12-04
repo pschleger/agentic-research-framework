@@ -11,9 +11,11 @@ from arf.publish import QUOTED, REFERENCE_LIMIT
 from arf.service import SERVICE
 from arf.units import DETAIL_LIMIT
 
-from helpers import (COORD, OWNER, candidate, decided, desk_calls, desk_run, desk_says,
-                     desk_workspace, frozen_run, proved, publishes, standing_run, submitted, take,
-                     waited)
+from arf.tools import TOOLS
+
+from helpers import (COORD, OWNER, W2, candidate, decided, desk_calls, desk_env, desk_run,
+                     desk_says, desk_workspace, frozen_run, proved, publishes, standing_run,
+                     submitted, take, waited)
 
 PR = "https://example.invalid/pull/7"
 
@@ -54,6 +56,7 @@ def test_an_accepted_result_is_published_once(svc_desk):
 @pytest.mark.parametrize("answer, exit_code", [
     ({"print": {"reference": PR, "detail": "opened, then the cleanup failed"}, "exit": 1}, 1),
     (says(PR), 0),
+    (says(f"  {PR}\n"), 0),
 ])
 def test_a_reference_decides_whatever_the_exit(svc_desk, answer, exit_code):
     run = standing_run(svc_desk)
@@ -68,6 +71,7 @@ def test_a_reference_decides_whatever_the_exit(svc_desk, answer, exit_code):
     ({"print": "the desk is down", "exit": 2}, "failed"),
     ({"print": {"reference": 7, "detail": ""}}, "reference"),
     (says("x" * (REFERENCE_LIMIT + 1)), "reference"),
+    (says(" \n\t", "nothing published"), "nothing published"),
 ])
 def test_a_publish_that_reports_no_reference_is_recorded_as_failed(svc_desk, answer, why):
     run = standing_run(svc_desk)
@@ -217,3 +221,151 @@ def test_a_publication_replays(svc_desk, tmp_path):
     replayed.replay(svc_desk.ledger.export())
     for kind in ("Attempt", "Unit", "Decision", "Run"):
         assert replayed.query(kind) == svc_desk.ledger.query(kind)
+
+
+def test_the_publish_step_is_told_it_may_run_again():
+    description = TOOLS["publish_again"].description
+    assert "already" in description and "reference" in description
+    standing = TOOLS["start_run"].input_schema["properties"]["standing_acceptance"]
+    assert "only when the owner's decision named it" in standing["description"]
+
+
+def test_a_unit_takes_one_accepted_result(svc_desk):
+    run = standing_run(svc_desk)
+    first, checked = proved(svc_desk, run)  # the publication reports no reference
+    assert checked["state"] == "accepted" and unit_state(svc_desk) == "held"
+    with pytest.raises(GuardError, match=f"attempt {first} on unit u-1 is accepted.*publish_again"):
+        svc_desk.open_attempt(COORD, run["run_id"], "u-1", "again", "Prove it.")
+    assert len(svc_desk.ledger.query("Attempt")) == 1
+
+
+def test_of_two_verified_results_on_a_unit_one_is_accepted(svc_desk, monkeypatch):
+    run = standing_run(svc_desk)
+    with monkeypatch.context() as patched:  # as when the service stops after each check
+        patched.setattr(svc_desk, "_settle", lambda attempt_id: {})
+        first, _ = proved(svc_desk, run)
+        second = candidate(svc_desk, run, "u-1", b"5")
+        assert svc_desk.request_check(COORD, second)["state"] == "verified"
+    desk_says(svc_desk, publish=[says(None, "not yet")])
+    assert svc_desk._settle(first)["state"] == "accepted"
+    out = svc_desk._settle(second)
+    assert out["state"] == "verified" and f"accepted result (attempt {first})" in out["not_accepted"]
+    assert svc_desk.ledger.get("Attempt", second)["state"] == "verified"
+    with pytest.raises(GuardError, match=f"accepted result \\(attempt {first}\\)"):
+        svc_desk.accept_result(OWNER, second, decided("accept it"))
+    with pytest.raises(GuardError, match="is accepted"):
+        svc_desk.assign_revision(COORD, second)
+    assert [c["content"] for c in publishes(svc_desk)] == ["7"]
+
+
+def test_the_owner_accepts_one_result_per_unit(svc_desk):
+    run = desk_run(svc_desk, tier="solid")
+    first, _ = proved(svc_desk, run)
+    second = candidate(svc_desk, run, "u-1", b"5")
+    svc_desk.request_check(COORD, second)
+    svc_desk.accept_result(OWNER, first, decided("accept it"))
+    with pytest.raises(GuardError, match="accepted result"):
+        svc_desk.accept_result(OWNER, second, decided("accept it"))
+
+
+def test_a_failed_publication_is_not_run_again_by_the_service(svc_desk):
+    run = standing_run(svc_desk)
+    attempt, _ = proved(svc_desk, run)
+    assert publication(svc_desk, attempt)["reference"] is None
+    assert "publication" not in svc_desk._settle(attempt)
+    assert len(publishes(svc_desk)) == 1
+
+
+def test_a_result_verified_as_the_owner_ends_the_run_is_not_accepted(svc_desk):
+    """The second result's settling waits for the first one's publication;
+    the owner ends the run meanwhile."""
+    run = standing_run(svc_desk, tier="plain")
+    desk_says(svc_desk, publish=[{**says(PR), "wait_for": "go"}])
+    first = submitted(svc_desk, run, b"7", instance="p1")
+    second = submitted(svc_desk, run, b"6", instance="p1", worker=W2)
+    answers = {}
+    checks = [threading.Thread(target=lambda a=a: answers.update({a: svc_desk.request_check(
+        COORD, a)})) for a in (first, second)]
+    checks[0].start()
+    try:
+        assert waited(lambda: publishes(svc_desk)), "the first publication did not start"
+        checks[1].start()
+        assert waited(lambda: svc_desk.ledger.get("Attempt", second)["state"] == "verified")
+        svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+    finally:
+        (desk_workspace(svc_desk) / "go").touch()
+        for check in checks:
+            check.join(20)
+    assert answers[first]["publication"]["reference"] == PR
+    assert answers[second]["state"] == "verified" and "has ended" in answers[second]["not_accepted"]
+    assert svc_desk.ledger.get("Attempt", second)["state"] == "verified"
+    assert len(publishes(svc_desk)) == 1
+
+
+def test_a_handed_back_units_result_is_not_accepted_under_the_standing_decision(svc_desk,
+                                                                               monkeypatch):
+    run = standing_run(svc_desk)
+    with monkeypatch.context() as patched:
+        patched.setattr(svc_desk, "_settle", lambda attempt_id: {})
+        attempt, _ = proved(svc_desk, run)
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+    out = svc_desk._settle(attempt)
+    assert out["state"] == "verified" and "handed_back" in out["not_accepted"]
+    with pytest.raises(GuardError, match="handed_back"):
+        svc_desk.ledger.transition(attempt, "accepted", {"standing_decision": run["decision_id"]},
+                                   SERVICE)
+    accepted = svc_desk.accept_result(OWNER, attempt, decided("accept it"))
+    assert accepted["state"] == "accepted" and "publication" not in accepted
+    assert publishes(svc_desk) == []
+
+
+def test_a_publication_that_could_not_be_recorded_is_still_answered(svc_desk, monkeypatch):
+    run = standing_run(svc_desk)
+    real = svc_desk.ledger.update
+
+    def fails(kind, entity_id, changes, actor):
+        if "publication" in changes:
+            raise RuntimeError("the disk is full")
+        return real(kind, entity_id, changes, actor)
+    monkeypatch.setattr(svc_desk.ledger, "update", fails)
+    attempt, checked = proved(svc_desk, run, publish=[says(PR)])
+    assert (checked["verdict"], checked["state"]) == ("accepted", "accepted")
+    shown = checked["publication"]
+    assert shown["recorded"] is False and shown["reference"] == PR
+    assert "the disk is full" in shown["detail"] and "publish_again" in shown["detail"]
+    assert publication(svc_desk, attempt) is None and unit_state(svc_desk) == "held"
+    monkeypatch.setattr(svc_desk.ledger, "update", real)
+    desk_says(svc_desk, publish=[says(PR, "found the one already published")])
+    assert svc_desk.publish_again(COORD, attempt)["publication"]["reference"] == PR
+    assert unit_state(svc_desk) == "published"
+
+
+def test_a_publish_step_that_times_out_is_recorded_as_failed(svc_desk, packs_root):
+    manifest = packs_root / "desk-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace(
+        "timeout_s = 600\n\n[workspace]", "timeout_s = 1\n\n[workspace]"))
+    run = standing_run(svc_desk)
+    attempt, checked = proved(svc_desk, run, publish=[{**says(PR), "sleep": 5}])
+    recorded = publication(svc_desk, attempt)
+    assert (recorded["reference"], recorded["exit"]) == (None, None)
+    assert "timed out" in recorded["detail"] and checked["state"] == "accepted"
+    assert unit_state(svc_desk) == "held"
+
+
+def test_source_and_publish_commands_run_with_their_own_environment(svc_desk, packs_root,
+                                                                     monkeypatch):
+    monkeypatch.setenv("ARF_SOURCE_TOKEN", "s")
+    monkeypatch.setenv("ARF_PUBLISH_TOKEN", "p")
+    manifest = packs_root / "desk-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace(
+        'reasons = ["too_hard", "other"]', 'reasons = ["too_hard", "other"]\nenv = ["ARF_SOURCE_TOKEN"]')
+        .replace("timeout_s = 600\n\n[workspace]",
+                 'timeout_s = 600\nenv = ["ARF_PUBLISH_TOKEN"]\n\n[workspace]'))
+    run = standing_run(svc_desk)
+    proved(svc_desk, run, publish=[says(PR)])
+    for command in ("precondition", "next"):
+        names = desk_env(svc_desk, command)
+        assert "ARF_SOURCE_TOKEN" in names
+        assert not {"HOME", "ARF_PUBLISH_TOKEN"} & set(names), command
+    names = desk_env(svc_desk, "publish")
+    assert "ARF_PUBLISH_TOKEN" in names and not {"HOME", "ARF_SOURCE_TOKEN"} & set(names)

@@ -227,7 +227,9 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
                                                      "run also accepts, and so publishes, each "
                                                      "result the service's check verifies on "
                                                      "the run's scoring target; only for a pack "
-                                                     "that permits it"}}),
+                                                     "that permits it. Pass true only when the "
+                                                     "owner's decision named it: the question "
+                                                     "put to them asked for it and they agreed"}}),
      lambda s, a, x, c: s.start_run(a, x["pack"], x["tier"], x["mode"], x["decision"],
                                  **_optional(x, budget=None, mode_locked=False,
                                              standing_acceptance=False))),
@@ -303,7 +305,8 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
               "reason": STRING}),
      lambda s, a, x, c: s.release_unit(a, x["run_id"], x["unit"], x["reason"])),
     ("publish_again", "Run the pack's publish step again for an accepted result whose "
-                      "publication holds no reference.",
+                      "publication holds no reference; a step that already published it reports "
+                      "that reference instead of publishing again.",
      _schema({"attempt_id": STRING}),
      lambda s, a, x, c: s.publish_again(a, x["attempt_id"])),
     ("usage", "Show a run's token usage and wall-clock time by role.",

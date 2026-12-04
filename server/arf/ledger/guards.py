@@ -176,6 +176,7 @@ def check(view, attempt: dict[str, Any], to_state: str, evidence: dict[str, Any]
         else:
             _require(actor.role == "human_owner", "only the human owner accepts, or the ledger "
                                                   "service under the owner's standing decision")
+        one_result_per_unit(view, attempt)
         target = view.get("Target", attempt["target_id"])
         _require(target["role"] != "branch" or bool(target.get("approved_by")),
                  "the branch target has not been approved by the human owner")
@@ -188,7 +189,7 @@ def standing_decision(view, attempt: dict[str, Any], evidence: dict[str, Any]) -
     """The service accepts a result only under the owner's standing decision:
     its run carries a standing acceptance, the result is on the run's scoring
     target, the evidence names the decision that started the run with it,
-    and the unit the attempt works on, if any, is not withdrawn."""
+    and the unit the attempt works on, if any, is held or lapsed."""
     run = view.get("Run", attempt["run_id"])
     _require(run.get("standing_acceptance") is True,
              f"run {run['id']} has no standing acceptance; the owner accepts each result")
@@ -206,9 +207,33 @@ def standing_decision(view, attempt: dict[str, Any], evidence: dict[str, Any]) -
              f"the evidence does not name the decision that started run {run['id']} with its "
              "standing acceptance")
     for unit in view.query("Unit", run_id=run["id"], unit=attempt["instance"]):
-        _require(unit["state"] != "withdrawn",
-                 f"unit {unit['unit']} is withdrawn; its result is not accepted under the "
-                 "standing acceptance")
+        _require(unit["state"] in ("held", "lapsed"),
+                 f"unit {unit['unit']} is {unit['state']}; a result is accepted under the "
+                 "standing acceptance only on a held or lapsed unit")
+
+
+def accepted_on_unit(view, run_id: str, unit_id: str) -> dict[str, Any] | None:
+    """The attempt of the run accepted on its scoring target for `unit_id`,
+    for a unit the run took from its source; None when there is none."""
+    if not view.query("Unit", run_id=run_id, unit=unit_id):
+        return None
+    run = view.get("Run", run_id)
+    for att in view.query("Attempt", run_id=run_id, instance=unit_id, state="accepted"):
+        if att["target_id"] == run["scoring_target_id"]:
+            return att
+    return None
+
+
+def one_result_per_unit(view, attempt: dict[str, Any]) -> None:
+    """A unit a run took has one accepted result on the run's scoring target,
+    whoever accepts it."""
+    run = view.get("Run", attempt["run_id"])
+    if attempt["target_id"] != run["scoring_target_id"]:
+        return
+    other = accepted_on_unit(view, run["id"], attempt["instance"])
+    _require(other is None or other["id"] == attempt["id"],
+             f"unit {attempt['instance']} has an accepted result (attempt {other and other['id']}); "
+             "a unit takes one accepted result")
 
 
 def binding_rule(view, attempt: dict[str, Any]) -> None:

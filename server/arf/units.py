@@ -241,9 +241,10 @@ def _argv(pack: Pack, template: list[str], workspace: Path | None, **values: Any
 
 
 def _run(pack: Pack, argv: list[str]) -> command.Outcome:
-    """Run one of the source's commands in a directory of its own."""
+    """Run one of the source's commands in a directory of its own, with the
+    environment names of the [source] table."""
     with tempfile.TemporaryDirectory(prefix="arf-source-") as tmp:
-        return command.run(argv, Path(tmp).resolve(), pack.check_env, pack.source.timeout_s)
+        return command.run(argv, Path(tmp).resolve(), pack.source.env, pack.source.timeout_s)
 
 
 def _failed(outcome: command.Outcome) -> str | None:

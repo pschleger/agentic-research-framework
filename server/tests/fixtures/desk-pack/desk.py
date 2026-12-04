@@ -13,11 +13,15 @@ first, for up to 30 seconds, so that a test decides when the call answers). With
 that the unit was released, `beat` that the lease holds, and `publish` that
 nothing was published.
 
+Every call also writes the names of its environment variables, as a JSON
+list, to `env-<subcommand>.json` in the workspace.
+
 `precondition --workspace DIR` answers one JSON object and exits 0, unless
 DIR holds a file `broken` (it exits 1) or a file `garbage` (it writes text that
 is not JSON)."""
 import argparse
 import json
+import os
 import pathlib
 import sys
 import time
@@ -67,6 +71,7 @@ def main():
         parser.add_argument(option)
     opts = parser.parse_args()
     workspace = pathlib.Path(opts.workspace)
+    (workspace / f"env-{opts.command}.json").write_text(json.dumps(sorted(os.environ)))
     if opts.command == "precondition":
         return precondition(workspace)
     call = {"command": opts.command, **{k: v for k, v in vars(opts).items()

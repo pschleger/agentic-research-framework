@@ -369,7 +369,8 @@ class LedgerService:
 
     def _precondition(self, pack: Pack) -> dict | None:
         """Run the pack's precondition and return its answer; None for a pack
-        without one. A precondition that does not exit 0 with one JSON object
+        without one. It runs with the environment names of the pack's [source]
+        table. A precondition that does not exit 0 with one JSON object
         refuses with its output."""
         if pack.precondition is None:
             return None
@@ -377,7 +378,7 @@ class LedgerService:
         values = {} if workspace is None else {"workspace": workspace}
         with tempfile.TemporaryDirectory(prefix="arf-precondition-") as tmp:
             outcome = command.run(pack.fill_command(pack.precondition, **values),
-                                  Path(tmp).resolve(), pack.check_env)
+                                  Path(tmp).resolve(), pack.source_env)
         if outcome.exit != 0 or outcome.problem:
             why = outcome.problem or f"it exited {outcome.exit}"
             raise GuardError(f"the precondition of pack {pack.name} is not met ({why}); "
@@ -746,8 +747,8 @@ class LedgerService:
 
     def _unit_takes_an_attempt(self, run_id: str, unit_id: str) -> None:
         """Refuse an attempt on a unit the run no longer holds, or is handing
-        back, or on which another attempt is at work: one attempt at a time
-        works a unit."""
+        back, or that has an accepted result, or on which another attempt is
+        at work: one attempt at a time works a unit."""
         unit = units.unit_of(self.ledger, run_id, unit_id)
         _require(unit["state"] == "held",
                  f"unit {unit_id} is {unit['state']}{self._settled_why(unit)}; an attempt is "
@@ -755,7 +756,18 @@ class LedgerService:
         _require(self._unit_calls.get(run_id) != units.HANDING_BACK,
                  f"unit {unit_id} is being handed back; an attempt is opened only on the unit "
                  "the run holds")
+        self._no_accepted_result(run_id, unit_id)
         self._one_at_work(run_id, unit_id)
+
+    def _no_accepted_result(self, run_id: str, unit_id: str) -> None:
+        """Refuse further work on a unit that has an accepted result: a unit
+        takes one, which is published, or published again with
+        publish_again."""
+        accepted = guards.accepted_on_unit(self.ledger, run_id, unit_id)
+        if accepted is not None:
+            raise GuardError(f"attempt {accepted['id']} on unit {unit_id} is accepted; a unit "
+                             "takes one accepted result and no further attempt. Its publication "
+                             "is run again with publish_again")
 
     def _one_at_work(self, run_id: str, unit_id: str, attempt_id: str | None = None) -> None:
         """Refuse a step that sets an attempt (other than `attempt_id`) to
@@ -890,11 +902,13 @@ class LedgerService:
     def assign_revision(self, actor: Actor, attempt_id: str) -> None:
         """Free an attempt for a new worker to revise. An attempt in review or
         verified is reopened first, which needs a reproduced defect or a
-        failed check. Refused on an attempt whose unit is withdrawn."""
+        failed check. Refused on an attempt whose unit is withdrawn, and on
+        one it would reopen on a unit that has an accepted result."""
         att = self._get("Attempt", attempt_id)
         self._not_withdrawn(att)
         if att["state"] in ("in_review", "verified"):
             if self.ledger.query("Unit", run_id=att["run_id"], unit=att["instance"]):
+                self._no_accepted_result(att["run_id"], att["instance"])
                 self._one_at_work(att["run_id"], att["instance"], attempt_id)
             self.ledger.transition(attempt_id, "open", {}, SERVICE)
         self.ledger.release_attempt(attempt_id, actor)
@@ -1380,8 +1394,21 @@ class LedgerService:
         publish an accepted one when its pack names a publish step, outside
         the lock (see arf.publish.settle). Return the attempt's `state` and
         its `publication`, when it was published; nothing for a run whose
-        pack has neither."""
-        return publish.settle(self, attempt_id)
+        pack has neither. It never raises: the call's own work is recorded
+        by then, so a failure is answered as a `publication` with
+        `recorded: false` (see arf.publish.unrecorded)."""
+        try:
+            return publish.settle(self, attempt_id)
+        except Exception as exc:
+            log.exception("attempt %s could not be settled", attempt_id)
+            out = {"publication": publish.unrecorded(exc)}
+            with self._lock:
+                if not self._closed:
+                    try:
+                        out["state"] = self.ledger.get("Attempt", attempt_id)["state"]
+                    except Exception:
+                        pass
+            return out
 
     def _standing_decision(self, run_id: str) -> str | None:
         """The ID of the owner's decision that started the run with a

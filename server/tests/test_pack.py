@@ -257,6 +257,30 @@ def test_check_env_names_are_plain_variable_names(tmp_path):
     assert any("[checker] env" in p for p in problems)
 
 
+def test_source_and_publish_name_their_own_environment(tmp_path):
+    pack = load_pack(DESK)
+    assert pack.source.env == () and pack.source_env == () and pack.publish.env == ()
+    assert load_pack(TOY).source_env == ()
+    root = edited_desk(tmp_path, lambda t: t.replace(
+        'reasons = ["too_hard", "other"]', 'reasons = ["too_hard", "other"]\nenv = ["DESK_TOKEN"]')
+        .replace("timeout_s = 600\n\n[workspace]", 'timeout_s = 600\nenv = ["GH_TOKEN"]\n\n[workspace]'))
+    pack = load_pack(root)
+    assert pack.source.env == ("DESK_TOKEN",) and pack.source_env == ("DESK_TOKEN",)
+    assert pack.publish.env == ("GH_TOKEN",) and pack.check_env == ("HOME",)
+
+
+@pytest.mark.parametrize("table, old", [
+    ("[source] env", 'reasons = ["too_hard", "other"]'),
+    ("[publish] env", "timeout_s = 600\n\n[workspace]"),
+])
+@pytest.mark.parametrize("env", ['["A=B"]', '"HOME"', "[1]"])
+def test_source_and_publish_env_names_are_plain_variable_names(tmp_path, table, old, env):
+    tail = "\n\n[workspace]" if "workspace" in old else ""
+    head = old[:-len(tail)] if tail else old
+    problems = desk_problems(tmp_path, lambda t: t.replace(old, f"{head}\nenv = {env}{tail}"))
+    assert any(f"{table} must be a list of plain variable names" in p for p in problems)
+
+
 def test_fill_command_refuses_a_placeholder_with_no_value():
     pack = load_pack(DESK)
     argv = pack.fill_command(pack.source.beat, workspace="/w", unit="u-1")

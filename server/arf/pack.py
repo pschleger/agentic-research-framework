@@ -70,7 +70,9 @@ def fill(template: list[str], values: dict[str, Any]) -> list[str]:
 class Source:
     """Where a run's units of work come from: commands that hand out the next
     unit of a tier, keep a claimed unit alive and give one back, with the
-    pattern a unit's ID and each of its parameters must match."""
+    pattern a unit's ID and each of its parameters must match. `env` names
+    the variables of the service's environment these commands, and the
+    pack's precondition, are given besides `PATH` and `TMPDIR`."""
     next: list[str]
     beat: list[str]
     release: list[str]
@@ -79,6 +81,7 @@ class Source:
     id: re.Pattern
     params: dict[str, re.Pattern]
     reasons: tuple[str, ...]
+    env: tuple[str, ...] = ()
 
     def id_problem(self, unit_id: Any) -> str | None:
         """Why a unit's ID does not conform (it must be a string matching `id`
@@ -104,9 +107,16 @@ class Source:
 
 @dataclass(frozen=True)
 class Publish:
-    """The command that publishes a verified result, and its time limit."""
+    """The command that publishes an accepted result, its time limit, and the
+    variables of the service's environment it is given besides `PATH` and
+    `TMPDIR` (`env`). The command may be run again for a result it already
+    published (after a timeout, a crash, or a publication the service could
+    not record), so it first looks for what it already published for the
+    unit and reports that reference instead of publishing again (see
+    arf.publish)."""
     command: list[str]
     timeout_s: int
+    env: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -188,14 +198,17 @@ class Pack:
             source.get("timeout_s", DEFAULT_SOURCE_TIMEOUT_S),
             re.compile(source["id"]),
             {k: re.compile(v) for k, v in source.get("params", {}).items()},
-            tuple(source.get("reasons", ())))
+            tuple(source.get("reasons", ())), tuple(source.get("env", ())))
+        # The names the source's commands and the precondition are given.
+        self.source_env: tuple[str, ...] = () if self.source is None else self.source.env
         self._source_params: dict[str, dict[str, Any]] = {
             tier: dict(table["source"]) for tier, table in manifest.get("tiers", {}).items()
             if "source" in table}
         self.standing_acceptance: bool = manifest.get("acceptance", {}).get("standing", False)
         publish = manifest.get("publish")
         self.publish: Publish | None = None if publish is None else Publish(
-            list(publish["command"]), publish.get("timeout_s", DEFAULT_PUBLISH_TIMEOUT_S))
+            list(publish["command"]), publish.get("timeout_s", DEFAULT_PUBLISH_TIMEOUT_S),
+            tuple(publish.get("env", ())))
         workspace = manifest.get("workspace")
         self.workspace: Workspace | None = None if workspace is None else Workspace(
             workspace["path"],
@@ -424,6 +437,7 @@ def _source_problems(m: dict[str, Any], tiers: dict[str, Any]) -> list[str]:
         reasons = source.get("reasons", [])
         if not (isinstance(reasons, list) and all(isinstance(r, str) and r for r in reasons)):
             problems.append("[source] reasons must be a list of strings")
+        problems += _env_problems("[source] env", source.get("env", []))
 
     if "acceptance" in m:
         acceptance = m["acceptance"]
@@ -445,6 +459,7 @@ def _source_problems(m: dict[str, Any], tiers: dict[str, Any]) -> list[str]:
                 templates.append(publish["command"])
             if "timeout_s" in publish and not _positive_int(publish["timeout_s"]):
                 problems.append("[publish] timeout_s must be a positive integer")
+            problems += _env_problems("[publish] env", publish.get("env", []))
 
     workspace = m.get("workspace")
     if "workspace" in m:
@@ -478,14 +493,18 @@ def _source_problems(m: dict[str, Any], tiers: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _env_problems(where: str, env: Any) -> list[str]:
+    """Faults in a table's `env`: a list of plain variable names."""
+    if isinstance(env, list) and all(isinstance(n, str) and ENV_NAME.match(n) for n in env):
+        return []
+    return [f"{where} must be a list of plain variable names"]
+
+
 def _checker_run_problems(checker: dict[str, Any]) -> list[str]:
     problems = []
     if "timeout_s" in checker and not _positive_int(checker["timeout_s"]):
         problems.append("[checker] timeout_s must be a positive integer")
-    env = checker.get("env", [])
-    if not (isinstance(env, list) and all(isinstance(n, str) and ENV_NAME.match(n) for n in env)):
-        problems.append("[checker] env must be a list of plain variable names")
-    return problems
+    return problems + _env_problems("[checker] env", checker.get("env", []))
 
 
 def _problems(root: Path, m: dict[str, Any]) -> list[str]:
