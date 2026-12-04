@@ -80,13 +80,19 @@ class Source:
     params: dict[str, re.Pattern]
     reasons: tuple[str, ...]
 
+    def id_problem(self, unit_id: Any) -> str | None:
+        """Why a unit's ID does not conform (it must be a string matching `id`
+        in full); None when it conforms."""
+        if isinstance(unit_id, str) and self.id.fullmatch(unit_id):
+            return None
+        return f"unit id {unit_id!r} does not match the pattern {self.id.pattern!r}"
+
     def problems(self, unit_id: str, params: dict[str, Any]) -> list[str]:
         """Why a unit does not conform: its ID must match `id` in full, and it
         must carry every declared parameter as a string matching in full. Empty
         when it conforms."""
-        problems = []
-        if not (isinstance(unit_id, str) and self.id.fullmatch(unit_id)):
-            problems.append(f"unit id {unit_id!r} does not match the pattern {self.id.pattern!r}")
+        problem = self.id_problem(unit_id)
+        problems = [problem] if problem else []
         for name, pattern in self.params.items():
             if name not in params:
                 problems.append(f"unit parameter {name!r} is missing")
@@ -254,12 +260,16 @@ class Pack:
     # ---- command lines ------------------------------------------------
     def check_argv(self, instance_id: str, candidate: Path, command: list[str] | None = None,
                    checker: Path | None = None, heldout: Path | None = None,
-                   workspace: Path | None = None) -> list[str]:
+                   workspace: Path | None = None,
+                   params: Mapping[str, Any] | None = None) -> list[str]:
         """The checker's argv for one instance and candidate file. `command` and
         `checker` replace the manifest's template and checker file, for a
         checker held outside the pack. `heldout` fills `{heldout}` and
-        `workspace` fills `{workspace}`."""
-        values = {**self.instance(instance_id).params, "candidate": candidate,
+        `workspace` fills `{workspace}`. `params` are the instance's
+        parameters, for an instance the pack does not list (a unit taken from
+        its source); without them they are the listed instance's."""
+        own = self.instance(instance_id).params if params is None else params
+        values = {**own, "candidate": candidate,
                   "checker": checker or self.checker_path, "pack": self.root}
         if heldout is not None:
             values["heldout"] = heldout

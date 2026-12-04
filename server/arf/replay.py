@@ -322,8 +322,10 @@ def _replay_check(export_dir: Path, checkrun: dict[str, Any], heldout: Path | No
                                      "match the hash recorded for it")
             try:
                 env_names = load_pack(pack).check_env
-            except PackError:
-                pass
+            except PackError as exc:
+                raise _CannotRun(f"the pack copy in the export, {pack_copy_name(name, digest)}, "
+                                 f"cannot be loaded, so the environment its check names is "
+                                 f"unknown: {exc}") from exc
             unfilled = placeholders(template) - CHECK_BUILTINS - set(params)
             if "workspace" in unfilled or "workspace_rev" in checkrun:
                 workspace_dir = _workspace(workspace)

@@ -19,8 +19,9 @@ from arf.service import LedgerService
 from arf.ui import areas
 from arf.ui.record import Record
 from arf.ui.source import UiProject
-from helpers import (COORD, OTHER, OWNER, TOY, W1, W2, add_pack, decided, end, frozen_run,
-                     reregister, review_run, submitted, toy_run, two_packs, work)
+from helpers import (COORD, OTHER, OWNER, TOY, W1, W2, add_pack, decided, desk_run, end,
+                     frozen_run, reregister, review_run, submitted, take, toy_run, two_packs,
+                     work)
 
 SEVEN = hashlib.sha256(b"7").hexdigest()
 
@@ -424,6 +425,23 @@ def test_removing_one_pack_while_another_has_an_open_run(svc):
     assert after.get("Run", other)["state"] == "open"
     for kind, rows in before.items():
         assert by_id(after.query(kind, run_id=other)) == rows, kind
+
+
+def test_removing_a_pack_takes_its_units(svc_desk):
+    toy_run(svc_desk)
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1")
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+    take(svc_desk, run, "u-2")
+    end(svc_desk, run["run_id"])
+    taken = ids(svc_desk.ledger.query("Unit"))
+    done = removal.prepare(svc_desk.ledger, svc_desk.project_dir, "desk-pack", [],
+                           decided("remove the pack"), OWNER, CLOCK)
+    assert done.removed["Unit"] == taken and done.summary["records"]["Unit"] == 2
+    after = MemoryLedger(done.events)
+    assert after.query("Unit") == []
+    assert not [e for e in done.events if e["kind"] == "Unit"]
+    assert holdings.pack_names(after) == [TOY]
 
 
 def test_events_that_do_not_replay_without_the_pack_are_refused(svc, monkeypatch):

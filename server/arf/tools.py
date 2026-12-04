@@ -285,6 +285,16 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
                         "verified is reopened on a reproduced defect.",
      _schema({"attempt_id": STRING}),
      lambda s, a, x, c: s.assign_revision(a, x["attempt_id"])),
+    ("next_unit", "Take the next unit of work for a run whose tier takes its instances from "
+                  "the pack's source, and record it as an instance of the run; or learn when "
+                  "to ask again.",
+     _schema({"run_id": STRING}),
+     lambda s, a, x, c: s.next_unit(a, x["run_id"])),
+    ("release_unit", "Hand the unit a run holds back to the pack's source with one of the "
+                     "pack's reasons.",
+     _schema({"run_id": STRING, "unit": {"type": "string", "description": "The unit's ID"},
+              "reason": STRING}),
+     lambda s, a, x, c: s.release_unit(a, x["run_id"], x["unit"], x["reason"])),
     ("usage", "Show a run's token usage and wall-clock time by role.",
      _schema({"run_id": STRING}),
      lambda s, a, x, c: s.usage(a, x["run_id"])),

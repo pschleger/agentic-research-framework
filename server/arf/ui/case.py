@@ -7,7 +7,7 @@ import codecs
 from datetime import datetime
 from typing import Callable
 
-from arf import figures
+from arf import figures, units
 from arf.ledger import guards
 from arf.pack import Pack
 from arf.ui import views
@@ -116,7 +116,7 @@ def case(record: Record, run_id: str, pack: Pack | None, artifact: Artifact) -> 
     facts = _Facts(record, run, attempts, artifact)
     return {
         "summary": {**summary, "required_reviews": run["required_reviews"]},
-        "result": _result(run, pack, attempts, best),
+        "result": _result(ledger, run, pack, attempts, best),
         "evidence": [facts.evidence(a) for a in attempts if a["state"] in ("verified", "accepted")],
         "path": facts.path(),
         "decisions": [{"id": d["id"], "action": d["action"], "question": d["question"],
@@ -132,10 +132,12 @@ def case(record: Record, run_id: str, pack: Pack | None, artifact: Artifact) -> 
     }
 
 
-def _result(run: dict, pack: Pack | None, attempts: list[dict], best: dict) -> dict:
+def _result(ledger, run: dict, pack: Pack | None, attempts: list[dict], best: dict) -> dict:
+    """A row per instance of the run (for a tier that names a source, per unit
+    the run took); without the pack, per instance its attempts name."""
     scoring = [a for a in attempts if a["target_id"] == run["scoring_target_id"]]
     if pack is not None and run["tier"] in pack.tiers():
-        instances = [(i.id, i.params) for i in pack.instances(run["tier"])]
+        instances = [(i.id, i.params) for i in units.instances(ledger, pack, run)]
     else:
         names = dict.fromkeys(a["instance"] for a in attempts)
         instances = [(name, _params(pack, name)) for name in names]

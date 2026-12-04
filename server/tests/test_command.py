@@ -36,6 +36,22 @@ def test_a_json_value_that_is_not_an_object_is_a_problem(tmp_path):
     assert outcome.answer is None and "one JSON object" in outcome.problem
 
 
+@pytest.mark.parametrize("printed", ["{} x", "{}x", "3", "3.5", '"text"'])
+def test_trailing_text_or_a_bare_value_is_a_problem(tmp_path, printed):
+    outcome = command.run(py(tmp_path, f"print({printed!r})"), tmp_path)
+    assert outcome.answer is None and "one JSON object" in outcome.problem
+
+
+def test_output_larger_than_a_pipe_holds_is_read_whole_and_cut(tmp_path):
+    source = ("import sys\nsys.stdout.write('o' * 150000)\nsys.stderr.write('e' * 150000)\n"
+              "sys.stdout.flush()")
+    started = time.monotonic()
+    outcome = command.run(py(tmp_path, source), tmp_path, timeout=20)
+    assert outcome.exit == 0 and outcome.problem is not None  # not JSON, and not cut short
+    assert outcome.output == "o" * 8000 and outcome.stdout == "o" * 8000
+    assert time.monotonic() - started < 10
+
+
 def test_no_output_is_a_problem(tmp_path):
     outcome = command.run(py(tmp_path, "pass"), tmp_path)
     assert outcome.answer is None and "one JSON object" in outcome.problem

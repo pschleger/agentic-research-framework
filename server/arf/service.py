@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from . import command, figures, removal
+from . import command, figures, removal, units
 from .holdings import artifact_hashes
 from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
@@ -60,12 +60,14 @@ CHANGES: dict[str, str] = {}
 CONCERNS = {"run_id": "Run", "attempt_id": "Attempt", "target_id": "Target"}
 
 
-def tool(*roles: str, changes: str | None = None) -> Callable:
+def tool(*roles: str, changes: str | None = None, waits: bool = False) -> Callable:
     """Mark a method as a tool for `roles`. The call is refused for any other
     role, and runs under the service lock so guards and writes are atomic.
     `changes` names the argument (`run_id`, `attempt_id` or `target_id`) of
     a tool that changes a run's record: the call is refused once that run
-    has ended."""
+    has ended. A tool that `waits` on a program outside the service runs
+    without the lock once these checks are made, and takes the lock itself
+    around what it reads and writes, so other calls go on while it waits."""
     def decorate(method: Callable) -> Callable:
         ENTITLED[method.__name__] = roles
         if changes is not None:
@@ -87,7 +89,9 @@ def tool(*roles: str, changes: str | None = None) -> Callable:
                     run = self._run_concerned(changes, named.get(changes))
                     if run is not None:
                         _still_open(run)
-                return method(self, actor, *args, **kwargs)
+                if not waits:
+                    return method(self, actor, *args, **kwargs)
+            return method(self, actor, *args, **kwargs)
         return guarded
     return decorate
 
@@ -141,6 +145,8 @@ class LedgerService:
         self.check_timeout = 600.0
         self._lock = threading.RLock()
         self._closed = False
+        # The runs whose source is being asked for a unit or told of a hand-back.
+        self._unit_calls: set[str] = set()
 
     # ---- closing ------------------------------------------------------
     @contextlib.contextmanager
@@ -148,6 +154,13 @@ class LedgerService:
         """Hold the service: no call runs on it until the block ends, and a
         call under way ends first. Not a tool."""
         with self._lock:
+            yield
+
+    @contextlib.contextmanager
+    def _serving(self) -> Iterator[None]:
+        """Hold the lock, for a service that is not closed."""
+        with self._lock:
+            self._still_serving()
             yield
 
     def close(self) -> None:
@@ -565,7 +578,10 @@ class LedgerService:
     def run_state(self, actor: Actor, run_id: str) -> dict:
         """The run's targets and attempts, its best verified score per
         instance, the pack's aggregate over them, and how many of the tier's
-        instances that covers: as fixed at its end, for a run that has ended."""
+        instances that covers: as fixed at its end, for a run that has ended.
+        For a run whose tier takes its instances from the pack's source, also
+        the unit it holds (`unit`, None when it holds none) and how many units
+        it took and how they stand (`units`)."""
         run = self._get("Run", run_id)
         targets = [self.ledger.get("Target", run["scoring_target_id"])]
         targets += self.ledger.query("Target", run_id=run_id)
@@ -577,6 +593,15 @@ class LedgerService:
         else:
             best = self._best(run)
             score, coverage = self._score(run, best), self._coverage(run, best)
+        taken = {}
+        try:
+            pack = self._run_pack(run)
+        except GuardError:  # an ended run's figures need no pack copy
+            pack = None
+        if units.sourced(pack, run):
+            holding = units.held(self.ledger, run_id)
+            taken = {"unit": units.described(holding) if holding else None,
+                     "units": units.counts(self.ledger, run)}
         return {
             "run": run_id, "state": state, "mode": run["mode"], "budget": run["budget"],
             "targets": [{"id": t["id"], "role": t["role"], "version": t["version"],
@@ -587,13 +612,14 @@ class LedgerService:
             "best": best,
             "score": score,
             **coverage,
+            **taken,
         }
 
     def _score(self, run: dict[str, Any], best: dict[str, dict]) -> float | None:
         return figures.score(self._run_pack(run), best)
 
     def _coverage(self, run: dict[str, Any], best: dict[str, dict]) -> dict[str, int]:
-        return figures.coverage(self._run_pack(run), run, best)
+        return figures.coverage(self.ledger, self._run_pack(run), run, best)
 
     def _best(self, run: dict[str, Any]) -> dict[str, dict]:
         return figures.best(self.ledger, run, self._run_pack(run))
@@ -627,8 +653,10 @@ class LedgerService:
                      timebox_minutes: float | None = None) -> str:
         run = self._get("Run", run_id)
         pack = self._run_pack(run)
-        _require(instance in {i.id for i in pack.instances(run["tier"])},
+        _require(instance in {i.id for i in units.instances(self.ledger, pack, run)},
                  f"instance {instance!r} is not in tier {run['tier']} of pack {pack.name}")
+        if units.sourced(pack, run):
+            self._unit_takes_an_attempt(run_id, instance)
         target = self._get("Target", target_id or run["scoring_target_id"])
         _require(target["id"] == run["scoring_target_id"] or target.get("run_id") == run_id,
                  f"target {target['id']} does not belong to run {run_id}")
@@ -645,6 +673,18 @@ class LedgerService:
                            if timebox_minutes is not None else None)}, actor)
         self.log_message(run_id, actor.id, attempt_id, brief.encode("utf-8"))
         return attempt_id
+
+    def _unit_takes_an_attempt(self, run_id: str, unit_id: str) -> None:
+        """Refuse an attempt on a unit the run no longer holds, or on which
+        another attempt is at work: one attempt at a time works a unit."""
+        unit = units.unit_of(self.ledger, run_id, unit_id)
+        _require(unit["state"] == "held",
+                 f"unit {unit_id} is {unit['state']}; an attempt is opened only on the unit the "
+                 "run holds")
+        busy = units.at_work(self.ledger, run_id, unit_id)
+        if busy is not None:
+            raise GuardError(f"attempt {busy['id']} on unit {unit_id} is {busy['state']}; one "
+                             "attempt at a time works a unit")
 
     @tool("coordinator", changes="run_id")
     def open_branch_target(self, actor: Actor, run_id: str, statement: str, relation: str,
@@ -763,6 +803,25 @@ class LedgerService:
         self._get("Run", run_id)
         return figures.usage(self.ledger, run_id)
 
+    @tool("coordinator", changes="run_id", waits=True)
+    def next_unit(self, actor: Actor, run_id: str) -> dict:
+        """Take the next unit for a run whose tier takes its instances from
+        the pack's source, and record it as an instance of the run (see
+        arf.units.take). The source is asked without holding the service."""
+        with self._serving():
+            run = self._get("Run", run_id)
+        return units.take(self, run)
+
+    @tool("coordinator", changes="run_id", waits=True)
+    def release_unit(self, actor: Actor, run_id: str, unit: str, reason: str) -> dict:
+        """Hand the run's held unit `unit` back to the source with one of the
+        pack's reasons, and record it (see arf.units.hand_back)."""
+        with self._serving():
+            run = self._get("Run", run_id)
+            units.sourced_pack(self, run)
+            record = units.unit_of(self.ledger, run_id, unit)
+        return units.hand_back(self, record, reason)
+
     # ---- worker -------------------------------------------------------
     @tool("worker", changes="attempt_id")
     def my_brief(self, actor: Actor, attempt_id: str) -> dict:
@@ -772,13 +831,17 @@ class LedgerService:
             att = self.ledger.get("Attempt", attempt_id)
         run = self.ledger.get("Run", att["run_id"])
         pack = self._run_pack(run)
-        inst = pack.instance(att["instance"])
+        inst = units.instance(self.ledger, pack, run, att["instance"])
         starting = self._in_project(run["pack"], pack, inst.starting) if inst.starting else None
-        return {"attempt_id": attempt_id, "instance": att["instance"], "params": inst.params,
-                "starting": str(starting) if starting else None,
-                "route": att["route"], "brief": att.get("brief", ""), "claim": att["claim"],
-                "revision": att["revision"], "timebox_minutes": att.get("timebox_minutes"),
-                "expires_at": att.get("expires_at")}
+        brief = {"attempt_id": attempt_id, "instance": att["instance"], "params": inst.params,
+                 "starting": str(starting) if starting else None,
+                 "route": att["route"], "brief": att.get("brief", ""), "claim": att["claim"],
+                 "revision": att["revision"], "timebox_minutes": att.get("timebox_minutes"),
+                 "expires_at": att.get("expires_at")}
+        if units.sourced(pack, run):
+            unit = units.unit_of(self.ledger, run["id"], att["instance"])
+            brief["source_text"] = units.quoted(unit["text"])
+        return brief
 
     def expire_due(self) -> list[str]:
         """Expire every open attempt whose time has passed; return their IDs.
@@ -952,7 +1015,8 @@ class LedgerService:
                        for s in att["review_slots"]]
             self.ledger.update("Attempt", attempt_id, {"review_slots": updated}, SERVICE)
         candidate = self._candidate(att)
-        inst = self._run_pack(self.ledger.get("Run", att["run_id"])).instance(att["instance"])
+        run = self.ledger.get("Run", att["run_id"])
+        inst = units.instance(self.ledger, self._run_pack(run), run, att["instance"])
         return {"attempt_id": attempt_id, "revision": att["revision"],
                 "candidate_sha256": candidate["sha256"], "assigned_check": mine["check"],
                 "claim": att["claim"], "instance": att["instance"], "params": inst.params}
@@ -1057,14 +1121,21 @@ class LedgerService:
         """The outcome of the frozen checker on `candidate`, with the pack as
         the check saw it and the Checker record."""
         pack, checker, path = self._frozen_checker(att)
+        params = self._instance_params(att)
         try:
             outcome = run_check(pack, att["instance"], candidate, checker["sha256"],
                                 timeout=self._check_limit(pack), checker_path=path,
                                 command=checker["command"], heldout=self._heldout(pack),
-                                workspace=self.workspace_of(pack))
+                                workspace=self.workspace_of(pack), params=params)
         except CheckerTampered as exc:
             raise GuardError(str(exc)) from exc
         return outcome, pack, checker
+
+    def _instance_params(self, att: dict[str, Any]) -> dict[str, Any]:
+        """The parameters of the instance an attempt works on: the run's
+        unit's, or the pack's instance's."""
+        run = self.ledger.get("Run", att["run_id"])
+        return units.instance(self.ledger, self._run_pack(run), run, att["instance"]).params
 
     def _store_output(self, att: dict[str, Any], outcome: CheckOutcome, kind: str,
                       **fields: Any) -> str:
@@ -1101,7 +1172,7 @@ class LedgerService:
             self.ledger.transition(attempt_id, "in_review", {}, SERVICE)
         output_sha = self._store_output(att, outcome, "check_output")
         pack = self._run_pack(run)
-        params = pack.instance(att["instance"]).params
+        params = self._instance_params(att)
         checkrun_id = self.ledger.create("CheckRun", {
             "attempt_id": attempt_id, "attempt_revision": att["revision"],
             "candidate_sha256": candidate["sha256"], "target_version": att["target_version"],
@@ -1286,7 +1357,8 @@ class LedgerService:
     def _records_of(self, run: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         """The records of a run, by kind: the run, its targets (the scoring
         target among them), their checker drafts and checkers, its attempts
-        with their artifacts, checks, reviews and defects, and its messages."""
+        with their artifacts, checks, reviews and defects, its messages and
+        the units it took."""
         targets = [self.ledger.get("Target", run["scoring_target_id"])]
         targets += self.ledger.query("Target", run_id=run["id"])
         target_ids = {t["id"] for t in targets}
@@ -1294,7 +1366,8 @@ class LedgerService:
         attempt_ids = {a["id"] for a in attempts}
         records: dict[str, list[dict[str, Any]]] = {
             "Run": [run], "Target": targets, "Attempt": attempts,
-            "Message": self.ledger.query("Message", run_id=run["id"])}
+            "Message": self.ledger.query("Message", run_id=run["id"]),
+            "Unit": self.ledger.query("Unit", run_id=run["id"])}
         for kind in ("CheckerDraft", "Checker"):
             records[kind] = [r for r in self.ledger.query(kind) if r["target_id"] in target_ids]
         for kind in ("Artifact", "CheckRun", "Review", "Defect"):

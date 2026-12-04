@@ -33,6 +33,7 @@ TOOL_TABLE = {
     "removal_plan": {"coordinator", "human_owner"},
     "open_output": {"coordinator", "human_owner", "worker", "referee"},
     "export": {"coordinator"}, "report": {"coordinator"},
+    "next_unit": {"coordinator"}, "release_unit": {"coordinator"},
 }
 
 

@@ -95,7 +95,7 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
         score, covered, instances = run["final_score"], run["covered"], run["instances"]
     elif pack:
         score = figures.score(pack, best)
-        reach = figures.coverage(pack, run, best)
+        reach = figures.coverage(ledger, pack, run, best)
         covered, instances = reach["covered"], reach["instances"]
     else:
         score = covered = instances = None

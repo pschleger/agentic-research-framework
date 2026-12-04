@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import DISTRIBUTION
+from . import DISTRIBUTION, figures, units
 from .ledger import ChainError, guards
 from .pack import PackError, aggregate, load_pack, placeholders
 from .replay import (HASH, Export, ExportRefused, artifact_name, check_command, load_export,
@@ -380,7 +380,7 @@ class _Report:
         if pack is not None and run["tier"] in pack.tiers():
             instances = ["".join([inst.id, *(f" {k}={json.dumps(v, ensure_ascii=False)}"
                                              for k, v in inst.params.items())])
-                         for inst in pack.instances(run["tier"])]
+                         for inst in units.instances(self.ledger, pack, run)]
             lines.append(f"- instances: {'; '.join(instances)}")
         lines += [f"- target: {target['id']}, version {target['version']}, scoring",
                   f"- statement: {_q(target['statement'])}"]
@@ -707,8 +707,7 @@ class _Report:
         best = guards.best_verified(self.ledger, run, self.pack.better == "lower")
         scores = [held["score"] for held in best.values()]
         score = aggregate(self.pack.aggregate, scores) if scores else None
-        return best, score, {"covered": len(best),
-                             "instances": len(self.pack.instances(run["tier"]))}
+        return best, score, figures.coverage(self.ledger, self.pack, run, best)
 
     def _verified(self) -> list[str]:
         lines = [VERIFIED, ""]
@@ -756,7 +755,7 @@ class _Report:
         if self.pack is None or self.run["tier"] not in self.pack.tiers():
             return []
         uncovered = []
-        for inst in self.pack.instances(self.run["tier"]):
+        for inst in units.instances(self.ledger, self.pack, self.run):
             if inst.id in best:
                 continue
             routes = [f"{a['id']} {_name(STATES, a['state'])}" for a in self.attempts
@@ -848,9 +847,11 @@ class _Report:
         result needs."""
         checker = artifact_name(check["checker_hash"])
         reads_heldout = "heldout" in placeholders(check["command_template"])
+        uses_workspace = "workspace" in placeholders(check["command_template"])
         argv = check_command(check, artifact_name(check["candidate_sha256"]), checker,
                              pack_copy_name(check["pack"], check["pack_hash"]),
-                             "HELDOUT_DIR" if reads_heldout else None)
+                             "HELDOUT_DIR" if reads_heldout else None,
+                             "WORKSPACE_DIR" if uses_workspace else None)
         codes = check.get("exit_codes") or {}
         mapping = ", ".join(f"{code} {_name(VERDICTS, verdict)}"
                             for code, verdict in sorted(codes.items(),
@@ -864,6 +865,10 @@ class _Report:
             facts.append(f"- first: `chmod +x {checker}`")
         if reads_heldout:
             facts.append("- HELDOUT_DIR: the directory of the pack's held-out data")
+        if uses_workspace:
+            revision = check.get("workspace_rev")
+            facts.append("- WORKSPACE_DIR: the pack's workspace, "
+                         + (f"at revision {_q(revision)}" if revision else "revision unknown"))
         if check.get("definition_hash"):
             facts.append(f"- branch definition: "
                          f"{self._link('branches/' + str(check['definition_hash']))}")

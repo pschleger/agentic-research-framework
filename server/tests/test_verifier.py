@@ -251,9 +251,18 @@ def test_the_revision_is_none_when_the_workspace_names_none(svc_desk):
 
 def test_a_pack_without_a_workspace_records_none_and_has_no_extra_environment(svc, monkeypatch):
     monkeypatch.setenv("ARF_SECRET", "hunter2")
+    monkeypatch.setenv("HOME", "/home/someone")
+    import arf.verifier
+    given, real = [], arf.verifier.run_group
+
+    def seen(argv, cwd, env, timeout):
+        given.append(env)
+        return real(argv, cwd, env, timeout)
+    monkeypatch.setattr(arf.verifier, "run_group", seen)
     run = frozen_run(svc)
     result = svc.request_check(COORD, work(svc, run, "i1", W1, b"7"))
     assert "workspace_rev" not in svc.ledger.get("CheckRun", result["checkrun_id"])
+    assert given and all(set(env) == {"PATH", "TMPDIR"} for env in given)
 
 
 def test_a_hanging_checkers_children_are_gone_after_the_timeout(tmp_path):

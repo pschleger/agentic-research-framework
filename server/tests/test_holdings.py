@@ -1,7 +1,7 @@
 from arf import holdings
 from arf.ledger.interface import KINDS
-from helpers import (COORD, OWNER, TOY, add_pack, decided, even_drafts, frozen_run, open_branch,
-                     review_run, submitted, toy_run)
+from helpers import (COORD, OWNER, TOY, add_pack, decided, desk_run, even_drafts, frozen_run,
+                     open_branch, review_run, submitted, take, toy_run)
 
 OTHER = "other-pack"
 
@@ -50,7 +50,8 @@ def test_a_packs_records_are_its_runs_targets_and_what_hangs_from_them(svc, pack
     assert all(m["run_id"] in toy_runs for m in mine["Message"] + mine["Usage"])
     assert branch in {t["id"] for t in theirs["Target"]} and theirs["Usage"] and theirs["Message"]
     for kind in KINDS:
-        assert mine[kind] and theirs[kind], kind  # no kind is left empty on either side
+        # No kind is left empty on either side, but units: a toy pack's tiers list instances.
+        assert (mine[kind] and theirs[kind]) or kind == "Unit", kind
         assert not set(ids(mine[kind])) & set(ids(theirs[kind]))
         assert sorted(ids(mine[kind]) + ids(theirs[kind])) == ids(ledger.query(kind)), kind
 
@@ -130,3 +131,16 @@ def test_paths_are_built_from_valid_names_only(tmp_path):
     for bad in ("..", ".", "a/b", "/etc", "", None):
         refused = holdings.paths(tmp_path, bad, [])
         assert refused == {"source": None, "copies": None, "runs": {}}, bad
+
+
+def test_a_packs_units_belong_to_it(svc_desk):
+    toy_run(svc_desk)
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1")
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "other")
+    take(svc_desk, run, "u-2")
+    mine = holdings.pack_records(svc_desk.ledger, "desk-pack")
+    assert [u["unit"] for u in mine["Unit"]] == ["u-1", "u-2"]
+    assert holdings.pack_records(svc_desk.ledger, TOY)["Unit"] == []
+    events = holdings.pack_events(svc_desk.ledger.export(), mine)
+    assert [e["op"] for e in events if e["kind"] == "Unit"] == ["create", "update", "create"]

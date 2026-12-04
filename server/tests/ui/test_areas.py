@@ -45,7 +45,7 @@ def test_a_packs_coverage_joins_its_cases(svc):
         run = record.ledger.get("Run", run_id)
         pack = svc._run_pack(run)
         triples.append((pack, run, views.best_of(record.ledger, run, pack)))
-    expected = figures.joined_coverage(triples)
+    expected = figures.joined_coverage(record.ledger, triples)
     got = row(stats(svc))
     assert (got["covered"], got["instances"]) == (expected["covered"], expected["instances"])
     assert expected == {"covered": 2, "instances": 3}

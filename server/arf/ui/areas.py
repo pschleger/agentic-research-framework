@@ -49,7 +49,7 @@ def statistics(record: Record, pack_of: Callable[[dict], Pack | None],
         packs = [pack_of(r) for r in mine]
         cases = [(p, r, views.best_of(ledger, r, p)) for r, p in zip(mine, packs)
                  if p is not None]
-        reach = (figures.joined_coverage(cases) if len(cases) == len(mine)
+        reach = (figures.joined_coverage(ledger, cases) if len(cases) == len(mine)
                  else {"covered": None, "instances": None})
         attempts = [a for r in mine for a in ledger.query("Attempt", run_id=r["id"])]
         attempt_ids = {a["id"] for a in attempts}

@@ -1,4 +1,5 @@
-"""Attempt workflow: allowed transitions and their guards.
+"""Attempt workflow: allowed transitions and their guards; and what a run's
+units may do.
 
 The guards depend only on the Ledger read operations (get, query), so any
 backing store can reuse them. See docs/BRIEF.md, section 4.
@@ -7,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .interface import Actor, GuardError
+from .interface import UNIT_STATES, Actor, GuardError
 
 # (from_state, to_state) -> guard name
 TRANSITIONS: dict[tuple[str, str], str] = {
@@ -27,9 +28,37 @@ TRANSITIONS: dict[tuple[str, str], str] = {
 }
 
 
+# A unit's state changes: (from, to). A held unit settles; a lapsed unit's
+# verified result may still be published.
+UNIT_CHANGES = {("held", state) for state in UNIT_STATES if state != "held"} | {
+    ("lapsed", "published")}
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise GuardError(message)
+
+
+def check_new_unit(view, fields: dict[str, Any]) -> None:
+    """A unit is taken held, by a run that holds no other unit and has not
+    taken this one before."""
+    _require(fields["state"] == "held", "a unit is recorded held when it is taken")
+    for other in view.query("Unit", run_id=fields["run_id"]):
+        _require(other["state"] != "held",
+                 f"run {fields['run_id']} holds unit {other['unit']}; a run holds one unit "
+                 "at a time")
+        _require(other["unit"] != fields["unit"],
+                 f"run {fields['run_id']} already took unit {fields['unit']}")
+
+
+def check_unit_change(unit: dict[str, Any], changes: dict[str, Any]) -> None:
+    """A unit's state moves only as UNIT_CHANGES allow."""
+    if "state" not in changes:
+        return
+    if changes["state"] not in UNIT_STATES:
+        raise ValueError(f"unknown unit state {changes['state']!r}")
+    _require((unit["state"], changes["state"]) in UNIT_CHANGES,
+             f"unit {unit['unit']} is {unit['state']}; it does not become {changes['state']}")
 
 
 def current_candidate(view, attempt: dict[str, Any]) -> dict[str, Any] | None:

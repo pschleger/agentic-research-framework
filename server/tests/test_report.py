@@ -725,3 +725,20 @@ def test_the_toy_run_s_report_stays_compact(toy):
     """The toy run's report is a few kilobytes: a digest, not an essay."""
     text = render(toy[2])
     assert len(text.encode("utf-8")) < TOY_REPORT_BOUND, len(text.encode("utf-8"))
+
+
+def test_a_sourced_runs_instances_are_the_units_it_took(svc_desk, tmp_path):
+    from helpers import desk_run, take
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1", n="8")
+    attempt = work(svc_desk, run, "u-1", W1, b"7")
+    assert svc_desk.request_check(COORD, attempt)["state"] == "verified"
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "other")
+    take(svc_desk, run, "u-2", n="12")
+    text = render(exported(svc_desk, run["run_id"], tmp_path / "export"))
+    assert '- instances: u-1 n="8"; u-2 n="12"' in section(text, "Run")
+    verified = section(text, "Verified")
+    assert "- covered: 1 of 2" in verified and "- uncovered: u-2 (no attempt)" in verified
+    reproduce = section(text, "Reproduce")
+    assert "WORKSPACE_DIR" in reproduce and '- WORKSPACE_DIR: the pack\'s workspace, at revision' \
+        in reproduce

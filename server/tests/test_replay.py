@@ -487,3 +487,18 @@ def test_it_is_replayed_with_one(desk_exported, tmp_path, capsys):
     assert main([str(desk_exported), "--workspace", str(elsewhere)]) == 0
     missing = replay(desk_exported, workspace=tmp_path / "nowhere")
     assert outcomes(missing) == ["could_not_run"] and "does not exist" in missing[0].detail
+
+
+def test_a_pack_copy_that_does_not_load_is_a_problem_of_the_replay(desk_exported, tmp_path,
+                                                                  monkeypatch):
+    from arf.pack import PackError
+
+    def broken(root):
+        raise PackError(root, ["the manifest is broken"])
+    monkeypatch.setattr("arf.replay.load_pack", broken)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    results = replay(desk_exported, workspace=elsewhere)
+    assert outcomes(results) == ["could_not_run"]
+    assert "cannot be loaded" in results[0].detail
+    assert "the manifest is broken" in results[0].detail

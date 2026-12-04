@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
+from . import units
 from .ledger import guards
 from .pack import Pack, aggregate
 
@@ -23,10 +24,11 @@ def score(pack: Pack, best: dict[str, dict]) -> float | None:
     return aggregate(pack.aggregate, scores)
 
 
-def coverage(pack: Pack, run: dict[str, Any], best: dict[str, dict]) -> dict[str, int]:
+def coverage(view, pack: Pack, run: dict[str, Any], best: dict[str, dict]) -> dict[str, int]:
     """How much of the run's tier a score covers: the instances with a
-    verified result, and the instances in the tier."""
-    return {"covered": len(best), "instances": len(pack.instances(run["tier"]))}
+    verified result, and the instances of the run (for a tier that names a
+    source, the units the run took)."""
+    return {"covered": len(best), "instances": len(units.instances(view, pack, run))}
 
 
 def usage(view, run_id: str) -> dict:
@@ -48,13 +50,14 @@ def total_tokens(usage: dict) -> int | None:
     return sum(sum(by_type.values()) for by_type in by_role.values()) if by_role else None
 
 
-def joined_coverage(cases: Iterable[tuple[Pack, dict[str, Any], dict[str, dict]]]) -> dict[str, int]:
+def joined_coverage(view, cases: Iterable[tuple[Pack, dict[str, Any], dict[str, dict]]]
+                    ) -> dict[str, int]:
     """How much of several runs' tiers a score covers, each instance counted
-    once: the distinct instances in the tiers, and those with a verified
-    result in any of the runs. `cases` are `(pack, run, best)` triples."""
+    once: the distinct instances of the runs, and those with a verified
+    result in any of them. `cases` are `(pack, run, best)` triples."""
     instances: set[str] = set()
     covered: set[str] = set()
     for pack, run, best in cases:
-        instances |= {i.id for i in pack.instances(run["tier"])}
+        instances |= {i.id for i in units.instances(view, pack, run)}
         covered |= set(best)
     return {"covered": len(covered), "instances": len(instances)}

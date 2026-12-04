@@ -1,19 +1,34 @@
 #!/usr/bin/env python3
-"""Stand-in for a pack's source commands. `precondition --workspace DIR` answers
-one JSON object and exits 0, unless DIR holds a file `broken` (it exits 1) or a
-file `garbage` (it writes text that is not JSON)."""
+"""Stand-in for a pack's source commands, scripted by the test that runs it.
+
+Every call appends one JSON line to `calls.jsonl` in the workspace: the
+subcommand and its options. `next`, `beat`, `release` and `publish` answer from
+`script.json` in the workspace: an object whose key for each subcommand holds a
+list of answers, the first of which a call takes (and removes). An answer is
+an object with `print` (a JSON value to print, or a string printed as it is),
+and optionally `exit` (the exit code, 0 unless given) and `sleep` (seconds to
+wait first). With no answer left, `next` says no unit is available, `release`
+that the unit was released, `beat` that the lease holds, and `publish` that
+nothing was published.
+
+`precondition --workspace DIR` answers one JSON object and exits 0, unless
+DIR holds a file `broken` (it exits 1) or a file `garbage` (it writes text that
+is not JSON)."""
 import argparse
 import json
 import pathlib
 import sys
+import time
+
+DEFAULTS = {
+    "next": {"print": {"unit": None, "retry_after_s": 30}},
+    "release": {"print": {"released": True, "detail": "released"}},
+    "beat": {"print": {"lease": "held", "reason": ""}},
+    "publish": {"print": {"reference": None, "detail": "nothing published"}},
+}
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["precondition"])
-    parser.add_argument("--workspace", required=True)
-    opts = parser.parse_args()
-    workspace = pathlib.Path(opts.workspace)
+def precondition(workspace):
     if (workspace / "garbage").exists():
         print("not json")
         return 0
@@ -22,6 +37,37 @@ def main():
         return 1
     print(json.dumps({"ok": True, "workspace": str(workspace)}))
     return 0
+
+
+def scripted(workspace, command):
+    path = workspace / "script.json"
+    script = json.loads(path.read_text()) if path.exists() else {}
+    answers = script.get(command) or []
+    answer = answers.pop(0) if answers else DEFAULTS[command]
+    if path.exists():
+        path.write_text(json.dumps(script))
+    time.sleep(answer.get("sleep", 0))
+    printed = answer.get("print")
+    if printed is not None:
+        print(printed if isinstance(printed, str) else json.dumps(printed), end="")
+    return answer.get("exit", 0)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=["precondition", *DEFAULTS])
+    parser.add_argument("--workspace", required=True)
+    for option in ("--level", "--unit", "--reason", "--candidate"):
+        parser.add_argument(option)
+    opts = parser.parse_args()
+    workspace = pathlib.Path(opts.workspace)
+    if opts.command == "precondition":
+        return precondition(workspace)
+    call = {"command": opts.command, **{k: v for k, v in vars(opts).items()
+                                         if k not in ("command", "workspace") and v is not None}}
+    with (workspace / "calls.jsonl").open("a") as log:
+        log.write(json.dumps(call) + "\n")
+    return scripted(workspace, opts.command)
 
 
 if __name__ == "__main__":

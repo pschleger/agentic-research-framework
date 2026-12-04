@@ -88,12 +88,15 @@ def _as_bytes(stream: bytes | None) -> bytes:
 def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str,
               timeout: float | None = None, checker_path: Path | None = None,
               command: list[str] | None = None, heldout: Path | None = None,
-              workspace: Path | None = None) -> CheckOutcome:
+              workspace: Path | None = None,
+              params: Mapping[str, object] | None = None) -> CheckOutcome:
     """Run the frozen checker on `candidate` for one instance, under the pack's
     time limit unless `timeout` is given and with the environment variables the
     pack names. `checker_path` and `command` name a checker held outside the
     pack directory. `heldout` is the held-out directory that fills `{heldout}`
-    and `workspace` the workspace directory that fills `{workspace}`."""
+    and `workspace` the workspace directory that fills `{workspace}`. `params`
+    are the instance's parameters when the pack does not list it (see
+    `Pack.check_argv`)."""
     checker = checker_path or pack.checker_path
     try:
         actual = hashlib.sha256(checker.read_bytes()).hexdigest()
@@ -105,7 +108,7 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
     return execute_check(
         lambda candidate_path: pack.check_argv(instance_id, candidate_path, command=command,
                                                checker=checker, heldout=heldout,
-                                               workspace=workspace),
+                                               workspace=workspace, params=params),
         candidate, pack.exit_codes, pack.score_field,
         pack.check_timeout if timeout is None else timeout,
         environment_digest(pack, frozen_sha256), env_names=pack.check_env)

@@ -43,6 +43,21 @@ def test_check_argv_fills_placeholders(tmp_path):
     assert argv[-6:] == ["--beat", "10", "--floor", "3", "--candidate", str(path)]
 
 
+def test_check_argv_takes_the_parameters_of_an_instance_the_pack_does_not_list(tmp_path):
+    pack = load_pack(DESK)
+    argv = pack.check_argv("u-1", tmp_path / "c", params={"n": "8"}, workspace=tmp_path)
+    assert argv[argv.index("--n") + 1] == "8"
+    with pytest.raises(KeyError):
+        pack.check_argv("u-1", tmp_path / "c", workspace=tmp_path)
+
+
+def test_a_sources_unit_id_is_checked_on_its_own():
+    source = load_pack(DESK).source
+    assert source.id_problem("u-12") is None
+    assert "does not match" in source.id_problem("u-12\n")
+    assert "does not match" in source.id_problem(12)
+
+
 def test_param_with_metacharacters_is_one_argument(tmp_path):
     argv = load_pack(TOY).check_argv("i2", tmp_path / "c")
     assert argv[argv.index("--beat") + 1] == "5 ; rm"

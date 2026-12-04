@@ -175,6 +175,41 @@ def desk_run(svc, tier="plain"):
     return frozen_run(svc, tier=tier, pack="desk-pack")
 
 
+def desk_workspace(svc):
+    """The desk pack's workspace in the service's project."""
+    return pathlib.Path(svc.project_dir) / "workspace" / "desk"
+
+
+def desk_says(svc, **answers):
+    """Script the desk pack's stand-in source: for each subcommand, the
+    answers its next calls give, in order (see the fixture's desk.py)."""
+    (desk_workspace(svc) / "script.json").write_text(json.dumps(answers))
+
+
+def desk_calls(svc):
+    """The calls the stand-in source has had, oldest first."""
+    log = desk_workspace(svc) / "calls.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def unit(unit_id="u-1", n="10", text=None, lease=True, revision=None, **more):
+    """An answer of the stand-in source's `next` that hands out a unit."""
+    return {"print": {"unit": {
+        "id": unit_id, "params": {"n": n} if n is not None else {},
+        "text": {"title": f"Unit {unit_id}"} if text is None else text,
+        "lease": {"id": f"lease-{unit_id}", "expires_at": "2030-01-01T00:00:00Z"} if lease
+        else None,
+        "revision": revision, **more}}}
+
+
+def take(svc, run, unit_id="u-1", n="10", **kwargs):
+    """Take a unit for the run from the stand-in source; return the answer."""
+    desk_says(svc, next=[unit(unit_id, n, **kwargs)])
+    return svc.next_unit(COORD, run["run_id"])
+
+
 def reregister(svc, packs_root, pack=TOY):
     """Register the project's edited pack as the service's current copy."""
     return svc.packs.register(packs_root / pack)

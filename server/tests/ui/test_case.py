@@ -6,10 +6,10 @@ import pytest
 
 from arf.ledger import FileLedger
 from arf.service import LedgerService
-from arf.ui import case
+from arf.ui import areas, case
 from arf.ui.record import Record
-from helpers import (COORD, OWNER, W1, Clock, claimed, decided, even_drafts, frozen_run, open_branch,
-                     review_run, submitted, toy_run)
+from helpers import (COORD, OWNER, W1, Clock, claimed, decided, desk_run, even_drafts, frozen_run,
+                     open_branch, review_run, submitted, take, toy_run)
 from make_demo import hidden_run, verified_run
 
 
@@ -567,3 +567,25 @@ def test_skip_hidden_with_run_id_of_a_hidden_run_returns_its_events(svc):
     hidden = hidden_run(svc)
     page = case.events(record_of(svc), run_id=hidden, skip_hidden=True)
     assert page["events"] and all(hidden in page["runs"][str(e["seq"])] for e in page["events"])
+
+
+def test_a_sourced_runs_result_rows_are_its_units(svc_desk):
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1", n="8")
+    attempt = svc_desk.open_attempt(COORD, run["run_id"], "u-1", "direct", "Prove it.")
+    svc_desk.my_brief(W1, attempt)
+    svc_desk.submit_candidate(W1, attempt, b"7", "seven", "cat candidate")
+    assert svc_desk.request_check(COORD, attempt)["state"] == "verified"
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "other")
+    take(svc_desk, run, "u-2", n="12")
+    c, _ = case_of(svc_desk, run["run_id"])
+    rows = c["result"]["rows"]
+    assert [(r["instance"], r["params"]) for r in rows] == [("u-1", {"n": "8"}),
+                                                           ("u-2", {"n": "12"})]
+    assert (rows[0]["score"], rows[0]["attempt_id"], rows[0]["state"]) == (7, attempt, "verified")
+    assert rows[1]["score"] is None and rows[1]["attempt_states"] == {}
+    assert (c["summary"]["covered"], c["summary"]["instances"]) == (1, 2)
+    record = record_of(svc_desk)
+    stats = areas.statistics(record, svc_desk._run_pack)
+    (desk,) = [r for r in stats["packs"] if r["pack"] == "desk-pack"]
+    assert (desk["covered"], desk["instances"]) == (1, 2)
