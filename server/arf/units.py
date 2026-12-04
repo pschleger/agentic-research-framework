@@ -8,7 +8,9 @@ commands (`next`, `beat` and `release`) run outside the service's lock, so
 other calls go on while a source answers; what they read is read under the
 lock before, and what they record is checked again under the lock after. One
 command at a time runs for a run (`service._unit_calls`), the pack's publish
-step among them (see arf.publish).
+step among them (see arf.publish). A check of the run's candidates
+(`service._checking`) runs beside a beat, and beside no other command of the
+run's source: taking and handing back a unit are refused while one runs.
 
 A held unit's lease is kept alive by the source's beat (`beat`), run once the
 pack's `beat_interval_s` has passed since the unit's last beat (`due`), and at
@@ -307,11 +309,15 @@ def service_reason(pack: Pack) -> str:
     return SERVICE_REASON if SERVICE_REASON in reasons or not reasons else reasons[-1]
 
 
-def _not_busy(service, run_id: str) -> None:
-    """Refuse a call to the run's source while another one runs."""
+def not_busy(service, run_id: str) -> None:
+    """Refuse a call while a command of the run's source or its publish step
+    runs, or while a check of the run runs."""
     doing = service._unit_calls.get(run_id)
     _require(doing is None, f"a unit of run {run_id} is being {doing}; ask again when that "
                             "call has answered")
+    checked = service._checking.get(run_id)
+    _require(checked is None, f"attempt {checked} is being checked, in run {run_id}; ask again "
+                              "when the check has answered")
 
 
 def _release(pack: Pack, workspace: Path | None, unit_id: str,
@@ -410,7 +416,7 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
             raise GuardError(f"run {run_id} holds unit {holding['unit']}; it takes the next "
                              "unit once that one is settled (published, handed back, withdrawn "
                              "or lapsed)")
-        _not_busy(service, run_id)
+        not_busy(service, run_id)
         workspace = service.workspace_of(pack)
         argv = _argv(pack, pack.source.next, workspace, **pack.source_params(run["tier"]))
         service._unit_calls[run_id] = TAKING
@@ -505,7 +511,7 @@ def hand_back(service, unit_record: dict[str, Any], reason: str) -> dict[str, An
         if busy is not None:
             raise GuardError(f"attempt {busy['id']} on unit {unit_id} is {busy['state']}; "
                              f"{WAY_OUT[busy['state']]}")
-        _not_busy(service, run_id)
+        not_busy(service, run_id)
         workspace = service.workspace_of(pack)
         service._unit_calls[run_id] = HANDING_BACK
     try:

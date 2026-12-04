@@ -40,12 +40,15 @@ already published for the unit and, when it finds it, reports that
 reference instead of publishing again.
 
 The publish step runs as one of the run's source commands, one at a time per
-run (`service._unit_calls`, see arf.units), so no hand-back runs beside it,
-and no beat runs for the run while its publish command runs: the publish
-command keeps the lease it needs. Acceptance under the standing decision and
-the choice to publish are made under the lock, once no other command of the
-run's source is running, and only while the run is open: a withdrawal that a
-beat brings while a check runs is recorded first, and a withdrawn unit's
+run (`service._unit_calls`, see arf.units), so no hand-back and no check of
+the run runs beside it, and no beat runs for the run while its publish
+command runs: the publish command keeps the lease it needs. Acceptance under
+the standing decision and the choice to publish are made under the lock,
+once no other command of the run's source and no check of the run is
+running, and only while the run is open. A beat runs while a check runs: a
+withdrawal it records before the check's verdict is recorded leaves the
+check unrecorded (see `LedgerService.request_check`), and one it is still
+bringing when the check has recorded is waited for here. A withdrawn unit's
 result is neither accepted under the standing decision nor published. Only
 the result of a held or lapsed unit is published.
 """
@@ -246,8 +249,9 @@ def _carry_out(service, step: _Step) -> dict[str, Any]:
 
 def _claim(service, run_id: str) -> None:
     """Hold the run's source for the publish step, once no other command of
-    it is running. Call under the lock, which waiting lets go of."""
-    while run_id in service._unit_calls:
+    it, and no check of the run, is running. Call under the lock, which
+    waiting lets go of."""
+    while run_id in service._unit_calls or run_id in service._checking:
         service._source_free.wait(1.0)
         service._still_serving()
     service._unit_calls[run_id] = PUBLISHING
@@ -347,7 +351,7 @@ def run(service, attempt_id: str) -> dict[str, Any]:
         unit = _unit(service, att)
         why = _why_not(service, att, pack, unit)
         _require(why is None, str(why))
-        units._not_busy(service, run_record["id"])
+        units.not_busy(service, run_record["id"])
         service._unit_calls[run_record["id"]] = PUBLISHING
         try:
             step = _prepare(service, att, pack, unit)

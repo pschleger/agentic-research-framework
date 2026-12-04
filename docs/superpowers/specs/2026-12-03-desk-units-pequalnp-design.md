@@ -87,7 +87,7 @@ Publishing is tied to acceptance and to nothing else, so a pack without a standi
 
 ### 4.4 The beat
 
-While a run holds a unit from a source that names a beat, the service runs the beat at the interval the pack declares (here five minutes), on its own timer, independent of tool calls. The ledger service runs for as long as the session does, so the beat stops with the session.
+While a run holds a unit from a source that names a beat, the service runs the beat at the interval the pack declares (here five minutes), on its own timer, independent of tool calls. A check runs its checker outside the service's lock, so the beat goes on while a check of the run runs; a beat is left out only while another command of the run's source, or its publish step, runs. The ledger service runs for as long as the session does, so the beat stops with the session.
 
 A beat answers one of four things, and the source command tells them apart:
 

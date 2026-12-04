@@ -162,7 +162,10 @@ def test_a_slow_source_does_not_hold_the_service(svc_desk, run):
     assert commands(svc_desk) == ["next"]
 
 
-def test_a_run_ended_while_its_source_answers_hands_the_unit_back(svc_desk, run):
+def test_a_run_found_ended_once_its_source_answers_hands_the_unit_back(svc_desk, run):
+    """The owner's end_run is refused while a unit is being taken; a run the
+    record shows ended once the source answers does not take the unit, which
+    is handed back."""
     desk_says(svc_desk, next=[{**unit("u-1"), "wait_for": "go"}])
     errors = []
 
@@ -175,7 +178,10 @@ def test_a_run_ended_while_its_source_answers_hands_the_unit_back(svc_desk, run)
     thread.start()
     try:
         assert waited(lambda: desk_calls(svc_desk)), "the source was not called"
-        svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+        with pytest.raises(GuardError, match="being taken"):
+            svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+        with svc_desk._lock:
+            svc_desk.ledger.update("Run", run["run_id"], {"state": "ended"}, OWNER)
     finally:
         (desk_workspace(svc_desk) / "go").touch()
         thread.join(20)

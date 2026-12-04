@@ -18,6 +18,7 @@ import shutil
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
@@ -143,6 +144,33 @@ def _still_open(run: dict[str, Any]) -> None:
              "belongs to a new run")
 
 
+@dataclass(frozen=True)
+class _Check:
+    """A check about to run outside the lock: what it is (`check`, for
+    request_check, or `self_check`, by the worker `by`), what it is about (the
+    attempt, its run, state, revision and candidate, the target and its
+    frozen checker), and what running it needs."""
+    kind: str
+    by: str | None
+    attempt_id: str
+    run_id: str
+    state: str
+    revision: int
+    candidate_sha256: str | None
+    candidate: bytes
+    target_id: str
+    checker_id: str | None
+    checker_hash: str | None
+    pack: Pack
+    checker: dict[str, Any]
+    path: Path
+    params: dict[str, Any]
+    heldout: Path | None
+    workspace: Path | None
+    timeout: float
+    instance: str
+
+
 class LedgerService:
     """`packs` is the service's PackRegistry. `project_dir` is the directory a
     relative branch definition path is taken from."""
@@ -158,8 +186,12 @@ class LedgerService:
         self._closed = False
         # The runs whose source or publish step is running a command, and what
         # it is doing (see arf.units): one command at a time runs for a run.
-        # `_source_free` is notified each time one ends.
+        # The runs a check is running for, and the attempt it checks (see
+        # `_claim_check`): one check at a time runs in the service, beside a
+        # beat but beside no other command of its run's source or publish
+        # step. `_source_free` is notified each time a command or a check ends.
         self._unit_calls: dict[str, str] = {}
+        self._checking: dict[str, str] = {}
         self._source_free = threading.Condition(self._lock)
         # When this service last beat each held unit (by record ID), the
         # lease's end the unit's last beat gave, and how many of its beats in
@@ -204,6 +236,29 @@ class LedgerService:
         ended, and wake any call waiting to run one."""
         with self._lock:
             self._unit_calls.pop(run_id, None)
+            self._source_free.notify_all()
+
+    def _claim_check(self, run_id: str, attempt_id: str) -> None:
+        """Hold the service's check for a check of `attempt_id` in run
+        `run_id`, once no other check runs and no command of the run's source
+        but a beat, and no publish step of the run, is running. Refused at once
+        while a check of the same attempt runs. Call under the lock, which
+        waiting lets go of."""
+        while True:
+            _require(self._checking.get(run_id) != attempt_id,
+                     f"a check of attempt {attempt_id} is running; its answer says how the "
+                     "attempt stands")
+            if not self._checking and self._unit_calls.get(run_id) in (None, units.KEEPING):
+                break
+            self._source_free.wait(1.0)
+            self._still_serving()
+        self._checking[run_id] = attempt_id
+
+    def _check_done(self, run_id: str) -> None:
+        """Let go of the check `_claim_check` held, and wake any call waiting
+        for it."""
+        with self._lock:
+            self._checking.pop(run_id, None)
             self._source_free.notify_all()
 
     def _still_open_for(self, argument: str, entity_id: Any) -> None:
@@ -619,12 +674,14 @@ class LedgerService:
     @tool("human_owner", changes="run_id")
     def end_run(self, actor: Actor, run_id: str, decision: dict) -> dict:
         """End a run. Its best verified score per instance, and the pack's
-        aggregate over them, are fixed from this point. Refused while the run
-        holds a unit: it is handed back first, or, when it has an accepted
-        result, published (publish_again) or handed back, which gives its
-        publication up."""
+        aggregate over them, are fixed from this point. Refused while a
+        command of the run's source, its publish step or a check of it is
+        running, and while the run holds a unit: it is handed back first, or,
+        when it has an accepted result, published (publish_again) or handed
+        back, which gives its publication up."""
         _decision_given("end_run", decision)
         run = self._get("Run", run_id)
+        units.not_busy(self, run_id)
         holding = units.held(self.ledger, run_id)
         if holding is not None:
             accepted = guards.accepted_on_unit(self.ledger, run_id, holding["unit"])
@@ -1099,14 +1156,34 @@ class LedgerService:
         return self.ledger.transition(
             attempt_id, "closed", {"blocker": blocker, "blocker_artifact": digest}, actor)
 
-    @tool("worker", changes="attempt_id")
+    @tool("worker", changes="attempt_id", waits=True)
     def self_check(self, actor: Actor, attempt_id: str, data: bytes) -> dict:
-        att = self._held_attempt(actor, attempt_id)
-        _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
-        outcome, _, _ = self._run_checker(att, bytes(data))
-        candidate_sha = self.ledger.put_artifact(bytes(data))
-        digest = self._store_output(att, outcome, "self_check_output",
-                                    candidate_sha256=candidate_sha)
+        """Run the frozen checker on `data` for the worker's own attempt and
+        store its output; nothing is verified by it. Refused on an attempt
+        whose unit is withdrawn. The checker runs outside the lock, as
+        `request_check` runs it, and its output is stored only when what the
+        check was about still stands."""
+        with self._serving():
+            att = self._held_attempt(actor, attempt_id)
+            _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
+            self._claim_check(att["run_id"], attempt_id)
+            try:
+                self._still_open_for("attempt_id", attempt_id)
+                att = self._held_attempt(actor, attempt_id)
+                self._not_withdrawn(att)
+                check = self._check_to_run(att, bytes(data), "self_check", actor.id)
+            except BaseException:
+                self._check_done(att["run_id"])
+                raise
+        try:
+            outcome = self._execute_check(check)
+            with self._serving():
+                att = self._check_stands(check)
+                candidate_sha = self.ledger.put_artifact(check.candidate)
+                digest = self._store_output(att, outcome, "self_check_output",
+                                            candidate_sha256=candidate_sha)
+        finally:
+            self._check_done(check.run_id)
         return {"verdict": outcome.verdict, "score": outcome.score,
                 "summary": outcome.summary, "candidate_sha256": candidate_sha,
                 "output_sha256": digest}
@@ -1336,28 +1413,82 @@ class LedgerService:
             return {}
         return {"heldout_hash": tree_hash(self._heldout(pack))}
 
-    def _workspace_record(self, pack: Pack) -> dict[str, Any]:
-        """`workspace_rev`, the revision of the pack's workspace as a check saw
-        it (None when it has none to name), for a pack with a workspace."""
-        workspace = self.workspace_of(pack)
-        if workspace is None:
-            return {}
-        return {"workspace_rev": self._workspace_revision(pack, workspace)}
-
-    def _run_checker(self, att: dict[str, Any],
-                     candidate: bytes) -> tuple[CheckOutcome, Pack, dict[str, Any]]:
-        """The outcome of the frozen checker on `candidate`, with the pack as
-        the check saw it and the Checker record."""
+    def _check_to_run(self, att: dict[str, Any], candidate: bytes, kind: str,
+                      by: str | None = None) -> "_Check":
+        """What a check of `candidate` for the attempt needs, read under the
+        lock: the pack as the check sees it, the frozen Checker record and
+        its file, the instance's parameters, the held-out directory and the
+        workspace; and what the check is about, which `_check_stands`
+        confirms before its result is recorded."""
         pack, checker, path = self._frozen_checker(att)
-        params = self._instance_params(att)
+        target = self.ledger.get("Target", att["target_id"])
+        found = self._candidate(att)
+        return _Check(
+            kind=kind, by=by, attempt_id=att["id"], run_id=att["run_id"], state=att["state"],
+            revision=att["revision"], candidate_sha256=found["sha256"] if found else None,
+            candidate=candidate, target_id=target["id"], checker_id=target["checker_id"],
+            checker_hash=target["checker_hash"], pack=pack, checker=checker, path=path,
+            params=self._instance_params(att), heldout=self._heldout(pack),
+            workspace=self.workspace_of(pack), timeout=self._check_limit(pack),
+            instance=att["instance"])
+
+    @staticmethod
+    def _execute_check(check: "_Check") -> CheckOutcome:
+        """The outcome of the frozen checker on the check's candidate. Call
+        outside the lock."""
         try:
-            outcome = run_check(pack, att["instance"], candidate, checker["sha256"],
-                                timeout=self._check_limit(pack), checker_path=path,
-                                command=checker["command"], heldout=self._heldout(pack),
-                                workspace=self.workspace_of(pack), params=params)
+            return run_check(check.pack, check.instance, check.candidate,
+                             check.checker["sha256"], timeout=check.timeout,
+                             checker_path=check.path, command=check.checker["command"],
+                             heldout=check.heldout, workspace=check.workspace,
+                             params=check.params)
         except CheckerTampered as exc:
             raise GuardError(str(exc)) from exc
-        return outcome, pack, checker
+
+    def _check_stands(self, check: "_Check") -> dict[str, Any]:
+        """The attempt, once what the check was about still stands: its run
+        open, the attempt at the revision and in the state it was checked in
+        (and, for a self-check, still the worker's), with the candidate it was
+        checked with, its target's frozen checker the one that ran, and its
+        unit, if any, not withdrawn. Otherwise GuardError, saying that
+        nothing of the check was recorded. Call under the lock."""
+        att = self._get("Attempt", check.attempt_id)
+        run = self.ledger.get("Run", check.run_id)
+        target = self.ledger.get("Target", check.target_id)
+        found = self._candidate(att)
+        why = None
+        if run["state"] != "open":
+            why = f"run {run['id']} has ended"
+        elif check.kind == "check" and (att["state"], att["revision"]) != (check.state,
+                                                                           check.revision):
+            why = (f"attempt {att['id']} is {att['state']} at revision {att['revision']}, not "
+                   f"{check.state} at revision {check.revision} as when its check started")
+        elif check.kind == "self_check" and (att["claimed_by"], att["revision"]) != (
+                check.by, check.revision):
+            why = (f"attempt {att['id']} is no longer {check.by}'s at revision "
+                   f"{check.revision}")
+        elif check.kind == "check" and (found or {}).get("sha256") != check.candidate_sha256:
+            why = f"attempt {att['id']}'s candidate is not the one checked"
+        elif (target["checker_id"], target["checker_hash"]) != (check.checker_id,
+                                                                check.checker_hash):
+            why = f"the checker frozen for target {target['id']} is not the one that ran"
+        else:
+            unit = self.ledger.query("Unit", run_id=att["run_id"], unit=att["instance"])
+            if unit and unit[0]["state"] == "withdrawn":
+                why = (f"unit {att['instance']} is withdrawn{self._settled_why(unit[0])}, so "
+                       f"attempt {att['id']} on it takes no further work")
+        _require(why is None, f"the check of attempt {att['id']} ran, but what it was about "
+                              f"changed while it ran: {why}. Its result is not recorded, and "
+                              "nothing of the check was")
+        return att
+
+    def _workspace_record(self, check: "_Check") -> dict[str, Any]:
+        """`workspace_rev`, for a pack with a workspace: what its revision
+        command reports just after the check ran (None when it names none or
+        reports nothing). Call outside the lock."""
+        if check.workspace is None:
+            return {}
+        return {"workspace_rev": self._workspace_revision(check.pack, check.workspace)}
 
     def _instance_params(self, att: dict[str, Any]) -> dict[str, Any]:
         """The parameters of the instance an attempt works on: the run's
@@ -1384,36 +1515,68 @@ class LedgerService:
 
     @tool("coordinator", changes="attempt_id", waits=True)
     def request_check(self, actor: Actor, attempt_id: str) -> dict:
-        """Run the frozen checker on the attempt's candidate, under the lock,
-        and record its verdict. A result it verifies is then settled outside
-        the lock (see `_settle`): the answer's `state` is the attempt's state
-        after that, and it carries the `publication` when one was made."""
+        """Run the frozen checker on the attempt's candidate and record its
+        verdict. What the check needs is read under the lock; the checker,
+        and then the workspace's revision command, run outside it, so that
+        other calls, and a held unit's beat, go on meanwhile; the verdict is
+        recorded under the lock once `_check_stands` finds that what the check
+        was about still stands, and otherwise the call is refused and nothing
+        of the check is recorded. One check at a time runs, and none while a
+        command of the run's source other than a beat, or its publish step,
+        runs (see `_claim_check`). A result it verifies is then settled
+        outside the lock (see `_settle`): the answer's `state` is the
+        attempt's state after that, and it carries the `publication` when one
+        was made."""
         with self._serving():
-            self._still_open_for("attempt_id", attempt_id)
-            result = self._request_check(attempt_id)
+            run_id = self._get("Attempt", attempt_id)["run_id"]
+            self._claim_check(run_id, attempt_id)
+            try:
+                self._still_open_for("attempt_id", attempt_id)
+                check = self._check_requested(attempt_id)
+            except BaseException:
+                self._check_done(run_id)
+                raise
+        try:
+            outcome = self._execute_check(check)
+            workspace = self._workspace_record(check)
+            with self._serving():
+                result = self._record_check(check, outcome, workspace)
+        finally:
+            self._check_done(run_id)
         if result["state"] == "verified":
             result.update(self._settle(attempt_id))
         return result
 
-    def _request_check(self, attempt_id: str) -> dict:
+    def _check_requested(self, attempt_id: str) -> "_Check":
+        """The check `request_check` runs, once the attempt may be checked.
+        Call under the lock."""
         att = self._get("Attempt", attempt_id)
         self._not_withdrawn(att)
         _require(att["state"] in ("candidate", "in_review"),
                  f"attempt {attempt_id} is {att['state']}; a check needs a candidate "
                  "or an attempt in review")
         run = self.ledger.get("Run", att["run_id"])
-        target = self.ledger.get("Target", att["target_id"])
         _require(att["state"] == "in_review" or run["required_reviews"] == 0,
                  "this run requires reviews; call assign_review before request_check")
         candidate = self._candidate(att)
-        outcome, checked, checker = self._run_checker(
-            att, self.ledger.get_artifact(candidate["sha256"]))
+        return self._check_to_run(att, self.ledger.get_artifact(candidate["sha256"]), "check")
+
+    def _record_check(self, check: "_Check", outcome: CheckOutcome,
+                      workspace: dict[str, Any]) -> dict:
+        """Record what a check of `request_check` found, once what it was about
+        still stands (see `_check_stands`). Call under the lock."""
+        att = self._check_stands(check)
+        attempt_id = att["id"]
+        run = self.ledger.get("Run", att["run_id"])
+        target = self.ledger.get("Target", att["target_id"])
+        candidate = self._candidate(att)
+        checked, checker = check.pack, check.checker
 
         if att["state"] == "candidate":
             self.ledger.transition(attempt_id, "in_review", {}, SERVICE)
         output_sha = self._store_output(att, outcome, "check_output")
         pack = self._run_pack(run)
-        params = self._instance_params(att)
+        params = check.params
         checkrun_id = self.ledger.create("CheckRun", {
             "attempt_id": attempt_id, "attempt_revision": att["revision"],
             "candidate_sha256": candidate["sha256"], "target_version": att["target_version"],
@@ -1432,8 +1595,7 @@ class LedgerService:
             "definition_hash": target.get("definition_hash"),
             "exit_codes": dict(checked.exit_codes), "score_field": checked.score_field,
             "timeout_s": self._check_limit(checked), "timed_out": outcome.timed_out,
-            **self._heldout_hash(checked, checker["command"]),
-            **self._workspace_record(checked)}, SERVICE)
+            **self._heldout_hash(checked, checker["command"]), **workspace}, SERVICE)
 
         result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
                   "checkrun_id": checkrun_id, "summary": outcome.summary,

@@ -7,6 +7,7 @@ import threading
 import pytest
 
 from arf.ledger import FileLedger, GuardError
+from arf.ledger.eventstore import recorded_at
 from arf.publish import QUOTED, REFERENCE_LIMIT
 from arf.service import SERVICE
 from arf.units import DETAIL_LIMIT
@@ -276,9 +277,26 @@ def test_a_failed_publication_is_not_run_again_by_the_service(svc_desk):
     assert len(publishes(svc_desk)) == 1
 
 
-def test_a_result_verified_as_the_owner_ends_the_run_is_not_accepted(svc_desk):
-    """The second result's settling waits for the first one's publication;
-    the owner ends the run meanwhile."""
+def test_a_result_verified_as_the_owner_ends_the_run_is_not_accepted(svc_desk, monkeypatch):
+    """The owner ends the run between the check that verifies a result and
+    its settling: nothing is accepted or published."""
+    run = standing_run(svc_desk, tier="plain")
+    attempt = submitted(svc_desk, run, b"7", instance="p1")
+    settle = svc_desk._settle
+
+    def ended_first(attempt_id):
+        svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+        return settle(attempt_id)
+    monkeypatch.setattr(svc_desk, "_settle", ended_first)
+    out = svc_desk.request_check(COORD, attempt)
+    assert out["state"] == "verified" and "has ended" in out["not_accepted"]
+    assert svc_desk.ledger.get("Attempt", attempt)["state"] == "verified"
+    assert publishes(svc_desk) == []
+
+
+def test_a_check_waits_for_its_runs_publication(svc_desk):
+    """A second result's check waits for the first one's publication, and
+    the run does not end while that publication runs."""
     run = standing_run(svc_desk, tier="plain")
     desk_says(svc_desk, publish=[{**says(PR), "wait_for": "go"}])
     first = submitted(svc_desk, run, b"7", instance="p1")
@@ -290,16 +308,42 @@ def test_a_result_verified_as_the_owner_ends_the_run_is_not_accepted(svc_desk):
     try:
         assert waited(lambda: publishes(svc_desk)), "the first publication did not start"
         checks[1].start()
-        assert waited(lambda: svc_desk.ledger.get("Attempt", second)["state"] == "verified")
-        svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+        with pytest.raises(GuardError, match="being published"):
+            svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+        assert svc_desk.ledger.get("Attempt", second)["state"] == "candidate"
+        assert svc_desk.ledger.query("CheckRun", attempt_id=second) == []
     finally:
         (desk_workspace(svc_desk) / "go").touch()
         for check in checks:
             check.join(20)
     assert answers[first]["publication"]["reference"] == PR
-    assert answers[second]["state"] == "verified" and "has ended" in answers[second]["not_accepted"]
-    assert svc_desk.ledger.get("Attempt", second)["state"] == "verified"
-    assert len(publishes(svc_desk)) == 1
+    assert answers[second]["verdict"] == "accepted"
+    assert len(publishes(svc_desk)) == 2
+
+
+def test_a_run_does_not_end_while_a_lapsed_units_publication_runs(svc_desk):
+    clock = Clock()
+    svc_desk.clock = clock
+    run = standing_run(svc_desk)
+    take(svc_desk, run, "u-1", lease={"id": "l-1", "expires_at": recorded_at(clock.now + 100)})
+    attempt = candidate(svc_desk, run)
+    desk_says(svc_desk, beat=[{"print": {"lease": "not_renewed", "reason": "too old"}}],
+              publish=[{**says(PR), "wait_for": "go"}])
+    clock.now += 300
+    svc_desk.beat_due()
+    assert unit_state(svc_desk) == "lapsed"
+    checking = threading.Thread(target=svc_desk.request_check, args=(COORD, attempt))
+    checking.start()
+    try:
+        assert waited(lambda: publishes(svc_desk)), "the publish step did not run"
+        with pytest.raises(GuardError, match="being published"):
+            svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+        assert svc_desk.ledger.get("Run", run["run_id"])["state"] == "open"
+    finally:
+        (desk_workspace(svc_desk) / "go").touch()
+        checking.join(20)
+    assert unit_state(svc_desk) == "published"
+    svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
 
 
 def test_a_handed_back_units_result_is_not_accepted_under_the_standing_decision(svc_desk,
