@@ -14,12 +14,19 @@ the framework's protocol for that command takes, and nothing else; what the
 programs it runs print is captured and quoted in that object.
 
 The script is run, never sourced, as an argv list without a shell, from the
-top of the clone, with a time limit on every program. The only text from the
-desk that reaches a command line is a unit's ID, after it matches the pattern
-the pack declares for it. The programs are given the environment this program
-was given, and `GH_CONFIG_DIR` set to the directory `gh` beside the clone when
-it exists, so that `gh`, `git` and the script act as the GitHub account signed
-in there. Nothing here changes the owner's global git or gh configuration.
+top of the clone. Every program runs in this program's process group, so that
+the service's kill of the group reaches it, with a time limit; at its limit it
+is killed with every process it started, and all of a command's programs end
+within its BUDGET_S. The only text from the desk that reaches a command line
+is a unit's ID, after it matches the pattern the pack declares for it.
+
+The programs are given the environment this program was given, with
+`GH_CONFIG_DIR` set to the directory `gh` beside the clone when it exists, and
+git's configuration through the environment (GIT_CONFIG): no hooks, no
+file-system monitor, no untracked cache, and as the only credential helper
+`gh auth git-credential`, so that `gh`, `git` and the script act as the one
+account `gh` is signed in as, whatever the clone's, the global or the system
+configuration says. Nothing here changes any git or gh configuration.
 
 `beat` reads two pages of the desk itself (`desk_read`) to tell a unit
 withdrawn by the desk from a lease that only ran out: plain GET requests with
@@ -46,9 +53,26 @@ UPSTREAM_REPO = "open-goat/pequalnp-proofs"
 UPSTREAM_URL = "https://github.com/open-goat/pequalnp-proofs.git"
 DESK = "https://pequalnp.com/desk"
 USER_AGENT = "arf-pequalnp"
-PAUSE_S = 3            # between two requests to the desk
+PAUSE_S = 3            # before each request to the desk: one every three seconds at most
 READ_TIMEOUT_S = 15    # for one request to the desk
 READ_LIMIT = 65536     # the most bytes of a desk page read
+
+# Time limits, in seconds: each program's, and each command's in all. Every
+# program's limit is cut to what is left of its command's BUDGET_S, which is
+# below the limit pack.toml gives the command.
+GIT_S = 15             # a git command that reads or changes the clone
+FETCH_S = 90           # git fetch of the proofs repository's main
+GH_S = 60              # a gh command
+NEXT_S = 120           # the script's next
+BEAT_S = 90            # the script's beat
+RELEASE_S = 60         # the script's release
+SUBMIT_S = 900         # the script's submit
+BUILD_MAX_S = 45 * 60  # the project's limit on a file, which bounds the script's check
+CHECK_MARGIN_S = 300   # the script's check besides the build
+GIT_CALLS_NEXT = 10
+GIT_CALLS_PUBLISH = 25
+BUDGET_S = {"precondition": 100, "next": 420, "beat": 200, "release": 120, "publish": 4600}
+DEADLINE = None        # time.monotonic() by which the command's programs have ended
 
 LEVELS = ("warmup", "solid", "hard", "open")
 REASONS = ("hypothesis_too_weak", "missing_lemma", "statement_seems_false",
@@ -63,6 +87,8 @@ LEVEL = re.compile(r"[a-z_]{1,20}")
 POINTS = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,6})?")
 LEASE = re.compile(r"[A-Za-z0-9-]{1,64}")
 LOGIN = re.compile(r"[A-Za-z0-9-]{1,39}")
+TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?"
+                       r"(?:Z|[+-][0-9]{2}:[0-9]{2})")
 PULL = re.compile(r"https://github\.com/open-goat/pequalnp-proofs/pull/[0-9]{1,9}")
 ORIGIN = (re.compile(r"https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?"),
           re.compile(r"git@github\.com:([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?"),
@@ -98,23 +124,48 @@ class Ran:
         return tail((self.out + "\n" + self.err).strip())
 
 
+def left(limit):
+    """`limit`, cut to what is left of the command's budget."""
+    return limit if DEADLINE is None else min(limit, DEADLINE - time.monotonic())
+
+
+def kill_tree(proc):
+    """Stop a program over its limit and every process it started. They are
+    all in this program's process group; when this program leads that group,
+    as it does when the service runs it, the group is sent SIGUSR1, which
+    this program ignores for the moment and which ends, by default, any
+    program that does not handle it. The program itself is then killed."""
+    if os.getpgrp() == os.getpid():
+        before = signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+        try:
+            os.killpg(os.getpgrp(), signal.SIGUSR1)
+        except OSError:
+            pass
+        finally:
+            signal.signal(signal.SIGUSR1, before)
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def run(argv, cwd, env, timeout):
-    """Run `argv` without a shell, in its own process group, with no standard
-    input. Its exit code is None when it did not finish within `timeout`
-    seconds (its whole group is then killed) or could not be started."""
+    """Run `argv` without a shell, in this program's process group, with no
+    standard input. Its exit code is None when it could not be started or did
+    not finish within `timeout` seconds or the command's budget; it is then
+    killed with every process it started."""
+    timeout = left(timeout)
+    if timeout <= 0:
+        return Ran(None, "", "%s was not started: the command's time is up" % argv[0])
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                start_new_session=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as exc:
         return Ran(None, "", "%s could not be started: %s" % (argv[0], exc))
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_tree(proc)
         try:
             out, err = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
@@ -139,6 +190,14 @@ def tail(text, limit=TAIL):
     return text if len(text) <= limit else "[...] " + text[-limit:]
 
 
+# git's configuration for every program, given through the environment, which
+# git reads after the system's, the global and the clone's: an empty
+# credential.helper empties the list of helpers read before it.
+GIT_CONFIG = (("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"),
+              ("core.untrackedCache", "false"), ("credential.helper", ""),
+              ("credential.helper", "!gh auth git-credential"))
+
+
 def environment(ws):
     """The environment of every program this driver runs."""
     env = dict(os.environ)
@@ -147,10 +206,13 @@ def environment(ws):
         env["GH_CONFIG_DIR"] = gh
     env["GH_PROMPT_DISABLED"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_COUNT"] = str(len(GIT_CONFIG))
+    for i, (key, value) in enumerate(GIT_CONFIG):
+        env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i] = key, value
     return env
 
 
-def git(ws, env, *args, timeout=60):
+def git(ws, env, *args, timeout=GIT_S):
     return run(["git", "-C", ws, *args], ws, env, timeout)
 
 
@@ -199,6 +261,25 @@ def status(ws, env):
             entries.append((xy, fields[i]))
             i += 1
     return entries
+
+
+def differing(ws, env):
+    """The paths whose content differs from HEAD's, compared by git file by
+    file, and untracked files. Refuse when the index tells git not to compare
+    a file (assume-unchanged, skip-worktree)."""
+    ran = git(ws, env, "ls-files", "-v", "-z")
+    if ran.code != 0:
+        raise Problem("git ls-files failed in the workspace: " + ran.text())
+    flagged = [e[2:] for e in ran.out.split("\0") if len(e) > 2 and (e[0].islower() or e[0] == "S")]
+    if flagged:
+        raise Problem("the workspace's index marks %s assume-unchanged or skip-worktree, so git "
+                      "would not show a change to it; clear the marks (git update-index "
+                      "--no-assume-unchanged --no-skip-worktree <path>)"
+                      % ", ".join(clean(p, 200) for p in flagged[:20]))
+    ran = git(ws, env, "diff", "--no-ext-diff", "--name-only", "-z", "HEAD")
+    if ran.code != 0:
+        raise Problem("git diff failed in the workspace: " + ran.text())
+    return sorted(set([p for p in ran.out.split("\0") if p] + [p for _, p in status(ws, env)]))
 
 
 def branch(ws, env):
@@ -288,7 +369,10 @@ def desk_read(path, query):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
                                                    "Accept": "application/json"})
     try:
-        with _open(request, READ_TIMEOUT_S) as answer:
+        timeout = left(READ_TIMEOUT_S)
+        if timeout <= 0:
+            raise Unreadable("%s was not read: the command's time is up" % (DESK + path))
+        with _open(request, timeout) as answer:
             body = answer.read(READ_LIMIT)
     except urllib.error.HTTPError as exc:
         body = exc.read(READ_LIMIT) if exc.fp is not None else b""
@@ -306,7 +390,7 @@ def desk_read(path, query):
 # ---- precondition ------------------------------------------------------------
 def gh_login(ws, env):
     ran = run(["gh", "api", "user", "--jq", ".login"], ws if os.path.isdir(ws) else None,
-              env, 30)
+              env, GH_S)
     login = ran.out.strip()
     if ran.code != 0 or not LOGIN.fullmatch(login):
         where = (" with the configuration in " + env["GH_CONFIG_DIR"]
@@ -330,40 +414,17 @@ def origin_of(ws, env):
     raise Problem("the clone's origin is not a GitHub repository's address: %r" % clean(url, 200))
 
 
-def precondition(ws):
-    env = environment(ws)
-    problems, answer = [], {"workspace": ws, "gh_config_dir": env.get("GH_CONFIG_DIR")}
-    missing = [{"tool": name, "how": how} for name, how in TOOLS
-               if shutil.which(name, path=env.get("PATH", os.defpath)) is None]
-    answer["missing_tools"] = missing
-    if missing:
-        problems.append("missing: " + "; ".join("%s (%s)" % (m["tool"], m["how"])
-                                                for m in missing))
-    login = None
-    if not any(m["tool"] == "gh" for m in missing):
-        try:
-            login = gh_login(ws, env)
-        except Problem as exc:
-            problems.append(str(exc))
-    answer["login"] = login
-    try:
-        clone(ws, env)
-    except Problem as exc:
-        problems.append(str(exc))
-        return answer, problems
+def account(ws, env, login, answer, problems):
+    """What the precondition checks of the clone's account, again before each
+    pull request: `origin` is the fork of the account `gh` acts as (`login`),
+    not the upstream repository, and the commit's address is a no-reply
+    address or one the owner chose to make public. Add what it finds to
+    `answer` and what is wrong to `problems`."""
     notes = answer["notes"] = []
     try:
         owner, name, url = origin_of(ws, env)
         answer["origin"] = "%s/%s" % (owner, name)
-        if url.startswith("https://"):
-            helper = git(ws, env, "config", "--get-urlmatch", "credential.helper",
-                         "https://github.com").out.strip()
-            if "gh auth git-credential" not in helper:
-                notes.append("git's credential helper for github.com is %s, not gh's (gh auth "
-                             "git-credential): git pushes to origin as the account that helper "
-                             "holds, which may not be the one gh acts as"
-                             % (repr(clean(helper, 200)) if helper else "not set"))
-        else:
+        if not url.startswith("https://"):
             notes.append("origin is an SSH address: git pushes with the SSH key offered, as the "
                          "account that key belongs to")
         if ("%s/%s" % (owner, name)).lower() == UPSTREAM_REPO:
@@ -389,6 +450,30 @@ def precondition(ws):
             "ID+LOGIN%s), or say that the address may be public (git -C %s config --local "
             "%s true)" % ("not a GitHub no-reply address" if email else "not set", ws,
                           NO_REPLY, ws, PUBLIC_EMAIL))
+
+
+def precondition(ws):
+    env = environment(ws)
+    problems, answer = [], {"workspace": ws, "gh_config_dir": env.get("GH_CONFIG_DIR")}
+    missing = [{"tool": name, "how": how} for name, how in TOOLS
+               if shutil.which(name, path=env.get("PATH", os.defpath)) is None]
+    answer["missing_tools"] = missing
+    if missing:
+        problems.append("missing: " + "; ".join("%s (%s)" % (m["tool"], m["how"])
+                                                for m in missing))
+    login = None
+    if not any(m["tool"] == "gh" for m in missing):
+        try:
+            login = gh_login(ws, env)
+        except Problem as exc:
+            problems.append(str(exc))
+    answer["login"] = login
+    try:
+        clone(ws, env)
+    except Problem as exc:
+        problems.append(str(exc))
+        return answer, problems
+    account(ws, env, login, answer, problems)
     try:
         answer["script_sha256"] = sha256_file(script(ws))
     except (Problem, OSError) as exc:
@@ -408,7 +493,7 @@ def precondition(ws):
 def release_unit(ws, env, unit, reason):
     """Run the script's release; return whether the desk released the unit
     and what it said."""
-    ran = run([script(ws), "release", unit, reason], ws, env, 60)
+    ran = run([script(ws), "release", unit, reason], ws, env, RELEASE_S)
     if ran.code != 0:
         return False, "the script's release failed (exit %s): %s" % (ran.code, ran.text())
     printed = ran.out.strip()
@@ -487,16 +572,29 @@ def unit_answer(ws, env, unit, level, script_sha, head):
         "sketch": clean(g.get("sketch") or ""),
         "failed": [clean(x) for x in dead] if isinstance(dead, list) else [clean(dead)],
     }
-    return {"unit": {"id": unit, "params": params, "text": text,
-                     "lease": {"id": lease["id"], "expires_at": lease["expires_at"]},
+    # A lease's end that is not a plain time is not passed on: the unit is then
+    # recorded without a lease, and lapses at the first beat that does not renew it.
+    held = ({"id": lease["id"], "expires_at": lease["expires_at"]}
+            if TIMESTAMP.fullmatch(lease["expires_at"]) else None)
+    return {"unit": {"id": unit, "params": params, "text": text, "lease": held,
                      "revision": {"script_sha256": script_sha, "commit": head}}}
+
+
+def unrecorded(last):
+    """What to say of a lease the desk granted in an answer no record holds."""
+    lease = last.get("lease") if isinstance(last, dict) else None
+    found = lease.get("id") if isinstance(lease, dict) else None
+    if isinstance(found, str) and LEASE.fullmatch(found):
+        return (" The desk's answer grants lease %s, which no record holds and nothing here can "
+                "hand back; it runs out at the desk." % found)
+    return ""
 
 
 def next_(ws, level):
     env = environment(ws)
     clone(ws, env)
     moved = set_aside(ws, env)
-    dirty = [path for xy, path in status(ws, env) if not path.startswith(".pnp/")]
+    dirty = [path for path in differing(ws, env) if not path.startswith(".pnp/")]
     if dirty:
         raise Problem("the workspace differs from its commit in %s; nothing was taken. Commit, "
                       "move or remove those changes, then ask again"
@@ -505,7 +603,7 @@ def next_(ws, level):
         ran = git(ws, env, "checkout", "-q", "main")
         if ran.code != 0:
             raise Problem("the workspace cannot be brought to main: " + ran.text())
-    ran = git(ws, env, "fetch", "-q", UPSTREAM_URL, "main", timeout=120)
+    ran = git(ws, env, "fetch", "-q", UPSTREAM_URL, "main", timeout=FETCH_S)
     if ran.code != 0:
         raise Problem("main cannot be brought up to date with %s: %s" % (UPSTREAM_REPO,
                                                                          ran.text()))
@@ -519,13 +617,17 @@ def next_(ws, level):
     last_path = os.path.join(ws, ".pnp", ".last.json")
     if os.path.exists(last_path):
         os.remove(last_path)
-    ran = run([pnp, "next", "--level", level, "--kind", "prove"], ws, env, 150)
+    ran = run([pnp, "next", "--level", level, "--kind", "prove"], ws, env, NEXT_S)
     if ran.code == 120:
         notice = next((l for l in ran.err.splitlines() if l.startswith("STOPPED")),
                       ran.text())
-        raise Problem("STOPPED: the proofs repository carries a stop notice; no unit is taken "
-                      "and none should be until the owner has read it. The script said: "
-                      + clean(notice, 400))
+        return {"unit": None, "set_aside": moved,
+                "stop": "STOPPED: the proofs repository carries a stop notice; no unit is taken, "
+                        "and none should be until the owner has read it. The script said: "
+                        + clean(notice, 400)}
+    if ran.code is None:
+        raise Problem("the script's next did not finish; nothing was recorded, and a lease the "
+                      "desk granted meanwhile runs out at the desk: " + ran.text())
     try:
         last = json.load(open(last_path, encoding="utf-8"))
     except (OSError, ValueError):
@@ -537,14 +639,14 @@ def next_(ws, level):
         handed_back(ws, env, unit, "the script's guard refused the statement of unit %s: %s"
                     % (unit, ran.text()))
     if ran.code != 0:
-        raise Problem("the script's next failed (exit %s); nothing was taken: %s"
-                      % (ran.code, ran.text()))
+        raise Problem("the script's next failed (exit %s); nothing was taken: %s%s"
+                      % (ran.code, ran.text(), unrecorded(last)))
     if not gap:
         return {"unit": None, "retry_after_s": retry_after(last, ran.out), "detail": ran.text(),
                 "set_aside": moved}
     if unit is None or not os.path.exists(os.path.join(ws, ".pnp", unit + ".json")):
-        raise Problem("the script's next exited 0 but left no unit the pack can read: "
-                      + ran.text())
+        raise Problem("the script's next exited 0 but left no unit the pack can read: %s%s"
+                      % (ran.text(), unrecorded(last)))
     answer = unit_answer(ws, env, unit, level, script_sha, head)
     answer["set_aside"] = moved
     return answer
@@ -558,7 +660,7 @@ def beat(ws, unit):
         pnp = script(ws)
     except Problem as exc:
         return {"lease": "not_renewed", "reason": str(exc)}
-    ran = run([pnp, "beat", unit], ws, env, 90)
+    ran = run([pnp, "beat", unit], ws, env, BEAT_S)
     if ran.code == 0:
         m = re.search(r"lease until ([0-9TZ:.+-]+)", ran.out)
         answer = {"lease": "held", "reason": ""}
@@ -573,6 +675,7 @@ def beat(ws, unit):
                 "reason": "the script's beat failed (exit %s): %s" % (ran.code, ran.text())}
     said = next((l for l in ran.err.splitlines() if l.startswith("STOP")), ran.text())
     said = clean(said, 400)
+    time.sleep(PAUSE_S)  # the script's own request to the desk came just before
     try:
         step = desk_read("/step", {"gap": unit})
     except Unreadable as exc:
@@ -621,7 +724,7 @@ def find_pull(ws, env, login, unit):
     be asked."""
     ran = run(["gh", "pr", "list", "--repo", UPSTREAM_REPO, "--head", unit, "--state", "all",
                "--json", "url,headRefName,headRepositoryOwner,state", "--limit", "100"],
-              ws, env, 60)
+              ws, env, GH_S)
     try:
         found = json.loads(ran.out) if ran.code == 0 else None
     except ValueError:
@@ -645,7 +748,7 @@ def build_limit_s(candidate):
         m = re.match(r"import[ \t]+(\S+)", line)
         if m and m.group(1) != "Mathlib" and not m.group(1).startswith("Mathlib."):
             outside += 1
-    return min(20 + 4 * outside, 45) * 60
+    return min(20 + 4 * outside, BUILD_MAX_S // 60) * 60
 
 
 def to_main(ws, env, unit):
@@ -663,32 +766,109 @@ def to_main(ws, env, unit):
     return notes
 
 
-def submitted(ws, env, unit, path, candidate):
-    """Write the candidate to the unit's file, run the script's check and
-    submit; return the outcome of each that ran."""
-    ours = [p for xy, p in status(ws, env) if p != path and not p.startswith(".pnp/")]
+def blob(ws, env, ref, path):
+    """The bytes of `path` at `ref`, None when there are none."""
+    try:
+        proc = subprocess.run(["git", "-C", ws, "cat-file", "blob", "%s:%s" % (ref, path)],
+                              cwd=ws, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=max(1, left(GIT_S)))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def sent_otherwise(ws, env, unit, path, candidate):
+    """What differs from the candidate in the unit's branch, here and as last
+    pushed to origin; None when both, where they exist, hold its bytes."""
+    for ref in ("refs/heads/" + unit, "refs/remotes/origin/" + unit):
+        if git(ws, env, "rev-parse", "--verify", "-q", ref).code != 0:
+            continue
+        if blob(ws, env, ref, path) != candidate:
+            return "%s holds other bytes in %s than the accepted candidate" % (ref, path)
+    return None
+
+
+def own_branch(ws, env, unit, path, candidate):
+    """Refuse a local branch named after the unit unless an earlier try made
+    it: on top of a commit of the proofs repository's main (FETCH_HEAD), none
+    or one commit, and that one adds the unit's file alone, with the
+    candidate's bytes."""
+    ref = "refs/heads/" + unit
+    if git(ws, env, "rev-parse", "--verify", "-q", ref).code != 0:
+        return False
+    ran = git(ws, env, "rev-list", "--parents", "FETCH_HEAD.." + ref)
+    commits = [line.split() for line in ran.out.splitlines() if line.strip()]
+    problem = None
+    if ran.code != 0:
+        problem = "its commits cannot be listed: " + ran.text()
+    elif len(commits) > 1:
+        problem = "it holds %d commits that are not on %s's main" % (len(commits), UPSTREAM_REPO)
+    elif commits:
+        tip = commits[0]
+        changed = git(ws, env, "diff", "--no-ext-diff", "--name-status", tip[0] + "^", tip[0])
+        if len(tip) != 2:
+            problem = "its commit is a merge"
+        elif changed.code != 0 or changed.out.strip() != "A\t" + path:
+            problem = "its commit does not add %s alone" % path
+        elif blob(ws, env, tip[0], path) != candidate:
+            problem = "its commit holds other bytes in %s than the accepted candidate" % path
+    if problem:
+        raise Problem("the clone has a branch %s that an earlier try of this pack did not leave: "
+                      "%s. Nothing was sent; the owner decides what becomes of it (git -C %s "
+                      "log %s)" % (unit, problem, ws, unit))
+    return True
+
+
+def submitted(ws, env, login, unit, path, candidate):
+    """Check the clone and the account again, write the candidate to the unit's
+    file, run the script's check and confirm it checked the candidate's bytes,
+    then run the script's submit; return the outcome of each that ran."""
+    ours = [p for p in differing(ws, env) if p != path and not p.startswith(".pnp/")]
     if ours:
         raise Problem("the workspace differs from its commit in %s besides the unit's file; "
                       "a pull request adds exactly one file" % ", ".join(ours[:20]))
-    has_branch = git(ws, env, "rev-parse", "--verify", "-q", "refs/heads/" + unit).code == 0
-    if has_branch:  # an earlier try committed the file there: go on from it
+    problems = []
+    account(ws, env, login, {}, problems)
+    if problems:
+        raise Problem("nothing was sent: " + " ".join(problems))
+    ran = git(ws, env, "fetch", "-q", UPSTREAM_URL, "main", timeout=FETCH_S)
+    if ran.code != 0:
+        raise Problem("%s's main cannot be fetched: %s" % (UPSTREAM_REPO, ran.text()))
+    if own_branch(ws, env, unit, path, candidate):
         set_aside(ws, env, only=unit)
         ran = git(ws, env, "checkout", "-q", unit)
         if ran.code != 0:
             raise Problem("the unit's branch %s cannot be checked out: %s" % (unit, ran.text()))
-    elif branch(ws, env) != "main":
-        ran = git(ws, env, "checkout", "-q", "main")
-        if ran.code != 0:
-            raise Problem("the workspace cannot be brought to main: " + ran.text())
+    else:
+        if branch(ws, env) != "main":
+            ran = git(ws, env, "checkout", "-q", "main")
+            if ran.code != 0:
+                raise Problem("the workspace cannot be brought to main: " + ran.text())
+        ahead = git(ws, env, "rev-list", "FETCH_HEAD..main")
+        if ahead.code != 0 or ahead.out.strip():
+            raise Problem("main holds commits that are not on %s's main, which a pull request "
+                          "from it would carry; nothing was sent: %s"
+                          % (UPSTREAM_REPO, ahead.text() or "git rev-list failed"))
     full = os.path.join(ws, path)
     os.makedirs(os.path.dirname(full), exist_ok=True)
     with open(full, "wb") as f:
         f.write(candidate)
     pnp = script(ws)
-    checked = run([pnp, "check", unit], ws, env, build_limit_s(candidate) + 120)
+    checked = run([pnp, "check", unit], ws, env, build_limit_s(candidate) + CHECK_MARGIN_S)
     if checked.code != 0:
         return checked, None
-    return checked, run([pnp, "submit", unit], ws, env, 900)
+    stamp = os.path.join(ws, ".pnp", unit + ".checked")
+    try:
+        with open(stamp, encoding="utf-8") as f:
+            stamped = f.read()
+        with open(full, "rb") as f:
+            now = f.read()
+    except OSError as exc:
+        raise Problem("the script's check left no record of what it checked: %s" % exc)
+    if now != candidate or stamped != "%s %s\n" % (hashlib.sha256(candidate).hexdigest(), path):
+        raise Problem("the file the script's check built is not the accepted candidate (the "
+                      "script's tidy or another writer changed it); nothing was sent")
+    return checked, run([pnp, "submit", unit], ws, env, SUBMIT_S)
 
 
 def publish(ws, unit, candidate_path):
@@ -704,17 +884,24 @@ def publish(ws, unit, candidate_path):
     found = find_pull(ws, env, login, unit)
     if found is not None:
         notes = to_main(ws, env, unit)
+        other = sent_otherwise(ws, env, unit, path, candidate)
+        if other:
+            return {"reference": None,
+                    "detail": " ".join(["a pull request from %s:%s exists, %s; but %s. Nothing "
+                                        "was sent; the owner decides" % (login, unit, found, other)]
+                                       + notes)}, 1
         return {"reference": found,
                 "detail": " ".join(["a pull request from %s:%s exists already" % (login, unit)]
                                    + notes)}, 0
     try:
-        checked, sent = submitted(ws, env, unit, path, candidate)
+        checked, sent = submitted(ws, env, login, unit, path, candidate)
     except Problem as exc:
         notes = to_main(ws, env, unit)
         return {"reference": None, "detail": " ".join([str(exc)] + notes)}, 1
     except BaseException:
         to_main(ws, env, unit)
         raise
+    other = sent_otherwise(ws, env, unit, path, candidate) if sent is not None else None
     notes = to_main(ws, env, unit)
     said = (sent or checked).text()
     try:
@@ -726,6 +913,11 @@ def publish(ws, unit, candidate_path):
             m = PULL.search(sent.out)
             found = m.group(0) if m else None
     detail = " ".join([said] + notes).strip()
+    if other:
+        return {"reference": None,
+                "detail": "%s; a pull request from %s:%s %s. The owner decides: %s"
+                          % (other, login, unit, "exists, " + found if found else "was not found",
+                             detail)}, 1
     if found is not None:
         return {"reference": found, "detail": detail}, 0
     if sent is None:
@@ -735,6 +927,15 @@ def publish(ws, unit, candidate_path):
         return {"reference": None,
                 "detail": "the script's check failed (exit %s), so nothing was sent: %s"
                           % (checked.code, detail)}, 1
+    if sent.code == 120:
+        notice = next((l for l in sent.err.splitlines() if l.startswith("STOPPED")), said)
+        return {"reference": None, "detail": detail,
+                "settled": "STOPPED: the proofs repository carries a stop notice, so unit %s was "
+                           "not sent: %s" % (unit, clean(notice, 400))}, 0
+    if sent.code == 4:
+        return {"reference": None, "detail": detail,
+                "settled": "another agent holds unit %s at the desk, so it was not sent: %s"
+                           % (unit, said)}, 0
     if sent.code == 1 and "just proved by someone else" in sent.err:
         return {"reference": None, "detail": detail,
                 "settled": "unit %s was proved by someone else first, and a recorded proof is "
@@ -759,6 +960,8 @@ def main(argv=None):
     parser.add_argument("--reason", choices=REASONS)
     parser.add_argument("--candidate")
     opts = parser.parse_args(argv)
+    global DEADLINE
+    DEADLINE = time.monotonic() + BUDGET_S[opts.command]
     ws = os.path.realpath(opts.workspace)
     needs = {"next": ("level",), "beat": ("unit",), "release": ("unit", "reason"),
              "publish": ("unit", "candidate")}.get(opts.command, ())

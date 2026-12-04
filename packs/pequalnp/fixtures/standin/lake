@@ -1,22 +1,48 @@
 #!/usr/bin/env python3
 """Stand-in for Lake, for the pack's fixtures (and its tests): no Lean is run.
+It models what the checker relies on, run in a Lake project (the current
+directory):
 
-    lake build <Module>       run in a Lake project: builds when the module's
-                              source, <Module's path>.lean below the current
-                              directory, exists and does not hold the word
-                              standin_build_error, which fails the build.
-    lake env lean <File>      for a file holding `#print axioms <Module>`, prints
-                              which axioms the module depends on, in the words
-                              Lean uses: each name of AXIOMS that the module's
-                              source holds as a word (Standin.withSorry stands
-                              for sorryAx), or that it depends on none.
+    lake --version            answers, unless .lake/standin-toolchain-broken
+                              exists: then the toolchain cannot be had.
+    lake build <Module>       builds when the module's source,
+                              <Module's path>.lean below the current directory,
+                              exists and does not hold the word
+                              standin_build_error, which fails the build with
+                              an error naming the file.
+    lake env lean -R <root> -o <out> <File>
+                              "elaborates" `def <Name> : Prop := (S)` in File
+                              (an error when S holds standin_elab_error) and
+                              writes to <out> the module's name (File's path
+                              from <root>) and S, normalised.
+    lake env lean <File>      for a File that imports a module written as
+                              above and the unit's module, holding
+                              `example : <Name> := @_root_.<Module>` and
+                              `#print axioms _root_.<Module>`: an import found
+                              neither as a source here nor as an .olean on
+                              LEAN_PATH is an error at its line; the example
+                              is a type mismatch, at its line, unless the
+                              module has a top-level `theorem <Module> : (S')`
+                              whose S', normalised, is S and the module holds
+                              neither `instance` nor standin_meaning_changed
+                              (each stands for a change of what S' means);
+                              then it prints the axioms the module depends on,
+                              as Lean words them: each name of AXIOMS the
+                              module's source holds as a word
+                              (Standin.withSorry stands for sorryAx), or none.
+
+When the directory $HOME/standin exists (a test's world makes it), each
+`env lean` call is appended to $HOME/standin/lake-calls.jsonl: its arguments,
+LEAN_PATH and the file's text.
 """
+import json
 import os
 import re
 import sys
 
 AXIOMS = ("propext", "Classical.choice", "Quot.sound", "Standin.extraAxiom")
 MARKERS = {"Standin.withSorry": "sorryAx"}
+CHANGES_MEANING = ("instance", "standin_meaning_changed")
 
 
 def source(module):
@@ -28,33 +54,148 @@ def holds(text, word):
     return re.search(r"(?<![A-Za-z0-9_.])" + re.escape(word) + r"(?![A-Za-z0-9_])", text)
 
 
-def main(args):
-    if len(args) == 2 and args[0] == "build":
-        text = source(args[1])
-        if text is None:
-            print("error: unknown module '%s'" % args[1], file=sys.stderr)
+def normalised(s):
+    return re.sub(r"[ \t\r\n]+", " ", s).strip()
+
+
+def parenthesised(text, start):
+    """The text from `start` to its matching `)`, and the index after it."""
+    end, depth = start, 1
+    while end < len(text) and depth:
+        depth += {"(": 1, ")": -1}.get(text[end], 0)
+        end += 1
+    return (text[start:end - 1], end) if not depth else (None, end)
+
+
+def top_level_statement(text, module):
+    """S' of the top-level `theorem <module> : (S')`, outside any namespace."""
+    opened, offset = None, 0
+    for line in text.split("\n"):
+        here, offset = offset, offset + len(line) + 1
+        m = re.fullmatch(r"(namespace|end)[ \t]+(\S+)[ \t]*", line)
+        if m:
+            opened = m.group(2) if m.group(1) == "namespace" else None
+            continue
+        if opened is None:
+            m = re.compile(r"theorem[ \t]+" + re.escape(module) + r"[ \t\r\n]+:[ \t\r\n]*\(") \
+                .match(text, here)
+            if m:
+                return parenthesised(text, m.end())[0]
+    return None
+
+
+def log(args, path):
+    folder = os.path.join(os.environ.get("HOME") or "/nonexistent", "standin")
+    if not os.path.isdir(folder):
+        return
+    with open(os.path.join(folder, "lake-calls.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": args, "lean_path": os.environ.get("LEAN_PATH", ""),
+                            "source": open(path, encoding="utf-8").read()}) + "\n")
+
+
+def olean(name):
+    for folder in os.environ.get("LEAN_PATH", "").split(os.pathsep):
+        path = os.path.join(folder, *name.split(".")) + ".olean"
+        if folder and os.path.isfile(path):
+            return json.load(open(path))
+    return None
+
+
+def compile_statement(path, root, out):
+    text = open(path, encoding="utf-8").read()
+    m = re.search(r"^def[ \t]+(\S+)[ \t]+:[ \t]+Prop[ \t]+:=[ \t]+\(", text, re.M)
+    if not m:
+        print("%s:1:0: error: the stand-in knows only `def <Name> : Prop := (S)`" % path)
+        return 1
+    statement, _ = parenthesised(text, m.end())
+    if statement is None or holds(statement, "standin_elab_error"):
+        line = text.count("\n", 0, m.start()) + 1
+        print("%s:%d:%d: error: unknown identifier 'standin_elab_error'" % (path, line, m.end()))
+        return 1
+    name = os.path.relpath(path, root)[:-len(".lean")].replace(os.sep, ".")
+    with open(out, "w") as f:
+        json.dump({"module": name, "definition": m.group(1),
+                   "statement": normalised(statement)}, f)
+    return 0
+
+
+def check_file(path):
+    text = open(path, encoding="utf-8").read()
+    lines = text.split("\n")
+    defined, unit = None, None
+    for number, line in enumerate(lines, 1):
+        m = re.fullmatch(r"import[ \t]+(\S+)[ \t]*", line)
+        if not m or m.group(1) == "Mathlib" or m.group(1).startswith("Mathlib."):
+            continue
+        if source(m.group(1)) is not None:
+            unit = m.group(1)
+            continue
+        found = olean(m.group(1))
+        if found is None or found["module"] != m.group(1):
+            print("%s:%d:0: error: unknown module prefix '%s'" % (path, number, m.group(1)))
             return 1
-        if holds(text, "standin_build_error"):
-            print("error: %s: unknown identifier 'standin_build_error'" % args[1])
-            print("error: build failed", file=sys.stderr)
+        defined = found
+    for number, line in enumerate(lines, 1):
+        m = re.fullmatch(r"example[ \t]+:[ \t]+(\S+)[ \t]+:=[ \t]+@_root_\.(\S+)", line)
+        if not m:
+            continue
+        if defined is None or m.group(1) != defined["definition"] or m.group(2) != unit:
+            print("%s:%d:10: error: unknown identifier '%s'" % (path, number, m.group(1)))
             return 1
-        print("Build completed successfully.")
-        return 0
-    if len(args) == 3 and args[:2] == ["env", "lean"]:
-        text = open(args[2], encoding="utf-8").read()
-        m = re.search(r"^#print axioms (\S+)", text, re.M)
-        module = source(m.group(1)) if m else None
-        if module is None:
-            print("%s:1:0: error: unknown module" % args[2])
+        module = source(unit)
+        stated = top_level_statement(module, unit)
+        if stated is None:
+            print("%s:%d:30: error: unknown identifier '_root_.%s'" % (path, number, unit))
             return 1
+        meaning = normalised(stated)
+        if any(holds(module, w) for w in CHANGES_MEANING):
+            meaning += " [as the module's declarations make it read]"
+        if meaning != defined["statement"]:
+            print("%s:%d:30: error: type mismatch\n  @%s\nhas type\n  %s : Prop\nbut is expected "
+                  "to have type\n  %s : Prop" % (path, number, unit, meaning, m.group(1)))
+            return 1
+    for line in lines:
+        m = re.fullmatch(r"#print axioms _root_\.(\S+)", line)
+        if not m:
+            continue
+        module = source(m.group(1)) or ""
         found = [a for a in AXIOMS if holds(module, a)]
         found += [a for marker, a in MARKERS.items() if holds(module, marker)]
         if found:
             print("'%s' depends on axioms: [%s]" % (m.group(1), ", ".join(found)))
         else:
             print("'%s' does not depend on any axioms" % m.group(1))
+    return 0
+
+
+def main(args):
+    if args == ["--version"]:
+        if os.path.exists(os.path.join(".lake", "standin-toolchain-broken")):
+            print("error: failed to install toolchain 'leanprover/lean4:standin'", file=sys.stderr)
+            return 1
+        print("Lake version 5.0.0-standin (Lean version 4.0.0-standin)")
         return 0
-    print("the stand-in lake knows `build <Module>` and `env lean <File>`", file=sys.stderr)
+    if len(args) == 2 and args[0] == "build":
+        text = source(args[1])
+        if text is None:
+            print("error: unknown module '%s'" % args[1], file=sys.stderr)
+            return 1
+        if holds(text, "standin_build_error"):
+            path = "./" + args[1].replace(".", "/") + ".lean"
+            print("✖ [2/2] Building %s\nerror: %s:3:8: unknown identifier 'standin_build_error'"
+                  % (args[1], path))
+            print("error: build failed", file=sys.stderr)
+            return 1
+        print("Build completed successfully.")
+        return 0
+    if args[:2] == ["env", "lean"] and len(args) in (3, 7):
+        log(args, args[-1])
+        if len(args) == 7 and args[2] == "-R" and args[4] == "-o":
+            return compile_statement(args[-1], args[3], args[5])
+        if len(args) == 3:
+            return check_file(args[2])
+    print("the stand-in lake knows --version, build <Module>, env lean -R <root> -o <out> <File> "
+          "and env lean <File>", file=sys.stderr)
     return 1
 
 

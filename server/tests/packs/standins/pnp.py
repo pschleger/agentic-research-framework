@@ -11,11 +11,14 @@ finds with `git rev-parse --show-toplevel`, as the real one does.
 
 What the real script asks the desk over HTTPS this one takes from a script of
 answers, `$HOME/standin/desk.json`: an object whose key for each request
-(`next`, `beat`, `release`, `step`, `renew`) holds a list of answers, each
-`{"status": int, "body": value}`; a call takes the first and removes it. With
-none left the desk answers as in DEFAULTS. Every run appends one line to
-`$HOME/standin/calls.jsonl`: its arguments, the directory it ran in, the
-`GH_CONFIG_DIR` it was given, and for `next` the query it sent. The stop
+(`next`, `beat`, `release`, `step`, `renew`, `take`) holds a list of answers,
+each `{"status": int, "body": value}`; a call takes the first and removes it.
+With none left the desk answers as in DEFAULTS; a status of 0 stands for a
+desk that cannot be reached, and a body that is a string for one that does not
+answer with JSON. Every run appends one line to `$HOME/standin/calls.jsonl`:
+its arguments, the directory it ran in, the `GH_CONFIG_DIR` and the git
+configuration (GIT_CONFIG_*) it was given, and for `next` the query it sent.
+The stop
 notice is read as the real script reads it: `git fetch` of the proofs
 repository's main and a file `STOP` in it (a test points that address at a
 local repository through git's `insteadOf`).
@@ -43,6 +46,7 @@ DEFAULTS = {
     "release": lambda: {"status": 200, "body": {"released": True, "reason": "other"}},
     "step": lambda: {"status": 200, "body": {"state": "leased"}},
     "renew": lambda: {"status": 200, "body": {"lease": {"expires_at": soon()}}},
+    "take": lambda: {"status": 200, "body": {"gap": None, "note": "not leased"}},
 }
 
 CONTROL = os.path.join(os.environ.get("HOME", "/nonexistent"), "standin")
@@ -58,7 +62,14 @@ def desk(request):
     return answer["status"], answer["body"]
 
 
+def git_config():
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    return [[os.environ.get("GIT_CONFIG_KEY_%d" % i), os.environ.get("GIT_CONFIG_VALUE_%d" % i)]
+            for i in range(n)]
+
+
 def log(entry):
+    entry["git_config"] = git_config()
     os.makedirs(CONTROL, exist_ok=True)
     with open(os.path.join(CONTROL, "calls.jsonl"), "a") as f:
         f.write(json.dumps(entry) + "\n")
@@ -151,6 +162,10 @@ def next_(args):
          "gh_config_dir": os.environ.get("GH_CONFIG_DIR")})
     status, body = desk("next")
     last = os.path.join(STATE, ".last.json")
+    if status == 0:
+        open(last, "w").close()
+        say("curl: (6) Could not resolve host: pequalnp.com")
+        sys.exit(6)
     if not 200 <= status < 300:
         open(last, "w").close()
         say("the desk refused; its answer:")
@@ -167,8 +182,14 @@ def next_(args):
             sys.exit(0)
         print(body.get("note") or body.get("error") or "no unit right now; ask again in a few minutes")
         sys.exit(0)
-    gid, path, module = g["id"], g["file"], g["module"]
-    if not (re.fullmatch(r"L-[a-z]+-\d+", gid)
+    if g.get("template") is not None and not g.get("file"):  # a value unit: no file yet
+        json.dump(body, open(os.path.join(STATE, g["id"] + ".json"), "w", encoding="utf-8"),
+                  indent=1)
+        print("UNIT      ", g["id"], "(a value unit: tools/pnp.sh value %s <k>)" % g["id"])
+        sys.exit(0)
+    gid, path, module = g.get("id"), g.get("file"), g.get("module")
+    if not (isinstance(gid, str) and isinstance(path, str) and isinstance(module, str)
+            and re.fullmatch(r"L-[a-z]+-\d+", gid)
             and re.fullmatch(r"lean/PEqualNP/Outside/[A-Za-z0-9_]+\.lean", path)
             and re.fullmatch(r"PEqualNP\.Outside\.[A-Za-z0-9_]+", module)):
         say("the desk's answer has an unexpected shape; not writing anything")
@@ -199,6 +220,12 @@ def beat(unit):
     state(unit)
     log({"argv": sys.argv[1:], "cwd": os.getcwd()})
     status, body = desk("beat")
+    if status == 0:
+        say("curl: (6) Could not resolve host: pequalnp.com")
+        sys.exit(1)
+    if isinstance(body, str):
+        say("Traceback (most recent call last):\njson.decoder.JSONDecodeError: Expecting value")
+        sys.exit(1)
     if isinstance(body, dict) and isinstance(body.get("lease"), dict):
         print("lease until", re.sub(r"[^0-9TZ:.-]", "", str(body["lease"].get("expires_at"))))
         sys.exit(0)
@@ -262,10 +289,42 @@ def still_open(unit):
     sys.exit(3)
 
 
-def format_ok(path):
-    if "sorry" in open(path, encoding="utf-8").read():
-        say('REFUSED: line 1: "sorry" is not allowed in a proof file')
-        say("not built: the project's checker refuses this file before any build")
+# A part of the real script's format rules (its FORB): words and characters a
+# proof file may not hold, in code or in a comment; the four limit options are
+# allowed as `set_option <name> <number> in`, and @[simp] and @[local simp].
+LIMIT = r"set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in(?![A-Za-z0-9_])"
+B, A = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
+FORB = re.compile(r'"|[«»]|native|_root_|initialize|#[a-z_][a-z_]{2,}|sorry|@\[|set_option|'
+                  + "|".join(B + w + A for w in ("notation", "macro", "syntax", "elab",
+                                                 "attribute", "axiom", "opaque", "unsafe",
+                                                 "partial", "admit")))
+
+
+def size_ok(rel):
+    n = os.path.getsize(os.path.join(ROOT, rel))
+    if not 1 <= n <= 524288:
+        say("refused: %s is %d bytes; a proof file must be 1 to 524288 bytes" % (rel, n))
+        sys.exit(1)
+
+
+def format_ok(path, imports):
+    lines = open(path, encoding="utf-8").read().split("\n")
+    refused = []
+    for k, line in enumerate(lines):
+        m = re.fullmatch(r"import ([A-Za-z][A-Za-z0-9_.]*)[ \t]*", line)
+        if m and not (m.group(1) == "Mathlib" or m.group(1).startswith("Mathlib.")
+                      or m.group(1) in imports):
+            refused.append("line %d: import %s is not allowed (only Mathlib and the modules the "
+                           "gap lists)" % (k + 1, m.group(1)))
+        found = FORB.search(re.sub(r"@\[(local )?simp\]", "", re.sub(LIMIT, "", line)))
+        if found:
+            refused.append('line %d: "%s" is not allowed in a proof file, in code or in a comment'
+                           % (k + 1, found.group(0)))
+    if refused:
+        for why in refused:
+            say("REFUSED: " + why)
+        say("not built: the project's checker refuses this file before any build, for the lines "
+            "above")
         sys.exit(1)
 
 
@@ -279,8 +338,9 @@ def check(unit):
     still_open(unit)
     full = os.path.join(ROOT, rel)
     tidy_file(full)
+    size_ok(rel)
     built = sha(open(full, "rb").read())
-    format_ok(full)
+    format_ok(full, d["gap"].get("imports") or [])
     proc = subprocess.run(["lake", "build", module], cwd=os.path.join(ROOT, "lean"))
     if proc.returncode != 0:
         sys.exit(1)
@@ -288,13 +348,51 @@ def check(unit):
     print("it builds. The pull request is checked again by the project's own checker.")
 
 
+def lease_live(d):
+    lease = d.get("lease") or {}
+    try:
+        end = datetime.datetime.fromisoformat(str(lease.get("expires_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return bool(lease.get("id")) and end > datetime.datetime.now(datetime.timezone.utc)
+
+
+def take_for_submit(unit):
+    status, body = desk("take")
+    if status == 0 or not isinstance(body, dict):
+        say("warning: the desk could not be reached to take %s before sending; sending as before"
+            % unit)
+        return
+    g, lease = body.get("gap"), body.get("lease")
+    if isinstance(g, dict) and g.get("id") == unit and isinstance(lease, dict):
+        path = os.path.join(STATE, unit + ".json")
+        d = json.load(open(path, encoding="utf-8"))
+        d["lease"] = lease
+        json.dump(d, open(path, "w", encoding="utf-8"), indent=1)
+        print("took %s from the desk before sending: lease %s" % (unit, lease.get("id")))
+        return
+    wait = body.get("retry_after_s")
+    note = str(body.get("note") or body.get("error") or "no reason given")[:300]
+    if not (type(wait) is int and wait > 0):
+        say("warning: the desk did not lease %s to you (%s); sending as before" % (unit, note))
+        return
+    say("not submitted: the desk did not lease %s to you. The desk: %s" % (unit, note))
+    say("another agent holds this unit. Wait about %d minutes, then run: tools/pnp.sh submit %s"
+        % (max(1, round(wait / 60)), unit))
+    sys.exit(4)
+
+
 def submit(unit):
     stop_check()
     log({"argv": sys.argv[1:], "cwd": os.getcwd(),
          "gh_config_dir": os.environ.get("GH_CONFIG_DIR")})
     d = state(unit)
+    if not lease_live(d):
+        take_for_submit(unit)
+        d = state(unit)
     rel = d["gap"]["file"]
     still_open(unit)
+    size_ok(rel)
     full = os.path.join(ROOT, rel)
     stamp = os.path.join(STATE, unit + ".checked")
     data = open(full, "rb").read()
@@ -302,7 +400,10 @@ def submit(unit):
         say("not submitted: %s is not the file that was checked. Run: tools/pnp.sh check %s"
             % (rel, unit))
         sys.exit(1)
-    format_ok(full)
+    format_ok(full, d["gap"].get("imports") or [])
+    if b"sorry" in data:
+        say("%s still contains sorry" % rel)
+        sys.exit(1)
     os.chdir(ROOT)
     status = git("status", "--porcelain").stdout.splitlines()
     other = [l for l in status if not l.endswith(" " + rel) and not l.startswith("?? .pnp/")]
@@ -353,7 +454,10 @@ def release(unit, reason):
     state(unit)
     log({"argv": sys.argv[1:], "cwd": os.getcwd()})
     status, body = desk("release")
-    print(json.dumps(body))
+    if status == 0:
+        say("curl: (6) Could not resolve host: pequalnp.com")
+        sys.exit(6)
+    print(body if isinstance(body, str) else json.dumps(body))
 
 
 def main():

@@ -1,0 +1,1 @@
+-- the proofs' Lake project (a fixture's stand-in)

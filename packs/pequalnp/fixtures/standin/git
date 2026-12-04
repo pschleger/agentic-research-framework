@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Stand-in for git, for the pack's fixtures, which hold no repository (a
 pack cannot carry one). A case's workspace `<case>/ws` has its repository's
-state in `<case>/git.json`: `{"head": <commit>, "files": {<path>: <sha256>}}`,
-the files committed at HEAD. It answers what the checker asks:
+state in `<case>/git.json`: `{"head": <commit>, "files": {<path>: <sha256>},
+"flags": {<path>: <tag>}}`, the files committed at HEAD and the index's tags
+of those marked otherwise than `H`. It answers what the checker asks:
 
     git -C <ws> rev-parse --show-toplevel
     git -C <ws> rev-parse HEAD
+    git -C <ws> ls-files -v -z
+    git -C <ws> diff --no-ext-diff --name-only -z HEAD
     git -C <ws> status --porcelain=v1 -z --untracked-files=all
 
-the status as git gives it: ` M` for a committed file whose bytes differ,
-` D` for one that is gone, `??` for a file that is not committed.
+as git gives them: the tag of each committed file; the committed files whose
+bytes differ or that are gone, except those tagged assume-unchanged
+(lowercase) or skip-worktree (`S`), which git does not compare; and the
+status, ` M` for a committed file whose bytes differ, ` D` for one that is
+gone, `??` for a file that is not committed.
 """
 import hashlib
 import json
@@ -29,6 +35,21 @@ def main(args):
     if rest == ["rev-parse", "HEAD"]:
         print(repo["head"])
         return 0
+    flags = repo.get("flags", {})
+    if rest == ["ls-files", "-v", "-z"]:
+        sys.stdout.write("".join("%s %s\0" % (flags.get(p, "H"), p) for p in sorted(repo["files"])))
+        return 0
+    if rest == ["diff", "--no-ext-diff", "--name-only", "-z", "HEAD"]:
+        out = []
+        for path, digest in sorted(repo["files"].items()):
+            tag = flags.get(path, "H")
+            if tag.islower() or tag == "S":
+                continue
+            full = os.path.join(ws, path)
+            if not os.path.isfile(full) or hashlib.sha256(open(full, "rb").read()).hexdigest() != digest:
+                out.append(path)
+        sys.stdout.write("".join(p + "\0" for p in out))
+        return 0
     if rest == ["status", "--porcelain=v1", "-z", "--untracked-files=all"]:
         seen, out = set(), []
         for folder, _, names in os.walk(ws):
@@ -39,6 +60,8 @@ def main(args):
                 digest = hashlib.sha256(open(full, "rb").read()).hexdigest()
                 if path not in repo["files"]:
                     out.append("?? " + path)
+                elif flags.get(path, "H").islower() or flags.get(path, "H") == "S":
+                    continue
                 elif repo["files"][path] != digest:
                     out.append(" M " + path)
         out += [" D " + path for path in repo["files"] if path not in seen]

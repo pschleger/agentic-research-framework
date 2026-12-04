@@ -14,6 +14,7 @@ makes a network request: desk.py's reads of the desk go through `_open`,
 which the tests replace.
 """
 import hashlib
+import importlib.machinery
 import importlib.util
 import io
 import json
@@ -22,6 +23,8 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import time
+import tomllib
 import urllib.error
 import urllib.parse
 
@@ -91,6 +94,7 @@ class World:
         (self.seed / "tools" / "pnp.sh").chmod(0o755)
         (self.seed / "lean").mkdir()
         (self.seed / "lean" / "lakefile.lean").write_text("-- the proofs' Lake project\n")
+        (self.seed / "lean" / ".gitignore").write_text(".lake/\n")
         (self.seed / "README.md").write_text("pequalnp proofs\n")
         outside = self.seed / "lean" / "PEqualNP" / "Outside"
         outside.mkdir(parents=True)
@@ -301,13 +305,21 @@ def test_it_acts_as_the_account_signed_in_beside_the_clone(world):
     assert {c["gh_config_dir"] for c in world.calls("gh-calls.jsonl")} == {str(gh.resolve())}
 
 
-def test_it_notes_whether_git_pushes_as_the_account_gh_acts_as(world):
-    code, answer = desk(world, "precondition")
-    assert code == 0 and any("credential helper" in n for n in answer["notes"])
-    world.git("config", "--local", "credential.https://github.com.helper",
-              "!gh auth git-credential")
-    code, answer = desk(world, "precondition")
-    assert code == 0 and answer["notes"] == []
+def test_every_git_runs_without_hooks_and_with_ghs_sign_in(world):
+    take(world)
+    hooks = world.ws / ".git" / "hooks"
+    for hook in ("pre-commit", "commit-msg", "post-commit", "pre-push"):
+        (hooks / hook).write_text(f'#!/bin/sh\necho {hook} >> "$HOME/hooks-ran"\n')
+        (hooks / hook).chmod(0o755)
+    world.git("config", "--local", "credential.helper", "store")
+    code, answer = publish(world, proof())
+    assert code == 0 and answer["reference"] == PULL_1, answer
+    assert not (world.home / "hooks-ran").exists()
+    for call in world.calls():
+        assert call["git_config"][:2] == [["core.hooksPath", "/dev/null"],
+                                          ["core.fsmonitor", "false"]], call
+        assert call["git_config"][-2:] == [["credential.helper", ""],
+                                           ["credential.helper", "!gh auth git-credential"]]
 
 
 def test_the_precondition_changes_nothing(world):
@@ -400,13 +412,51 @@ def test_a_unit_of_another_kind_is_released_as_other(world):
     assert world.status() == []
 
 
-def test_a_stop_notice_answers_as_an_error_naming_it(world):
+def test_a_stop_notice_answers_stop_naming_it(world):
     world.commit_upstream("stop", {"STOP": "Paused for maintenance\n"})
     world.desk(next=[gap()])
     code, answer = desk(world, "next", "--level", "solid")
-    assert code == 1 and answer["problem"].startswith("STOPPED")
-    assert "Paused for maintenance" in answer["problem"]
+    assert code == 0 and answer["unit"] is None, answer
+    assert answer["stop"].startswith("STOPPED") and "Paused for maintenance" in answer["stop"]
     assert not (world.ws / ".pnp" / f"{UNIT}.json").exists()
+
+
+def test_index_flags_cannot_hide_an_edit_from_next(world):
+    for flag in ("--skip-worktree", "--assume-unchanged"):
+        world.git("update-index", flag, "README.md")
+        (world.ws / "README.md").write_text("changed behind the index\n")
+        world.desk(next=[gap()])
+        code, answer = desk(world, "next", "--level", "solid")
+        assert code == 1 and "README.md" in answer["problem"], answer
+        assert world.script_calls("next") == []
+        world.git("update-index", flag.replace("--", "--no-"), "README.md")
+        world.git("checkout", "--", "README.md")
+
+
+def test_a_value_unit_is_released_as_other(world):
+    world.desk(next=[{"status": 200, "body": {
+        "gap": {"id": UNIT, "kind": "value", "template": "∀ n : ℕ, n + K = n", "imports": [],
+                "statement": "∀ n : ℕ, n + K = n"},
+        "lease": {"id": "lease-1", "expires_at": "2030-01-01T00:00:00Z",
+                  "terms": {"level": "solid", "kind": "value", "points": 1}}}}])
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 1 and "prove units only" in answer["problem"], answer
+    assert world.script_calls("release")[0]["argv"] == ["release", UNIT, "other"]
+
+
+def test_a_lease_next_cannot_record_is_said_to_run_out(world):
+    world.desk(next=[gap(file="lean/Elsewhere/L_meta_12.lean")])
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 1 and "runs out" in answer["problem"], answer
+    assert "lease-1" in answer["problem"]
+
+
+def test_a_lease_end_that_is_not_a_time_is_not_passed_on(world):
+    answer = gap()
+    answer["body"]["lease"]["expires_at"] = "soon\u202e, ask again"
+    world.desk(next=[answer])
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 0 and answer["unit"]["lease"] is None, answer
 
 
 # ---- beat --------------------------------------------------------------------
@@ -467,6 +517,30 @@ def test_beat_maps_the_four_answers(world, driver, monkeypatch, capsys):
     world.commit_upstream("stop", {"STOP": "Stop: the attack is paused\n"})
     answer = beat(world, driver, monkeypatch, capsys, FakeDesk())
     assert answer["lease"] == "stop" and "the attack is paused" in answer["reason"]
+
+
+def test_each_read_of_the_desk_follows_a_pause(world, driver, monkeypatch, capsys):
+    take(world)
+    world.desk(beat=[{"status": 410, "body": {"error": "the lease is gone"}}])
+    order = []
+    monkeypatch.setattr(driver.time, "sleep", lambda s: order.append("pause"))
+
+    class Recorded(FakeDesk):
+        def __call__(self, request, timeout):
+            order.append("read")
+            return super().__call__(request, timeout)
+
+    beat(world, driver, monkeypatch, capsys, Recorded(step={"state": "open"}, lease={"live": False}))
+    assert order == ["pause", "read", "pause", "read"]
+
+
+def test_a_desk_page_with_an_error_status_is_read(world, driver, monkeypatch, capsys):
+    take(world)
+    world.desk(beat=[{"status": 410, "body": {"error": "the lease is gone"}}])
+    body = io.BytesIO(json.dumps({"state": "proved", "say": "proved meanwhile"}).encode())
+    gone = urllib.error.HTTPError("https://pequalnp.com/desk/step", 410, "Gone", {}, body)
+    answer = beat(world, driver, monkeypatch, capsys, FakeDesk(step=gone))
+    assert answer["lease"] == "withdrawn" and "proved meanwhile" in answer["reason"]
 
 
 def test_a_desk_that_cannot_be_read_is_not_renewed(world, driver, monkeypatch, capsys):
@@ -556,6 +630,66 @@ def test_a_unit_no_longer_open_is_settled(world):
     code, answer = publish(world, proof())
     assert code == 0 and answer["reference"] is None and "no longer open" in answer["settled"]
     assert world.status() == []
+
+
+def test_publish_checks_the_account_again_before_sending(world):
+    take(world)
+    world.git("config", "--local", "user.email", "tester@example.org")
+    code, answer = publish(world, proof())
+    assert code == 1 and answer["reference"] is None and "no-reply" in answer["detail"]
+    world.git("config", "--local", "user.email", "1+tester@users.noreply.github.com")
+    world.git("config", "--local", "remote.origin.url",
+              "https://github.com/someone-else/pequalnp-proofs.git")
+    code, answer = publish(world, proof())
+    assert code == 1 and "someone-else" in answer["detail"], answer
+    assert world.prs() == [] and world.script_calls("submit") == []
+    assert not world.git("--git-dir", str(world.fork), "branch", "--list", UNIT, cwd=world.root)
+    assert world.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_publish_refuses_a_branch_of_the_units_name_it_did_not_make(world):
+    take(world)
+    world.git("checkout", "-q", "-b", UNIT)
+    (world.ws / "README.md").write_text("planted\n")
+    world.git("-c", "user.name=W", "-c", "user.email=w@example.invalid", "commit", "-qam", "plant")
+    world.git("-c", "user.name=W", "-c", "user.email=w@example.invalid", "revert", "--no-edit",
+              "HEAD")
+    world.git("checkout", "-q", "main")
+    code, answer = publish(world, proof())
+    assert code == 1 and answer["reference"] is None and UNIT in answer["detail"], answer
+    assert "branch" in answer["detail"]
+    assert world.prs() == [] and world.script_calls("submit") == []
+    assert not world.git("--git-dir", str(world.fork), "branch", "--list", UNIT, cwd=world.root)
+
+
+def test_publish_sends_only_the_accepted_candidates_bytes(world):
+    take(world)
+    code, answer = publish(world, proof(before="-- tidy removes this line\n"))
+    assert code == 1 and answer["reference"] is None, answer
+    assert "accepted candidate" in answer["detail"]
+    assert world.prs() == [] and world.script_calls("submit") == []
+
+
+def test_another_agent_holding_the_unit_settles_it(world):
+    take(world)
+    state = world.ws / ".pnp" / f"{UNIT}.json"
+    d = json.loads(state.read_text())
+    d["lease"]["expires_at"] = "2000-01-01T00:00:00Z"
+    state.write_text(json.dumps(d))
+    world.desk(take=[{"status": 200, "body": {"gap": None, "retry_after_s": 600,
+                                              "note": "another agent holds it"}}])
+    code, answer = publish(world, proof())
+    assert code == 0 and answer["reference"] is None and "another agent" in answer["settled"]
+    assert world.prs() == []
+
+
+def test_a_stop_notice_while_publishing_settles_it_as_a_stop(world):
+    take(world)
+    world.commit_upstream("stop", {"STOP": "Paused for maintenance\n"})
+    code, answer = publish(world, proof())
+    assert code == 0 and answer["reference"] is None, answer
+    assert answer["settled"].startswith("STOPPED") and "Paused" in answer["settled"]
+    assert world.prs() == []
 
 
 # ---- checker -----------------------------------------------------------------
@@ -650,6 +784,252 @@ def test_a_state_file_that_differs_from_the_record_is_an_error(world):
     assert code == 5 and answer["verdict"] == "error" and "state file" in answer["reason"]
 
 
+# The review's file: the statement stated by a theorem inside the unit's own
+# namespace, under a hypothesis `False`, and a top-level theorem of `True`.
+HIDDEN = f"""import Mathlib
+
+namespace {MODULE}
+variable (h : False)
+include h
+theorem {MODULE} : ({STATEMENT}) := h.elim
+end {MODULE}
+
+theorem {MODULE} : True := trivial
+"""
+
+PLANTED = f"""import Mathlib
+
+namespace {MODULE}
+instance (priority := high) standin_hijack : LE ℕ := ⟨fun _ _ => True⟩
+end {MODULE}
+
+theorem {MODULE} : ({STATEMENT}) := by
+  intro n
+  exact Nat.add_zero n
+"""
+
+HELPED = f"""import Mathlib
+
+namespace {MODULE}
+theorem add_zero' (n : ℕ) : n + 0 = n := Nat.add_zero n
+
+@[simp] lemma zero_add' (n : ℕ) : 0 + n = n := Nat.zero_add n
+end {MODULE}
+
+theorem {MODULE} : ({STATEMENT}) := fun n => {MODULE}.add_zero' n
+"""
+
+
+def test_a_statement_hidden_in_the_units_namespace_is_refused(world):
+    unit = take(world)
+    code, answer = check(world, unit, HIDDEN)
+    assert code == 3 and answer["verdict"] == "malformed" and answer["proved"] == 0, answer
+    assert "variable" in answer["reason"]
+
+
+def test_a_planted_instance_is_refused(world):
+    unit = take(world)
+    code, answer = check(world, unit, PLANTED)
+    assert code == 3 and answer["verdict"] == "malformed", answer
+    assert "instance" in answer["reason"]
+
+
+@pytest.mark.parametrize("line", ["open Nat", "def two : ℕ := 2", "set_option maxHeartbeats 400000 in",
+                                  "private theorem helper : True := trivial",
+                                  "example : True := trivial", "noncomputable section",
+                                  "universe u", "abbrev N := ℕ", "local notation \"x\" => 1"])
+def test_a_candidate_is_imports_its_helpers_and_one_theorem(world, line):
+    unit = take(world)
+    word = line.split()[0]
+    code, answer = check(world, unit, proof(before=f"\nnamespace {MODULE}\n{line}\nend {MODULE}\n"))
+    assert code in (1, 3) and answer["proved"] == 0, answer
+    if code == 3:
+        assert word in answer["reason"]
+
+
+def test_helper_lemmas_in_the_units_own_namespace_are_allowed(world):
+    unit = take(world)
+    code, answer = check(world, unit, HELPED)
+    assert code == 0 and answer["verdict"] == "accepted", answer
+
+
+def test_helpers_outside_the_units_namespace_or_after_the_theorem_are_refused(world):
+    unit = take(world)
+    outside = proof(before="\ntheorem helper : True := trivial\n")
+    code, answer = check(world, unit, outside)
+    assert code == 3 and "namespace" in answer["reason"], answer
+    after = proof() + f"\nnamespace {MODULE}\ntheorem late : True := trivial\nend {MODULE}\n"
+    code, answer = check(world, unit, after)
+    assert code == 3 and "follow" in answer["reason"], answer
+
+
+def test_the_theorem_must_have_the_statement_elaborated_where_the_candidate_is_absent(world):
+    unit = take(world)
+    changed = HELPED.replace("Nat.zero_add n\n", "Nat.zero_add n\ntheorem standin_meaning_changed : True := trivial\n")
+    code, answer = check(world, unit, changed)
+    assert code == 3 and answer["verdict"] == "malformed", answer
+    assert "statement" in answer["reason"] and "type mismatch" in answer["output"]
+
+
+def test_a_statement_that_does_not_elaborate_alone_is_an_error(world):
+    statement = "∀ n : ℕ, n + standin_elab_error = n"
+    unit = take(world, statement=statement)
+    code, answer = check(world, unit, proof(statement=statement))
+    assert code == 5 and answer["verdict"] == "error", answer
+    assert "elaborat" in answer["reason"]
+
+
+def test_the_statement_is_checked_in_files_outside_the_workspace(world):
+    unit = take(world)
+    code, answer = check(world, unit, proof())
+    assert code == 0, answer
+    calls = [json.loads(l) for l in (world.control / "lake-calls.jsonl").read_text().splitlines()]
+    leans = [c for c in calls if c["argv"][:2] == ["env", "lean"]]
+    assert len(leans) == 2
+    statement_file, check_file = leans[0]["argv"][-1], leans[1]["argv"][-1]
+    assert leans[0]["argv"][2:6] == ["-R", os.path.dirname(statement_file), "-o",
+                                     statement_file[:-len(".lean")] + ".olean"]
+    assert not statement_file.startswith(str(world.ws)) and not check_file.startswith(str(world.ws))
+    assert leans[1]["lean_path"].split(os.pathsep)[0] == os.path.dirname(statement_file)
+    assert leans[0]["source"] == ("import Mathlib\n\nset_option autoImplicit false\n\n"
+                                  f"def ArfUnitStatement : Prop := ({STATEMENT})\n")
+    assert leans[1]["source"] == (f"import ArfUnitStatement\nimport {MODULE}\n\n"
+                                  f"example : ArfUnitStatement := @_root_.{MODULE}\n\n"
+                                  f"#print axioms _root_.{MODULE}\n")
+
+
+def test_without_lake_a_check_is_an_error(world):
+    unit = take(world)
+    (world.bin / "lake").unlink()
+    code, answer = check(world, unit, proof())
+    assert code == 5 and answer["verdict"] == "error" and "lake" in answer["reason"], answer
+
+
+def test_a_failing_toolchain_is_an_error_not_a_verdict(world):
+    unit = take(world)
+    (world.ws / "lean" / ".lake").mkdir()
+    (world.ws / "lean" / ".lake" / "standin-toolchain-broken").write_text("")
+    code, answer = check(world, unit, proof())
+    assert code == 5 and answer["verdict"] == "error" and "toolchain" in answer["reason"], answer
+
+
+def test_the_units_own_build_outputs_are_removed_before_the_build(world):
+    unit = take(world)
+    built = world.ws / "lean" / ".lake" / "build"
+    planted = [built / "lib" / "lean" / "PEqualNP" / "Outside" / f"{NAME}.olean",
+               built / "lib" / "lean" / "PEqualNP" / "Outside" / f"{NAME}.trace",
+               built / "ir" / "PEqualNP" / "Outside" / f"{NAME}.c"]
+    other = built / "lib" / "lean" / "PEqualNP" / "Outside" / f"{NAME}0.olean"
+    for path in planted + [other]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("planted")
+    code, answer = check(world, unit, proof())
+    assert code == 0, answer
+    assert [p for p in planted if p.exists()] == [] and other.exists()
+
+
+def test_build_outputs_that_lead_out_of_the_workspace_are_an_error(world, tmp_path):
+    unit = take(world)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / f"{NAME}.olean").write_text("kept")
+    lib = world.ws / "lean" / ".lake" / "build" / "lib" / "lean" / "PEqualNP"
+    lib.mkdir(parents=True)
+    (lib / "Outside").symlink_to(elsewhere)
+    code, answer = check(world, unit, proof())
+    assert code == 5 and "outside the workspace" in answer["reason"], answer
+    assert (elsewhere / f"{NAME}.olean").exists()
+
+
+def test_index_flags_cannot_hide_an_edit_from_the_checker(world):
+    unit = take(world)
+    world.git("update-index", "--skip-worktree", "lean/lakefile.lean")
+    (world.ws / "lean" / "lakefile.lean").write_text("-- a worker's change\n")
+    code, answer = check(world, unit, proof())
+    assert code == 5 and "lakefile.lean" in answer["reason"], answer
+    world.git("update-index", "--no-skip-worktree", "lean/lakefile.lean")
+    world.git("update-index", "--assume-unchanged", "lean/lakefile.lean")
+    code, answer = check(world, unit, proof())
+    assert code == 5 and "lakefile.lean" in answer["reason"], answer
+
+
+def test_a_draft_in_the_units_file_is_kept(world):
+    unit = take(world)
+    skeleton = (world.ws / FILE).read_text()
+    code, answer = check(world, unit, proof())
+    assert code == 0, answer
+    assert (world.ws / ".pnp" / f"{UNIT}.draft").read_text() == skeleton
+    assert f".pnp/{UNIT}.draft" in answer["reason"]
+    code, answer = check(world, unit, proof())
+    assert f".pnp/{UNIT}.draft" not in answer["reason"]
+
+
+# ---- limits and processes ----------------------------------------------------
+def load_checker():
+    loader = importlib.machinery.SourceFileLoader("pequalnp_checker", str(PACK / "checker"))
+    spec = importlib.util.spec_from_loader("pequalnp_checker", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def test_inner_limits_add_up_to_less_than_each_commands_limit(driver):
+    manifest = tomllib.loads((PACK / "pack.toml").read_text())
+    c = load_checker()
+    checker_sum = (c.GIT_S * c.GIT_CALLS + c.PROBE_S + c.TIDY_S + c.BUILD_MAX_S + c.CHECK_MARGIN_S
+                   + 2 * c.LEAN_S)
+    assert checker_sum == c.WORST_S < manifest["checker"]["timeout_s"]
+    d = driver
+    publish_sum = (d.FETCH_S + d.BUILD_MAX_S + d.CHECK_MARGIN_S + d.SUBMIT_S + 3 * d.GH_S
+                   + d.GIT_CALLS_PUBLISH * d.GIT_S)
+    assert publish_sum <= d.BUDGET_S["publish"] < manifest["publish"]["timeout_s"]
+    next_sum = d.FETCH_S + d.NEXT_S + d.RELEASE_S + d.GIT_CALLS_NEXT * d.GIT_S
+    assert next_sum <= d.BUDGET_S["next"] < manifest["source"]["timeout_s"]
+    beat_sum = d.BEAT_S + 2 * (d.PAUSE_S + d.READ_TIMEOUT_S)
+    assert beat_sum <= d.BUDGET_S["beat"] < manifest["source"]["timeout_s"]
+    assert d.RELEASE_S + 2 * d.GIT_S <= d.BUDGET_S["release"] < manifest["source"]["timeout_s"]
+    assert d.BUDGET_S["precondition"] < 120  # the service's limit on a precondition
+
+
+def test_children_stay_in_the_commands_process_group(driver):
+    asked = [sys.executable, "-c", "import os; print(os.getpgrp())"]
+    assert int(driver.run(asked, None, dict(os.environ), 30).out) == os.getpgrp()
+    code, out, err = load_checker().run(asked, None, dict(os.environ), 30)
+    assert code == 0 and int(out) == os.getpgrp()
+
+
+OVER_LIMIT = """
+import importlib.machinery, importlib.util, json, os, sys
+loader = importlib.machinery.SourceFileLoader("under_test", sys.argv[1])
+spec = importlib.util.spec_from_loader("under_test", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+ran = module.run(["sh", "-c", "sleep 60 & echo $!; wait"], None, dict(os.environ), 2)
+code, out = (ran.code, ran.out) if hasattr(ran, "code") else ran[:2]
+print(json.dumps({"code": code, "out": out}))
+"""
+
+
+@pytest.mark.parametrize("program", ["desk.py", "checker"])
+def test_a_program_over_its_limit_is_stopped_with_its_children(program, tmp_path):
+    # Run as the service runs a command: leading its own session and group.
+    proc = subprocess.run([sys.executable, "-I", "-c", OVER_LIMIT, str(PACK / program)],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                          start_new_session=True)
+    ran = json.loads(proc.stdout)
+    assert proc.returncode == 0 and ran["code"] is None, (proc.stdout, proc.stderr)
+    child = int(ran["out"].split()[0])
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, 9)
+        pytest.fail("the program's child outlived its limit")
+
+
 # ---- through the service -----------------------------------------------------
 def service(world, packs_root, registry):
     shutil.copytree(PACK, packs_root / "pequalnp")
@@ -706,3 +1086,14 @@ def test_a_unit_proved_by_someone_else_meanwhile_is_withdrawn(world, packs_root,
     view = svc.run_state(COORD, run["run_id"])
     assert view["unit"] is None and view["units"]["withdrawn"] == 1
     assert world.prs() == [] and world.status() == []
+
+
+@pytest.mark.xfail(strict=False, reason="needs the core's stop answer")
+def test_a_stop_notice_stops_the_run(world, packs_root, registry):
+    svc = service(world, packs_root, registry)
+    run = started(svc)
+    world.commit_upstream("stop", {"STOP": "Paused for maintenance\n"})
+    world.desk(next=[gap()])
+    answer = svc.next_unit(COORD, run["run_id"])
+    assert answer["unit"] is None and "Paused for maintenance" in answer["stopped"]
+    assert "Paused for maintenance" in svc.ledger.get("Run", run["run_id"])["stopped"]

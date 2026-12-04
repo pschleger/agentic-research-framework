@@ -10,6 +10,9 @@ It answers:
 - `api user --jq .login`: the account's login.
 - `pr list --repo R --head BRANCH [--state S] [--json FIELDS] [--limit N]`: the
   pull requests whose head branch is BRANCH, in any fork, as `gh` does.
+  `pr list` and `pr create` know only the repository open-goat/pequalnp-proofs,
+  given with --repo, and fail for any other, as `gh` does for one it cannot
+  find.
 - `pr create --repo R --title T --body B`: a pull request from the current
   branch of the clone it runs in, in the account's fork; refused, as `gh`
   refuses it, when one is open for that branch already. With a file
@@ -25,6 +28,7 @@ import sys
 
 CONTROL = os.path.join(os.environ.get("HOME", "/nonexistent"), "standin")
 PRS = os.path.join(CONTROL, "prs.json")
+REPO = "open-goat/pequalnp-proofs"
 
 
 def account():
@@ -53,6 +57,10 @@ def main():
     if args[:2] == ["api", "user"]:
         print(who)
         return 0
+    if args[:1] == ["pr"] and option(args, "--repo") != REPO:
+        print("GraphQL: Could not resolve to a Repository with the name '%s'."
+              % option(args, "--repo"), file=sys.stderr)
+        return 1
     if args[:2] == ["pr", "list"]:
         head, wanted = option(args, "--head"), option(args, "--state", "open")
         fields = option(args, "--json", "url").split(",")

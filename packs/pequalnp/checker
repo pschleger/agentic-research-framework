@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checker of the pequalnp pack: whether a candidate proof file proves the
-unit's exact statement, as far as the owner's machine can tell. See SPEC.md,
+unit's statement, as far as the owner's machine can tell. See SPEC.md,
 "The checker".
 
     checker --workspace W --unit U --file F --module M --imports I
@@ -9,21 +9,34 @@ unit's exact statement, as far as the owner's machine can tell. See SPEC.md,
 It prints one JSON object and exits 0 accepted, 1 unmet, 3 malformed, 5
 error. In order:
 
-1. The workspace is the clone at the unit's commit (HEAD), and differs from
-   it only in the unit's file and under `.pnp/`; the script's state file for
-   the unit describes the unit the record holds. Otherwise: error.
-2. The candidate is written to the unit's file and the script's `tidy` is
-   run; a candidate it changes is unmet, and the file is left holding the
-   candidate.
-3. The file's one theorem named after the unit states the unit's statement:
-   the normalised text between `theorem <M> : (` and its matching `) :=`
-   hashes to H. Otherwise: malformed.
-4. The script's `check` (format rules and `lake build <M>`), within the
-   project's time limit for the file. A refusal, a failed build or a build
-   over the limit: unmet, with the script's output.
-5. `#print axioms <M>`, in a file of its own outside the workspace, through
-   `lake env lean`: an axiom beyond propext, Classical.choice and Quot.sound
-   is malformed.
+1. The workspace is the clone at the unit's commit (HEAD): no index entry
+   is marked assume-unchanged or skip-worktree, and its files differ from
+   HEAD's, by content, only in F and under `.pnp/`; the script's state file
+   for the unit describes the unit the record holds. Otherwise: error.
+2. Differing content already in F is kept as `.pnp/<U>.draft`; the
+   candidate is written to F and the script's `tidy` is run. A candidate it
+   changes is unmet, and F is left holding the candidate.
+3. Lake is there and the workspace's toolchain answers; the unit module's own
+   build outputs are removed. Otherwise: error.
+4. The script's `check`: its format rules and `lake build M`, within the
+   project's time limit. A refusal or a failed build is unmet; running over
+   the limit, or a failure that names neither the file nor the module, is an
+   error.
+5. The candidate is imports, helper theorems and lemmas inside `namespace M`
+   (or `M_aux`), and last, at the top level, `theorem M : (S) := ...`; it
+   holds none of the words of REFUSED. Otherwise: malformed.
+6. S, normalised, hashes to H. Otherwise: malformed.
+7. S is elaborated in a file of its own, outside the workspace, that imports
+   only Mathlib and the unit's imports (`def ArfUnitStatement : Prop := (S)`),
+   and a second file that imports it and M checks
+   `example : ArfUnitStatement := @_root_.M` and prints M's axioms. The first
+   failing is an error; the second failing at the `example` is malformed (M
+   does not have the unit's statement as its type), and otherwise an error.
+   An axiom beyond propext, Classical.choice and Quot.sound is malformed.
+
+Every program runs as an argv list without a shell, in this program's own
+process group, within its limit and within WORST_S in all; at its limit it
+is killed with every process it started.
 
 `--tools DIR` puts DIR before PATH for every program the checker runs; the
 pack's fixtures use it for their stand-ins of git, Lake and the script. The
@@ -34,10 +47,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 ACCEPTED, UNMET, MALFORMED, ERROR = 0, 1, 3, 5
 VERDICTS = {ACCEPTED: "accepted", UNMET: "unmet", MALFORMED: "malformed", ERROR: "error"}
@@ -50,8 +65,35 @@ IMPORTS = re.compile(r"(?:%s(?:,%s)*)?" % (IMPORT, IMPORT))
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 STANDARD_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
-TIDY_S, AXIOMS_S, GIT_S = 120, 600, 60
+
+# The words a candidate may not hold anywhere: a candidate is imports, helper
+# theorems and lemmas in the unit's own namespace, and the one theorem.
+REFUSED = ("section", "variable", "include", "open", "instance", "local", "scoped", "notation",
+           "attribute", "set_option", "universe", "def", "abbrev", "structure", "class",
+           "inductive", "axiom", "opaque", "macro", "syntax", "elab", "export", "mutual",
+           "private", "protected", "unsafe", "partial", "noncomputable", "deriving",
+           "initialize", "example")
+WORD = r"(?<![\w.'!?])(%s)(?![\w'!?])"
+REFUSED_WORD = re.compile(WORD % "|".join(REFUSED))
+STRUCTURE_WORD = re.compile(WORD % "namespace|end|theorem|lemma")
+
+# Time limits, in seconds. WORST_S is their sum: every step at its limit.
+GIT_S = 30
+GIT_CALLS = 5          # rev-parse twice, ls-files, diff, status
+PROBE_S = 300          # lake --version; elan may fetch the workspace's toolchain
+TIDY_S = 120
+BUILD_MAX_S = 45 * 60  # the project's limit on a file
+CHECK_MARGIN_S = 300   # the script's check besides the build: the desk, tidy, format rules
+LEAN_S = 600           # each of the two files of step 7
+WORST_S = (GIT_S * GIT_CALLS + PROBE_S + TIDY_S + BUILD_MAX_S + CHECK_MARGIN_S + 2 * LEAN_S)
 TAIL = 4000
+
+# The two files of step 7; the `example` is on line EXAMPLE_LINE of the second.
+STATEMENT_MODULE = "ArfUnitStatement"
+CHECK_FILE = "ArfUnitCheck.lean"
+EXAMPLE_LINE = 4
+
+DEADLINE = None  # time.monotonic() by which every program has ended
 
 
 class Verdict(Exception):
@@ -74,29 +116,66 @@ def tail(text):
     return text if len(text) <= TAIL else "[...] " + text[-TAIL:]
 
 
+def kill_tree(proc):
+    """Stop a program over its limit and every process it started. They are
+    all in this program's process group; when this program leads that group,
+    as it does when the service runs it, the group is sent SIGUSR1, which
+    this program ignores for the moment and which ends, by default, any
+    program that does not handle it. The program itself is then killed."""
+    if os.getpgrp() == os.getpid():
+        before = signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+        try:
+            os.killpg(os.getpgrp(), signal.SIGUSR1)
+        except OSError:
+            pass
+        finally:
+            signal.signal(signal.SIGUSR1, before)
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def run(argv, cwd, env, timeout):
-    """Run `argv` without a shell in its own process group; its exit code
-    (None when it did not finish within `timeout` seconds, after which its
-    whole group is killed), standard output and standard error."""
+    """Run `argv` without a shell, in this program's process group, so that a
+    kill of the group reaches it; its exit code (None when it did not finish
+    within `timeout` seconds, or by DEADLINE, after which it is killed with
+    everything it started), standard output and standard error."""
+    if DEADLINE is not None:
+        timeout = min(timeout, DEADLINE - time.monotonic())
+        if timeout <= 0:
+            return None, "", "%s was not started: the checker's time is up" % argv[0]
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                start_new_session=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as exc:
         raise Verdict(ERROR, "%s could not be started: %s" % (argv[0], exc))
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_tree(proc)
         try:
             out, err = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
             out, err = b"", b""
         return None, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
     return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def environment(opts):
+    """The environment of every program: this program's, with --tools first on
+    PATH, and git's configuration given so that no hook, file-system monitor
+    or untracked cache of the workspace has a say in what git reports."""
+    env = dict(os.environ)
+    if opts.tools:
+        env["PATH"] = os.path.realpath(opts.tools) + os.pathsep + env.get("PATH", os.defpath)
+    config = (("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"),
+              ("core.untrackedCache", "false"))
+    env["GIT_CONFIG_COUNT"] = str(len(config))
+    for i, (key, value) in enumerate(config):
+        env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i] = key, value
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
 
 
 class Workspace:
@@ -110,10 +189,17 @@ class Workspace:
                           % (" ".join(args), tail((out + err).strip())))
         return out
 
+    def flagged(self):
+        """Index entries git is told not to compare with the working tree."""
+        entries = [e for e in self.git("ls-files", "-v", "-z").split("\0") if len(e) > 2]
+        return [e[2:] for e in entries if e[0].islower() or e[0] == "S"]
+
     def changed(self):
-        """The paths in which the working tree differs from HEAD."""
+        """The paths whose content differs from HEAD's, and untracked files."""
+        paths = [p for p in self.git("diff", "--no-ext-diff", "--name-only", "-z", "HEAD")
+                 .split("\0") if p]
         fields = self.git("status", "--porcelain=v1", "-z", "--untracked-files=all").split("\0")
-        paths, i = [], 0
+        i = 0
         while i < len(fields):
             field = fields[i]
             i += 1
@@ -123,7 +209,7 @@ class Workspace:
             if "R" in field[:2] or "C" in field[:2]:
                 paths.append(fields[i])
                 i += 1
-        return paths
+        return sorted(set(paths))
 
 
 def as_unit_left(opts, ws):
@@ -137,8 +223,14 @@ def as_unit_left(opts, ws):
     head = ws.git("rev-parse", "HEAD").strip()
     if head != opts.commit:
         raise Verdict(ERROR, "the workspace's HEAD is %s, not %s, the commit the unit was taken "
-                             "at; a check runs on the tree the unit was taken on" % (head,
-                                                                                    opts.commit))
+                             "at; a check runs on the tree the unit was taken on"
+                      % (head, opts.commit))
+    flagged = ws.flagged()
+    if flagged:
+        raise Verdict(ERROR, "the workspace's index marks %s assume-unchanged or skip-worktree, "
+                             "so git would not show a change to it; a check runs only when git "
+                             "compares every file (git update-index --no-assume-unchanged "
+                             "--no-skip-worktree <path>)" % ", ".join(flagged[:20]))
     other = [p for p in ws.changed() if p != opts.file and not p.startswith(".pnp/")]
     if other:
         raise Verdict(ERROR, "the workspace differs from its commit outside the unit's file and "
@@ -146,7 +238,8 @@ def as_unit_left(opts, ws):
                              "unit's file alone" % ", ".join(other[:20]))
     state = os.path.join(opts.workspace, ".pnp", opts.unit + ".json")
     try:
-        gap = json.load(open(state, encoding="utf-8"))["gap"]
+        with open(state, encoding="utf-8") as f:
+            gap = json.load(f)["gap"]
         described = {"id": gap["id"], "file": gap["file"], "module": gap["module"],
                      "imports": ",".join(gap.get("imports") or []),
                      "statement": statement_sha256(gap["statement"])}
@@ -158,18 +251,43 @@ def as_unit_left(opts, ws):
     differ = sorted(k for k in recorded if described[k] != recorded[k])
     if differ:
         raise Verdict(ERROR, "the script's state file for the unit, .pnp/%s.json, does not "
-                             "describe the unit the record holds (%s)" % (opts.unit,
-                                                                          ", ".join(differ)))
+                             "describe the unit the record holds (%s)"
+                      % (opts.unit, ", ".join(differ)))
 
 
-def written_and_tidy(opts, candidate, env):
-    """Step 2: the candidate in the unit's file, unchanged by the script's tidy."""
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def put(path, data):
+    """Write `data` to `path`, unless it holds that already."""
+    if read(path) == data:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def written_and_tidy(opts, candidate, env, notes):
+    """Step 2: the candidate in the unit's file, unchanged by the script's
+    tidy; what the file held before is kept when it differs."""
     path = os.path.join(opts.workspace, opts.file)
+    before = read(path)
+    if before is not None and before != candidate:
+        put(os.path.join(opts.workspace, ".pnp", opts.unit + ".draft"), before)
+        notes.append("the unit's file held other content, kept as .pnp/%s.draft" % opts.unit)
     put(path, candidate)
     code, out, err = run([os.path.join(opts.workspace, "tools", "pnp.sh"), "tidy", opts.unit],
                          opts.workspace, env, TIDY_S)
-    tidied = open(path, "rb").read()
+    tidied = read(path)
     put(path, candidate)
+    if code is None:
+        raise Verdict(ERROR, "the script's tidy did not finish within %d s" % TIDY_S,
+                      output=tail((out + err).strip()))
     if code != 0:
         raise Verdict(UNMET, "the script's tidy refused the candidate (exit %s)" % code,
                       output=tail((out + err).strip()))
@@ -179,40 +297,64 @@ def written_and_tidy(opts, candidate, env):
                              "the file it leaves" % opts.unit, output=tail((out + err).strip()))
 
 
-def put(path, data):
-    """Write `data` to `path`, unless it holds that already."""
-    try:
-        if open(path, "rb").read() == data:
-            return
-    except OSError:
-        pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(data)
+def lake_answers(opts, env):
+    """Step 3: Lake is on PATH and the workspace's toolchain answers."""
+    if shutil.which("lake", path=env.get("PATH", os.defpath)) is None:
+        raise Verdict(ERROR, "lake is not on PATH; install elan "
+                             "(https://github.com/leanprover/elan)")
+    code, out, err = run(["lake", "--version"], os.path.join(opts.workspace, "lean"), env,
+                         PROBE_S)
+    if code != 0:
+        raise Verdict(ERROR, "the workspace's toolchain does not answer (lake --version in lean/ "
+                             "%s)" % ("did not finish" if code is None else "exited %d" % code),
+                      output=tail((out + err).strip()))
 
 
-def states_the_statement(opts, text):
-    """Step 3: the theorem named after the unit states the unit's statement."""
-    opening = re.compile(r"^theorem[ \t]+" + re.escape(opts.module)
-                         + r"[ \t\r\n]+:[ \t\r\n]*\(", re.M)
-    found = list(opening.finditer(text))
-    if len(found) != 1:
-        raise Verdict(MALFORMED, "the file holds %d theorems `theorem %s : (` at the start of a "
-                                 "line; it must hold exactly one, stating the unit's statement in "
-                                 "parentheses" % (len(found), opts.module))
-    start = end = found[0].end()
-    depth = 1
-    while end < len(text) and depth:
-        depth += {"(": 1, ")": -1}.get(text[end], 0)
-        end += 1
-    if depth or not re.match(r"[ \t\r\n]*:=", text[end:]):
-        raise Verdict(MALFORMED, "the theorem's statement is not one parenthesised term followed "
-                                 "by :=")
-    stated = text[start:end - 1]
-    if statement_sha256(stated) != opts.statement_sha256:
-        raise Verdict(MALFORMED, "the theorem %s does not state the unit's statement: the text "
-                                 "in its parentheses, normalised, does not hash to the recorded "
-                                 "statement_sha256" % opts.module, stated=tail(stated))
+def own_outputs_removed(opts):
+    """Step 3: remove the unit module's own build outputs, so that the build
+    compiles the candidate and nothing found in their place is read."""
+    root = os.path.realpath(opts.workspace)
+    stem = opts.module.rsplit(".", 1)[1]
+    build = os.path.join(opts.workspace, "lean", ".lake", "build")
+    for base in (("lib", "lean"), ("lib",), ("ir",)):
+        folder = os.path.join(build, *base, "PEqualNP", "Outside")
+        if not os.path.lexists(folder):
+            continue
+        if not os.path.realpath(folder).startswith(root + os.sep):
+            raise Verdict(ERROR, "the build outputs of %s, %s, lead outside the workspace; a check "
+                                 "builds only inside it" % (opts.module,
+                                                            os.path.relpath(folder, root)))
+        for name in os.listdir(folder):
+            if name.startswith(stem + "."):
+                os.unlink(os.path.join(folder, name))
+
+
+def builds(opts, candidate, text, env):
+    """Step 4: the script's check, within the project's limit."""
+    limit = build_limit_s(text)
+    code, out, err = run([os.path.join(opts.workspace, "tools", "pnp.sh"), "check", opts.unit],
+                         opts.workspace, env, limit + CHECK_MARGIN_S)
+    said = tail((out + err).strip())
+    if code is None:
+        raise Verdict(ERROR, "the script's check did not finish within the project's limit of %d "
+                             "minutes for this file; the project counts that as a fault, not as "
+                             "a verdict on the proof" % (limit // 60), output=said)
+    if code == 3:
+        raise Verdict(ERROR, "the script's check stopped: the desk says the unit is no longer "
+                             "open", output=said)
+    if code != 0:
+        if "changed while it was building" in said:
+            raise Verdict(ERROR, "the unit's file changed while it was checked", output=said)
+        if not ("REFUSED" in said or "refused:" in said or opts.file in said
+                or opts.module in said):
+            raise Verdict(ERROR, "the script's check failed (exit %d) without naming the unit's "
+                                 "file or module, which says nothing about the proof" % code,
+                          output=said)
+        raise Verdict(UNMET, "the script's check refused the file or its build failed (exit %d)"
+                      % code, output=said)
+    if read(os.path.join(opts.workspace, opts.file)) != candidate:
+        raise Verdict(ERROR, "the unit's file changed while it was checked", output=said)
+    return limit
 
 
 def build_limit_s(text):
@@ -220,38 +362,140 @@ def build_limit_s(text):
     each module it imports other than Mathlib's, forty-five at most."""
     outside = [m for m in re.findall(r"^import[ \t]+(\S+)", text, re.M)
                if m != "Mathlib" and not m.startswith("Mathlib.")]
-    return min(20 + 4 * len(outside), 45) * 60
+    return min(20 + 4 * len(outside), BUILD_MAX_S // 60) * 60
 
 
-def builds(opts, candidate, text, env):
-    """Step 4: the script's check, within the project's limit."""
-    limit = build_limit_s(text)
-    code, out, err = run([os.path.join(opts.workspace, "tools", "pnp.sh"), "check", opts.unit],
-                         opts.workspace, env, limit)
+def shaped(opts, text):
+    """Step 5: imports, helpers in the unit's own namespace, and last the one
+    top-level theorem named after the module. Return where it starts."""
+    word = REFUSED_WORD.search(text)
+    if word:
+        line = text.count("\n", 0, word.start()) + 1
+        raise Verdict(MALFORMED, "line %d holds `%s`; a candidate is its imports, helper theorems "
+                                 "and lemmas inside `namespace %s`, and last `theorem %s : (...) "
+                                 ":= ...`; it holds none of: %s"
+                      % (line, word.group(1), opts.module, opts.module, ", ".join(REFUSED)))
+    if "«" in text or "»" in text:
+        raise Verdict(MALFORMED, "the candidate holds « or », which the format rules refuse")
+    own = (opts.module, opts.module + "_aux")
+    opened, theorem, offset = None, None, 0
+    for number, line in enumerate(text.split("\n"), 1):
+        here, offset = offset, offset + len(line) + 1
+        words = [m.group(1) for m in STRUCTURE_WORD.finditer(line)]
+        if not words:
+            continue
+        at = "line %d" % number
+        if theorem is not None:
+            raise Verdict(MALFORMED, "%s: nothing may follow the theorem %s" % (at, opts.module))
+        m = re.fullmatch(r"(namespace|end)[ \t]+(\S+)[ \t]*", line)
+        if m and len(words) == 1:
+            if m.group(2) not in own:
+                raise Verdict(MALFORMED, "%s: `%s %s`; the only namespace a candidate opens is its "
+                                         "own, %s" % (at, m.group(1), m.group(2), opts.module))
+            if m.group(1) == "namespace":
+                if opened is not None:
+                    raise Verdict(MALFORMED, "%s: a namespace inside a namespace" % at)
+                opened = m.group(2)
+            elif opened != m.group(2):
+                raise Verdict(MALFORMED, "%s: `end %s` closes nothing open" % (at, m.group(2)))
+            else:
+                opened = None
+            continue
+        m = re.match(r"(?:@\[simp\][ \t]+)?(theorem|lemma)[ \t]+([^ \t:(\[{]+)", line)
+        if not m or len(words) != 1:
+            raise Verdict(MALFORMED, "%s: `%s` stands only at the start of a line, as `namespace "
+                                     "%s`, `end %s`, or a theorem or lemma"
+                          % (at, words[0], opts.module, opts.module))
+        if opened is not None:
+            continue  # a helper
+        if m.group(1) == "theorem" and m.group(2) == opts.module:
+            theorem = here
+            continue
+        raise Verdict(MALFORMED, "%s: `%s %s` at the top level; helpers go inside `namespace %s` "
+                                 "... `end %s`, and the one theorem at the top level is %s"
+                      % (at, m.group(1), m.group(2), opts.module, opts.module, opts.module))
+    if opened is not None:
+        raise Verdict(MALFORMED, "`namespace %s` is not closed" % opened)
+    if theorem is None:
+        raise Verdict(MALFORMED, "the candidate has no theorem %s at the top level"
+                      % opts.module)
+    return theorem
+
+
+def statement_of(opts, text, start):
+    """Step 6: the text S of `theorem M : (S) :=` at `start`, whose
+    normalised hash is the record's."""
+    m = re.compile(r"theorem[ \t]+" + re.escape(opts.module) + r"[ \t\r\n]+:[ \t\r\n]*\(") \
+        .search(text, start)
+    if not m or text[start:m.start()].strip() not in ("", "@[simp]"):
+        raise Verdict(MALFORMED, "the theorem %s is not written `theorem %s : (<the statement>) "
+                                 ":= ...`" % (opts.module, opts.module))
+    end, depth = m.end(), 1
+    while end < len(text) and depth:
+        depth += {"(": 1, ")": -1}.get(text[end], 0)
+        end += 1
+    if depth or not re.match(r"[ \t\r\n]*:=", text[end:]):
+        raise Verdict(MALFORMED, "the theorem's statement is not one parenthesised term followed "
+                                 "by :=")
+    stated = text[m.end():end - 1]
+    if statement_sha256(stated) != opts.statement_sha256:
+        raise Verdict(MALFORMED, "the theorem %s does not state the unit's statement: the text "
+                                 "in its parentheses, normalised, does not hash to the recorded "
+                                 "statement_sha256" % opts.module, stated=tail(stated))
+    return stated
+
+
+def lean(opts, env, tmp, name, source, olean):
+    """Write `source` to `tmp`/`name` and run it through `lake env lean` in
+    the workspace's Lake project, with `tmp` first on LEAN_PATH (Lake adds
+    its own paths to the LEAN_PATH it is given). With `olean`, the module is
+    compiled to `tmp`/<module>.olean, named from `tmp` as its root, so that a
+    later file imports it by its name."""
+    path = os.path.join(tmp, name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(source)
+    argv = ["lake", "env", "lean"]
+    if olean:
+        argv += ["-R", tmp, "-o", path[:-len(".lean")] + ".olean"]
+    env = dict(env, LEAN_PATH=os.pathsep.join([tmp] + [p for p in
+                                                       [env.get("LEAN_PATH", "")] if p]))
+    return run(argv + [path], os.path.join(opts.workspace, "lean"), env, LEAN_S) + (path,)
+
+
+def proves_the_statement(opts, stated, env):
+    """Step 7: the theorem's type is the statement elaborated where nothing
+    the candidate declares exists, and its axioms are Lean's standard ones."""
+    imports = ["Mathlib"] + [m for m in opts.imports.split(",") if m]
+    with tempfile.TemporaryDirectory(prefix="pequalnp-check-") as tmp:
+        tmp = os.path.realpath(tmp)
+        code, out, err, _ = lean(
+            opts, env, tmp, STATEMENT_MODULE + ".lean",
+            "".join("import %s\n" % m for m in imports)
+            + "\nset_option autoImplicit false\n\ndef %s : Prop := (%s)\n"
+            % (STATEMENT_MODULE, stated), olean=True)
+        said = tail((out + err).strip())
+        if code != 0:
+            raise Verdict(ERROR, "the unit's statement could not be elaborated by itself, with "
+                                 "only Mathlib and the unit's imports (lake env lean %s)"
+                          % ("did not finish" if code is None else "exited %d" % code),
+                          output=said)
+        code, out, err, path = lean(
+            opts, env, tmp, CHECK_FILE,
+            "import %s\nimport %s\n\nexample : %s := @_root_.%s\n\n#print axioms _root_.%s\n"
+            % (STATEMENT_MODULE, opts.module, STATEMENT_MODULE, opts.module, opts.module),
+            olean=False)
     said = tail((out + err).strip())
     if code is None:
-        raise Verdict(UNMET, "the script's check did not finish within %d minutes, the project's "
-                             "limit for this file" % (limit // 60), output=said)
-    if code == 3:
-        raise Verdict(ERROR, "the script's check stopped: the desk says the unit is no longer "
-                             "open", output=said)
+        raise Verdict(ERROR, "checking the theorem's type did not finish within %d s" % LEAN_S,
+                      output=said)
     if code != 0:
-        raise Verdict(UNMET, "the script's check refused the file or its build failed (exit %d)"
+        if re.search(re.escape(CHECK_FILE) + r":%d:[0-9]+: error" % EXAMPLE_LINE, out + err):
+            raise Verdict(MALFORMED, "the theorem %s does not have the unit's statement as its "
+                                     "type: the statement, elaborated in a file that imports only "
+                                     "Mathlib and the unit's imports, is not the type Lean gives "
+                                     "the theorem" % opts.module, output=said)
+        raise Verdict(ERROR, "the theorem's type could not be checked (lake env lean exited %d)"
                       % code, output=said)
-    if open(os.path.join(opts.workspace, opts.file), "rb").read() != candidate:
-        raise Verdict(ERROR, "the unit's file changed while it was checked", output=said)
-    return limit
-
-
-def axioms(opts, env):
-    """Step 5: the axioms the theorem depends on."""
-    with tempfile.TemporaryDirectory(prefix="pequalnp-axioms-") as tmp:
-        path = os.path.join(tmp, "Axioms.lean")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("import %s\n\n#print axioms %s\n" % (opts.module, opts.module))
-        code, out, err = run(["lake", "env", "lean", path], os.path.join(opts.workspace, "lean"),
-                             env, AXIOMS_S)
-    said = tail((out + err).strip())
     name = re.escape(opts.module)
     listed = re.search(r"'" + name + r"' depends on axioms: \[(.*?)\]", out, re.S)
     if listed:
@@ -259,8 +503,7 @@ def axioms(opts, env):
     elif re.search(r"'" + name + r"' does not depend on any axioms", out):
         found = []
     else:
-        raise Verdict(ERROR, "the axioms of %s could not be listed (lake env lean exited %s)"
-                      % (opts.module, code), output=said)
+        raise Verdict(ERROR, "the axioms of %s could not be listed" % opts.module, output=said)
     extra = [a for a in found if a not in STANDARD_AXIOMS]
     if extra:
         raise Verdict(MALFORMED, "the proof depends on %s, beyond Lean's standard axioms (%s)"
@@ -268,7 +511,7 @@ def axioms(opts, env):
     return found
 
 
-def checked(opts):
+def checked(opts, notes):
     for name, value, form in (("--unit", opts.unit, UNIT), ("--file", opts.file, FILE),
                               ("--module", opts.module, MODULE),
                               ("--imports", opts.imports, IMPORTS),
@@ -276,27 +519,29 @@ def checked(opts):
                               ("--commit", opts.commit, COMMIT)):
         if not form.fullmatch(value):
             raise Verdict(ERROR, "%s %r is not of the form the pack declares" % (name, value))
-    env = dict(os.environ)
-    if opts.tools:
-        env["PATH"] = os.path.realpath(opts.tools) + os.pathsep + env.get("PATH", os.defpath)
+    env = environment(opts)
     with open(opts.candidate, "rb") as f:
         candidate = f.read()
-    ws = Workspace(opts.workspace, env)
-    as_unit_left(opts, ws)
-    written_and_tidy(opts, candidate, env)
+    as_unit_left(opts, Workspace(opts.workspace, env))
+    written_and_tidy(opts, candidate, env, notes)
     try:
         text = candidate.decode("utf-8")
     except UnicodeDecodeError:
         raise Verdict(MALFORMED, "the candidate is not UTF-8 text")
-    states_the_statement(opts, text)
+    lake_answers(opts, env)
+    own_outputs_removed(opts)
     limit = builds(opts, candidate, text, env)
-    found = axioms(opts, env)
-    return {"reason": "the file states the unit's statement, the script's check builds it, and "
-                      "it depends on no axiom beyond Lean's standard three",
+    stated = statement_of(opts, text, shaped(opts, text))
+    found = proves_the_statement(opts, stated, env)
+    return {"reason": "the script's check builds the file, its one theorem states the unit's "
+                      "statement, Lean gives the theorem the statement elaborated by itself as "
+                      "its type, and it depends on no axiom beyond Lean's standard three",
             "axioms": found, "limit_s": limit}
 
 
 def main(argv=None):
+    global DEADLINE
+    DEADLINE = time.monotonic() + WORST_S
     parser = argparse.ArgumentParser(prog="checker")
     for name in ("--workspace", "--unit", "--file", "--module", "--imports",
                  "--statement-sha256", "--commit", "--candidate"):
@@ -304,13 +549,16 @@ def main(argv=None):
     parser.add_argument("--tools")
     opts = parser.parse_args(argv)
     opts.workspace = os.path.realpath(opts.workspace)
+    notes = []
     try:
-        more = checked(opts)
+        more = checked(opts, notes)
         code = ACCEPTED
     except Verdict as v:
         code, more = v.code, {"reason": v.reason, **v.more}
     except Exception as exc:  # a fault of the checker or the machine, not a verdict
         code, more = ERROR, {"reason": "the checker failed: %r" % exc}
+    if notes:
+        more["reason"] += " (%s)" % "; ".join(notes)
     sys.stdout.write(json.dumps({"verdict": VERDICTS[code], "proved": int(code == ACCEPTED),
                                  "unit": opts.unit, **more}) + "\n")
     return code
