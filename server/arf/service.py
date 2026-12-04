@@ -759,8 +759,10 @@ class LedgerService:
         source said when it told the run to stop (`stopped`, None until then).
         A unit this service has not beaten is beaten first, outside the lock
         (see arf.units.reach). A run under the owner's standing acceptance
-        carries `standing_acceptance: true`; for a pack that names a publish
-        step, each attempt carries its `publication` (see arf.publish.shown)."""
+        carries `standing_acceptance: true`; a run whose pack has a
+        precondition carries what it reported at the start (`precondition`);
+        for a pack that names a publish step, each attempt carries its
+        `publication` (see arf.publish.shown)."""
         try:
             units.reach(self, run_id)
         except GuardError:
@@ -801,6 +803,7 @@ class LedgerService:
         return {
             "run": run_id, "state": state, "mode": run["mode"], "budget": run["budget"],
             **({"standing_acceptance": True} if run.get("standing_acceptance") else {}),
+            **({"precondition": run["precondition"]} if "precondition" in run else {}),
             "targets": [{"id": t["id"], "role": t["role"], "version": t["version"],
                          "state": t["state"], "statement": t["statement"],
                          "checker_frozen": bool(t["checker_hash"])} for t in targets],

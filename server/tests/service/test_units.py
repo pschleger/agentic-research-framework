@@ -66,6 +66,20 @@ def test_no_unit_available_says_when_to_ask_again(svc_desk, run):
     assert state["unit"] is None and state["units"]["taken"] == 0
 
 
+def test_what_next_says_besides_reaches_the_coordinator_quoted_and_cut(svc_desk, run):
+    desk_says(svc_desk, next=[{"print": {"unit": None, "retry_after_s": 5,
+                                         "detail": "moved aside: a.lean"}},
+                              {"print": {**unit("u-1")["print"], "detail": "d" * 5000}}])
+    waiting = svc_desk.next_unit(COORD, run["run_id"])
+    assert waiting["retry_after_s"] == 5
+    assert waiting["detail"] == {"quoted": QUOTED, "text": "moved aside: a.lean"}
+    taken = svc_desk.next_unit(COORD, run["run_id"])
+    assert taken["unit"]["id"] == "u-1"
+    assert taken["detail"]["quoted"] == QUOTED and len(taken["detail"]["text"]) <= DETAIL_LIMIT
+    assert taken["detail"]["text"].endswith("[cut]")
+    assert "detail" not in units(svc_desk)[0]
+
+
 def test_an_id_that_does_not_match_is_refused_and_reaches_no_command(svc_desk, run):
     """An ID the pack's pattern does not take is never put on a command
     line, so the unit cannot be handed back: its lease runs out at the source."""
@@ -559,3 +573,17 @@ def test_a_revision_with_many_entries_is_bounded(svc_desk, run):
 def test_a_run_with_listed_instances_shows_no_unit_revisions(svc):
     run = frozen_run(svc)
     assert "unit_revisions" not in svc.run_state(COORD, run["run_id"])
+
+
+def test_a_next_that_does_not_answer_in_time_takes_nothing(svc_desk, packs_root):
+    manifest = packs_root / "desk-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace("timeout_s = 120\n", "timeout_s = 1\n"))
+    run = desk_run(svc_desk, tier="solid")
+    desk_says(svc_desk, next=[{**unit("u-1"), "sleep": 5}])
+    with pytest.raises(GuardError, match="timed out after 1s.*Nothing was taken"):
+        svc_desk.next_unit(COORD, run["run_id"])
+    assert units(svc_desk) == [] and commands(svc_desk) == ["next"]
+    assert svc_desk._unit_calls == {}
+    take(svc_desk, run, "u-2")
+    assert [u["unit"] for u in units(svc_desk)] == ["u-2"]
+

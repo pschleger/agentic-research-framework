@@ -181,7 +181,13 @@ function head(c) {
     el("div", { class: "case-id" },
       el("h1", {}, s.pack),
       el("p", { class: "sub" }, el("span", { class: "mono" }, s.id),
-         ` · tier ${s.tier} · ${s.mode} mode · ${reviews}`),
+         ` · tier ${s.tier} · ${s.mode} mode · ${reviews}`,
+         // A run whose verified results are accepted without a further question:
+         // the owner's decision that says so, by its ID.
+         s.standing_acceptance
+           ? [" · standing acceptance ",
+              el("span", { class: "mono" }, s.standing_acceptance)]
+           : null),
       el("div", { class: "tags" }, tag(ended ? "ended" : "running"),
          s.stopped !== null ? tag("stopped") : null,
          s.hidden ? hiddenTag() : null, s.ready.length ? tag("ready") : null),

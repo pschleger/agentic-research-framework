@@ -628,6 +628,15 @@ def test_a_sourced_runs_summary_carries_its_unit_counts_and_whether_it_stopped(u
     assert (row["unit_state"], row["reason"]) == ("withdrawn", STOPPED)
 
 
+def test_a_runs_summary_names_the_decision_that_carries_its_standing_acceptance(unit_demo):
+    project, runs = unit_demo
+    c, record = demo_case(project, runs["units"])
+    (decision,) = record.ledger.query("Decision", run_id=runs["units"], action="start_run")
+    assert c["summary"]["standing_acceptance"] == decision["id"]
+    listed, _ = demo_case(project, runs["review"])
+    assert listed["summary"]["standing_acceptance"] is None
+
+
 def test_a_listed_runs_rows_and_summary_carry_no_units(unit_demo):
     project, runs = unit_demo
     c, _ = demo_case(project, runs["review"])

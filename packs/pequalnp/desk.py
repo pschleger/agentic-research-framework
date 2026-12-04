@@ -429,6 +429,20 @@ def set_aside(ws, env, only=None):
     return moved
 
 
+def aside_note(moved):
+    """What an answer's detail says of the files `set_aside` moved; empty
+    when it moved none."""
+    if not moved:
+        return ""
+    return ("set aside into .pnp/set-aside/, as no unit the run works names them: %s"
+            % ", ".join(clean(p, 200) for p in moved[:20]))
+
+
+def with_note(detail, moved):
+    note = aside_note(moved)
+    return "%s; %s" % (detail, note) if detail and note else detail or note
+
+
 def write_unit_file(ws, unit, path, candidate):
     """Write the candidate to the unit's file, never through a symlink; what
     the file held, when it differs, is kept first as a new
@@ -769,7 +783,7 @@ def next_(ws, level):
     if ran.code == 120:
         notice = next((l for l in ran.err.splitlines() if l.startswith("STOPPED")),
                       ran.text())
-        return {"unit": None, "set_aside": moved,
+        return {"unit": None, "set_aside": moved, "detail": aside_note(moved),
                 "stop": "STOPPED: the proofs repository carries a stop notice; no unit is taken, "
                         "and none should be until the owner has read it. The script said: "
                         + clean(notice, 400)}
@@ -790,13 +804,15 @@ def next_(ws, level):
         raise Problem("the script's next failed (exit %s); nothing was taken: %s%s"
                       % (ran.code, ran.text(), unrecorded(last)))
     if not gap:
-        return {"unit": None, "retry_after_s": retry_after(last, ran.out), "detail": ran.text(),
-                "set_aside": moved}
+        return {"unit": None, "retry_after_s": retry_after(last, ran.out),
+                "detail": with_note(ran.text(), moved), "set_aside": moved}
     if unit is None or not os.path.exists(os.path.join(ws, ".pnp", unit + ".json")):
         raise Problem("the script's next exited 0 but left no unit the pack can read: %s%s"
                       % (ran.text(), unrecorded(last)))
     answer = unit_answer(ws, env, unit, level, script_sha, head)
     answer["set_aside"] = moved
+    if moved:
+        answer["detail"] = aside_note(moved)
     return answer
 
 
@@ -862,7 +878,7 @@ def release(ws, unit, reason):
     clone(ws, env)
     released, said = release_unit(ws, env, unit, reason)
     moved = set_aside(ws, env, only=unit)
-    return {"released": released, "detail": said, "set_aside": moved}
+    return {"released": released, "detail": with_note(said, moved), "set_aside": moved}
 
 
 # ---- publish -----------------------------------------------------------------

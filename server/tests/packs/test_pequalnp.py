@@ -388,10 +388,12 @@ def test_next_refuses_a_dirty_workspace(world):
 def test_next_sets_aside_the_file_of_a_unit_no_longer_worked(world):
     take(world)
     (world.ws / FILE).write_text("a proof in progress\n")
-    unit = take(world, unit="L-meta-13")
-    assert unit["id"] == "L-meta-13" and not (world.ws / FILE).exists()
+    world.desk(next=[gap(unit="L-meta-13")])
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 0 and answer["unit"]["id"] == "L-meta-13" and not (world.ws / FILE).exists()
     (aside,) = (world.ws / ".pnp" / "set-aside").iterdir()
     assert aside.name.startswith(UNIT) and aside.read_text() == "a proof in progress\n"
+    assert FILE in answer["detail"] and "set aside" in answer["detail"]
 
 
 def test_no_unit_right_now_gives_retry_after(world):
@@ -562,6 +564,7 @@ def test_release_hands_the_unit_back_and_sets_its_file_aside(world):
     take(world)
     code, answer = desk(world, "release", "--unit", UNIT, "--reason", "missing_lemma")
     assert code == 0 and answer["released"] is True and answer["set_aside"] == [FILE]
+    assert FILE in answer["detail"] and "set aside" in answer["detail"]
     assert world.script_calls("release")[0]["argv"] == ["release", UNIT, "missing_lemma"]
     assert world.status() == []
 

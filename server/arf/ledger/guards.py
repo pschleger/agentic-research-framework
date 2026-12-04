@@ -31,9 +31,10 @@ TRANSITIONS: dict[tuple[str, str], str] = {
 
 
 # A unit's state changes: (from, to). A held unit settles; a lapsed unit's
-# verified result may still be published.
+# verified result may still be published, or its publish step may say that
+# the unit was settled elsewhere, which withdraws it.
 UNIT_CHANGES = {("held", state) for state in UNIT_STATES if state != "held"} | {
-    ("lapsed", "published")}
+    ("lapsed", "published"), ("lapsed", "withdrawn")}
 
 
 def _require(condition: bool, message: str) -> None:

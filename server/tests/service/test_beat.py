@@ -381,3 +381,21 @@ def test_no_revision_is_assigned_on_a_withdrawn_units_attempt(svc_desk, clock, r
     with pytest.raises(GuardError, match="unit u-1 is withdrawn.*solved elsewhere"):
         svc_desk.assign_revision(COORD, attempt)
     assert svc_desk.ledger.export() == before
+
+
+def test_a_beat_that_does_not_answer_in_time_counts_as_failed(svc_desk, packs_root, clock):
+    manifest = packs_root / "desk-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace("timeout_s = 120\n", "timeout_s = 1\n"))
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1", lease=lease_ending(clock, 100))
+    desk_says(svc_desk, beat=[{**says("held"), "sleep": 5}, {**says("held"), "sleep": 5}])
+    beat_after(svc_desk, clock)
+    assert record(svc_desk)["state"] == "held"
+    failed = svc_desk.run_state(COORD, run["run_id"])["unit"]["beat_failed"]
+    assert failed["times"] == 1 and "timed out after 1s" in failed["why"]
+    assert svc_desk._unit_calls == {}
+    beat_after(svc_desk, clock)
+    unit = record(svc_desk)
+    assert unit["state"] == "lapsed" and unit["reason_from"] == "service"
+    assert "timed out after 1s" in unit["reason"]
+

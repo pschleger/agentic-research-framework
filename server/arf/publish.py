@@ -28,7 +28,7 @@ failure, after which the result stays accepted and its unit held. The
 service runs the step once for an accepted result; only the coordinator runs
 it again (`run`, the tool `publish_again`). A command that exits 0 without a
 reference and with `settled` says that nothing is to be sent, and why: a held
-unit becomes `withdrawn` with that reason. The attempt records `publication:
+or lapsed unit becomes `withdrawn` with that reason. The attempt records `publication:
 {"at", "reference", "detail", "exit", "settled"}`; `detail` and `settled` are
 cut to DETAIL_LIMIT characters. The reference is data: nothing in the service
 fetches or runs it.
@@ -213,7 +213,7 @@ def _record(service, step: _Step, publication: dict[str, Any]) -> None:
         service.ledger.update("Unit", unit["id"], {
             "state": "published", "settled_at": recorded_at(service.clock())}, SERVICE)
         service._forget(unit["id"])
-    elif publication["settled"] is not None and unit["state"] == "held":
+    elif publication["settled"] is not None and unit["state"] in ("held", "lapsed"):
         units.settle(service, unit["id"], "withdrawn", publication["settled"], "source")
 
 

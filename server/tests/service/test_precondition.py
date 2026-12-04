@@ -39,9 +39,17 @@ def test_a_passing_precondition_is_recorded_with_the_run(svc_desk):
     assert run["precondition"] == {"ok": True, "workspace": str(workspace(svc_desk).resolve())}
 
 
+def test_run_state_gives_the_precondition_recorded_at_the_start(svc_desk):
+    started = svc_desk.start_run(OWNER, "desk-pack", "plain", "autonomous", decided())
+    state = svc_desk.run_state(COORD, started["run_id"])
+    assert state["precondition"] == {"ok": True,
+                                     "workspace": str(workspace(svc_desk).resolve())}
+
+
 def test_a_pack_without_a_precondition_records_none(svc):
     started = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided())
     assert "precondition" not in svc.ledger.get("Run", started["run_id"])
+    assert "precondition" not in svc.run_state(COORD, started["run_id"])
 
 
 def test_the_workspace_is_under_the_project_directory(svc_desk, svc):

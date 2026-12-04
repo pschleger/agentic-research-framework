@@ -21,7 +21,7 @@ from helpers import (COORD, OWNER, R1, R2, W1, W2, CA1, CA2, TOY_COMMAND, Clock,
                      toy_checker, toy_run, work)
 
 GENERATED = {"## Run", "## Decisions", "## Owner messages", "## Checkers", "## Attempts",
-             "## Verified", "## Branch targets", "## Usage", "## Reproduce"}
+             "## Units", "## Verified", "## Branch targets", "## Usage", "## Reproduce"}
 
 
 def exported(svc, run_id, dest):
@@ -742,3 +742,47 @@ def test_a_sourced_runs_instances_are_the_units_it_took(svc_desk, tmp_path):
     reproduce = section(text, "Reproduce")
     assert "WORKSPACE_DIR" in reproduce and '- WORKSPACE_DIR: the pack\'s workspace, at revision' \
         in reproduce
+
+
+def test_a_sourced_run_reports_its_units_standing_acceptance_and_stop(svc_desk, tmp_path):
+    from helpers import desk_says, standing_run, take, unit
+    clock = Clock()
+    svc_desk.clock = clock
+    pr = "https://example.invalid/pull/7"
+    run = standing_run(svc_desk)
+    take(svc_desk, run, "u-1")
+    attempt = work(svc_desk, run, "u-1", W1, b"7")
+    desk_says(svc_desk, publish=[{"print": {"reference": pr, "detail": "opened"}}])
+    assert svc_desk.request_check(COORD, attempt)["state"] == "accepted"
+    take(svc_desk, run, "u-2")
+    svc_desk.release_unit(COORD, run["run_id"], "u-2", "too_hard")
+    take(svc_desk, run, "u-3")
+    desk_says(svc_desk, beat=[{"print": {"lease": "stop", "reason": "the desk | is closing"}}])
+    clock.now += 300
+    svc_desk.beat_due()
+    text = render(exported(svc_desk, run["run_id"], tmp_path / "export"))
+
+    run_part = section(text, "Run")
+    assert f"- standing acceptance: yes ({run['decision_id']})" in run_part
+    assert '- stopped: "the desk | is closing"' in run_part
+    units_part = section(text, "Units")
+    assert "| unit | taken | state | reason | attempts | publication |" in units_part
+    rows = [line for line in units_part.split("\n") if line.startswith("| u-")]
+    assert len(rows) == 3
+    assert rows[0].startswith("| u-1 |") and "| published |" in rows[0]
+    assert f"| {attempt} |" in rows[0] and pr in rows[0]
+    assert rows[1].startswith("| u-2 |") and "| handed back |" in rows[1]
+    assert '\\"too_hard\\"' not in rows[1] and '"too_hard" by the coordinator' in rows[1]
+    assert rows[2].startswith("| u-3 |") and "| withdrawn |" in rows[2]
+    assert '"the desk \\| is closing" by the source' in rows[2]
+    verified = section(text, "Verified")
+    assert f"| standing {run['decision_id']} |" in verified
+    assert f"→ accepted by service: standing decision {run['decision_id']}" in \
+        attempt_part(text, attempt)
+
+
+def test_a_run_with_listed_instances_reports_no_units(toy, review):
+    for _, _, dest in (toy, review):
+        text = render(dest)
+        assert "## Units" not in text and "standing" not in text and "- stopped" not in text
+

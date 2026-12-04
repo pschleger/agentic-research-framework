@@ -22,7 +22,8 @@ from arf.ledger.interface import KINDS
 from arf.project import Project
 from arf.registry import PackRegistry
 from arf.service import LedgerService
-from helpers import OTHER, OWNER, TOY, W2, decided, end, needs_cyoda, two_packs, work
+from helpers import (COORD, OTHER, OWNER, TOY, W2, decided, desk_says, end, install_desk,
+                     needs_cyoda, proved, standing_run, take, two_packs, unit, work)
 from test_parity import assert_replays_through_the_file_ledger
 
 pytestmark = needs_cyoda
@@ -223,6 +224,49 @@ def test_an_interrupted_replacement_is_completed_by_running_it_again(make, monke
     assert removal.complete(record.root, record.arf, replacer(fresh, record.arf, SMALL)) == []
     record.client = fresh
     assert_removed(record, SMALL)
+
+
+DESK = "desk-pack"
+
+
+def journaled_with_units(svc, pack):
+    """`journaled`, with an ended run of the desk pack that took its units
+    from the pack's source among the work: `u-1` proved and handed back with
+    its result accepted, `u-2` handed back."""
+    install_desk(svc.project_dir / "packs")
+    svc.packs.register(svc.project_dir / "packs" / DESK)
+    run = standing_run(svc)
+    proved(svc, run, "u-1", b"7")
+    svc.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+    desk_says(svc, next=[unit("u-2", n="12")])
+    svc.next_unit(COORD, run["run_id"])
+    svc.release_unit(COORD, run["run_id"], "u-2", "other")
+    end(svc, run["run_id"])
+    assert len(svc.ledger.query("Unit")) == 2
+    return journaled(svc, pack)
+
+
+@pytest.mark.parametrize("pack, stop_after", [
+    (DESK, "some_records_deleted"), (DESK, "records_deleted"),
+    (TOY, "records_deleted"), (TOY, "some_entities_updated")])
+def test_a_removal_stopped_part_way_with_units_is_completed(make, monkeypatch, pack,
+                                                            stop_after):
+    """Units of the removed pack go with it; units of a pack that stays are
+    numbered again with the rest. Either way a removal stopped part way is
+    completed by running it again."""
+    record = journaled_with_units(make(SMALL), pack)
+    gone_units = {record_id for kind, record_id in record.gone if kind == "Unit"}
+    assert len(gone_units) == (2 if pack == DESK else 0)
+    assert len(record.remaining["Unit"]) == (0 if pack == DESK else 2)
+    fresh = copy.copy(record.client)
+    stopping(record.client, monkeypatch, STOPS[stop_after])
+    with pytest.raises(Stopped):
+        removal.complete(record.root, record.arf, replacer(record.client, record.arf, SMALL))
+    monkeypatch.undo()
+    assert removal.complete(record.root, record.arf, replacer(fresh, record.arf, SMALL)) == []
+    record.client = fresh
+    again = assert_removed(record, SMALL)
+    assert by_id(again.query("Unit")) == by_id(record.remaining["Unit"])
 
 
 def test_large_events_and_records_lose_their_chunks(make):

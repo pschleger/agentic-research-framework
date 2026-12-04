@@ -160,6 +160,27 @@ def test_a_result_settled_elsewhere_withdraws_the_unit(svc_desk):
     take(svc_desk, run, "u-2")
 
 
+def test_a_lapsed_units_result_settled_elsewhere_withdraws_the_unit(svc_desk):
+    clock = Clock()
+    svc_desk.clock = clock
+    run = standing_run(svc_desk)
+    take(svc_desk, run, "u-1", lease={"id": "l-1", "expires_at": recorded_at(clock.now + 100)})
+    attempt = candidate(svc_desk, run)
+    desk_says(svc_desk, beat=[{"print": {"lease": "not_renewed", "reason": "too old"}}],
+              publish=[says(None, "the desk says it is not open", settled="not_open")])
+    clock.now += 300
+    svc_desk.beat_due()
+    assert unit_state(svc_desk) == "lapsed"
+    out = svc_desk.request_check(COORD, attempt)
+    assert out["publication"]["settled"] == "not_open"
+    (record,) = svc_desk.ledger.query("Unit")
+    assert (record["state"], record["reason"], record["reason_from"]) == (
+        "withdrawn", "not_open", "source")
+    with pytest.raises(GuardError, match="withdrawn"):
+        svc_desk.publish_again(COORD, attempt)
+    assert len(publishes(svc_desk)) == 1
+
+
 def test_a_settled_answer_with_a_failed_exit_settles_nothing(svc_desk):
     run = standing_run(svc_desk)
     attempt, _ = proved(svc_desk, run, publish=[{**says(None, "?", settled="proved_elsewhere"), "exit": 1}])

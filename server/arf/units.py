@@ -37,7 +37,10 @@ The source's `next` answers a unit, `{"unit": null, "retry_after_s": n}` when
 none is available now, or `{"unit": null, "stop": reason}` when the run is to
 take no more units: the reason, cut to DETAIL_LIMIT, is recorded on the run
 as a beat's `stop` is, and no unit is recorded. An answer that holds both a
-unit and `stop` is not taken.
+unit and `stop` is not taken. Any of these answers may add `detail`, text
+about the call (files the source moved aside, say), which reaches the
+coordinator with the service's answer, cut to DETAIL_LIMIT and quoted, and is
+not recorded.
 
 What a source answers is data. A unit's ID and parameters reach a command
 line only once they match the forms the pack declares (`Source.problems`); a
@@ -400,7 +403,8 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
     unit of the run is being taken or handed back. The answer is the unit
     taken; `unit: None` with `retry_after_s`, when to ask again; or `unit:
     None` with `stopped`, the reason the source gave when it said to stop,
-    recorded on the run, which then takes no more units."""
+    recorded on the run, which then takes no more units; each with `detail`
+    when the source says more (see the module's description)."""
     from .service import SERVICE
 
     run_id = run["id"]
@@ -428,13 +432,13 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
         answer = outcome.answer
         unit = answer.get("unit", _ABSENT)
         if unit is None and "stop" in answer:
-            return _stopped(service, run_id, answer["stop"], outcome)
+            return {**_stopped(service, run_id, answer["stop"], outcome), **_detail(answer)}
         if unit is None:
             retry = answer.get("retry_after_s")
             _require(isinstance(retry, int) and not isinstance(retry, bool) and retry >= 0,
                      "the source says no unit is available without retry_after_s, a whole "
                      f"number of seconds; {_said(outcome)}")
-            return {"unit": None, "retry_after_s": retry}
+            return {"unit": None, "retry_after_s": retry, **_detail(answer)}
         _require(isinstance(unit, dict),
                  "the source's answer holds neither a unit nor `unit: null` with "
                  f"retry_after_s; {_said(outcome)}. Nothing was taken")
@@ -456,7 +460,8 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
                 service._beaten[record_id] = service.clock()
                 return {"unit": {key: value for key, value in described(
                     service.ledger.get("Unit", record_id)).items()
-                    if key in ("id", "record_id", "params", "text", "lease")}}
+                    if key in ("id", "record_id", "params", "text", "lease")},
+                    **_detail(answer)}
         except GuardError as exc:
             raise _not_taken(pack, workspace, unit_id, [str(exc)]) from exc
         except Exception as exc:
@@ -470,6 +475,16 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
                              [f"it could not be recorded: {exc}"]) from exc
     finally:
         service._source_done(run_id)
+
+
+def _detail(answer: dict[str, Any]) -> dict[str, Any]:
+    """`detail`, what the source's `next` says besides its answer, as the
+    coordinator is given it: cut to DETAIL_LIMIT and quoted; nothing when it
+    says nothing as text."""
+    detail = answer.get("detail")
+    if not isinstance(detail, str) or not detail.strip():
+        return {}
+    return {"detail": quoted(cut(detail, DETAIL_LIMIT))}
 
 
 def _stopped(service, run_id: str, stop: Any, outcome: command.Outcome) -> dict[str, Any]:
