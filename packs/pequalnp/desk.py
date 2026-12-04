@@ -563,9 +563,10 @@ def account(ws, env, login, answer, problems):
     pull request: git's configuration holds nothing refused_config names,
     `origin` is the fork of the account `gh` acts as (`login`), not the
     upstream repository, and the commit's address is a no-reply address or
-    one the owner chose to make public. Add what it finds to `answer` and what
-    is wrong to `problems`; return the identity commits are made as, (name,
-    email)."""
+    one the owner chose to make public. Add what it finds to `answer` (the
+    commit's name, and its address in full only when it is a no-reply
+    address, its kind otherwise) and what is wrong to `problems`; return the
+    identity commits are made as, (name, email)."""
     notes = answer["notes"] = []
     try:
         refused = refused_config(ws, env)
@@ -594,9 +595,10 @@ def account(ws, env, login, answer, problems):
     if not name:
         problems.append("the clone's user.name is not set; the commit of every pull request "
                         "shows it (git -C %s config user.name NAME)" % ws)
+    answer["name"] = name or None
     public = git(ws, env, "config", "--local", "--type=bool", "--get", PUBLIC_EMAIL)
     if email.lower().endswith(NO_REPLY):
-        answer["email"] = "a GitHub no-reply address"
+        answer["email"] = email
     elif email and public.out.strip() == "true":
         answer["email"] = "an address the owner chose to make public (%s)" % PUBLIC_EMAIL
     else:
@@ -772,8 +774,13 @@ def next_(ws, level):
     ran = git(ws, env, "merge", "-q", "--ff-only", "FETCH_HEAD")
     if ran.code != 0:
         raise Problem("main cannot be fast-forwarded to %s's main (has it commits of its "
-                      "own?): %s" % (UPSTREAM_REPO, ran.text()))
+                      "own?); nothing was taken: %s" % (UPSTREAM_REPO, ran.text()))
     head = commit(ws, env)
+    fetched = git(ws, env, "rev-parse", "--verify", "-q", "FETCH_HEAD^{commit}").out.strip()
+    if head != fetched:
+        raise Problem("main is not %s's main once brought up to date: it holds commits of its "
+                      "own; nothing was taken. Move them to another branch, then ask again"
+                      % UPSTREAM_REPO)
     pnp = script(ws)
     script_sha = sha256_file(pnp)
     last_path = os.path.join(ws, ".pnp", ".last.json")
@@ -947,6 +954,21 @@ def blob(ws, env, ref, path):
     return proc.stdout if proc.returncode == 0 else None
 
 
+def fetched_branch(ws, env, unit):
+    """Fetch the unit's branch from origin into refs/remotes/origin/<unit>,
+    for a clone that has it neither here nor as last pushed; None when it
+    was fetched, otherwise what stood in the way."""
+    refs = ("refs/heads/" + unit, "refs/remotes/origin/" + unit)
+    if any(git(ws, env, "rev-parse", "--verify", "-q", ref).code == 0 for ref in refs):
+        return None
+    ran = git(ws, env, "fetch", "-q", "origin",
+              "+refs/heads/%s:refs/remotes/origin/%s" % (unit, unit), timeout=FETCH_S)
+    if ran.code != 0:
+        return ("branch %s cannot be fetched from origin to compare it with the accepted "
+                "candidate: %s" % (unit, clean(ran.text(), 400)))
+    return None
+
+
 def sent_otherwise(ws, env, unit, path, candidate):
     """What differs from the candidate in the unit's branch, here and as last
     pushed to origin; None when both, where they exist, hold its bytes."""
@@ -1073,7 +1095,8 @@ def publish(ws, unit, candidate_path):
                                         "being merged; nothing was sent and none is opened "
                                         "again; the owner decides" % (login, unit, found)]
                                        + notes)}, 1
-        other = sent_otherwise(ws, env, unit, path, candidate)
+        other = (fetched_branch(ws, env, unit)
+                 or sent_otherwise(ws, env, unit, path, candidate))
         if other:
             return {"reference": None,
                     "detail": " ".join(["a pull request from %s:%s exists, %s; but %s. Nothing "

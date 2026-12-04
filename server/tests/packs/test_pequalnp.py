@@ -248,7 +248,8 @@ def test_the_precondition_reports_what_the_run_acts_as(world):
     assert code == 0 and answer["ok"] is True, answer
     assert answer["login"] == LOGIN and answer["origin"] == f"{LOGIN}/pequalnp-proofs"
     assert answer["gh_config_dir"] is None
-    assert answer["email"] == "a GitHub no-reply address"
+    assert answer["name"] == "Tester"
+    assert answer["email"] == "1+tester@users.noreply.github.com"
 
 
 def test_it_reports_the_scripts_hash_and_the_workspaces_revision(world):
@@ -283,7 +284,7 @@ def test_the_owner_may_allow_a_public_address(world):
     world.git("config", "--local", "arf.pequalnp.publicEmail", "true")
     code, answer = desk(world, "precondition")
     assert code == 0 and answer["ok"] is True, answer
-    assert "public" in answer["email"]
+    assert "public" in answer["email"] and "tester@example.org" not in json.dumps(answer)
 
 
 def test_origin_must_be_a_fork_not_the_upstream_repository(world):
@@ -360,6 +361,17 @@ def test_next_starts_from_an_up_to_date_main_and_answers_the_unit(world):
     assert asked["argv"] == ["next", "--level", "solid", "--kind", "prove"]
     assert (world.ws / FILE).read_text().count(f"theorem {MODULE} : ({STATEMENT})") == 1
     assert load_pack(PACK).source.problems(unit["id"], unit["params"]) == []
+
+
+def test_next_takes_nothing_from_a_main_with_commits_of_its_own(world):
+    (world.ws / "NOTES.md").write_text("mine\n")
+    world.git("add", "NOTES.md")
+    world.git("commit", "-q", "-m", "a commit of the clone's own")
+    world.desk(next=[gap()])
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 1 and "commits of its own" in answer["problem"], answer
+    assert "nothing was taken" in answer["problem"]
+    assert world.script_calls("next") == []
 
 
 def test_next_reports_the_scripts_hash_and_the_workspaces_commit_as_the_units_revision(world):
@@ -622,6 +634,39 @@ def test_publish_again_finds_the_open_pull_request(world):
     assert len(world.script_calls("submit")) == 1
 
 
+def forget_the_branch(world):
+    """Remove the unit's branch from the clone, here and as last pushed, as
+    in a clone where the earlier try did not run."""
+    world.git("update-ref", "-d", f"refs/heads/{UNIT}")
+    world.git("update-ref", "-d", f"refs/remotes/origin/{UNIT}")
+
+
+def test_an_existing_pull_request_is_compared_after_fetching_its_branch(world):
+    take(world)
+    assert publish(world, proof())[1]["reference"] == PULL_1
+    forget_the_branch(world)
+    code, answer = publish(world, proof())
+    assert code == 0 and answer["reference"] == PULL_1, answer
+    assert world.git("rev-parse", "--verify", f"refs/remotes/origin/{UNIT}")
+    forget_the_branch(world)
+    code, answer = publish(world, proof(body="by\n  simp\n"))
+    assert code == 1 and answer["reference"] is None and PULL_1 in answer["detail"]
+    assert "owner decides" in answer["detail"]
+    assert len(world.script_calls("submit")) == 1
+
+
+def test_an_existing_pull_request_whose_branch_cannot_be_fetched_is_no_reference(world):
+    take(world)
+    assert publish(world, proof())[1]["reference"] == PULL_1
+    forget_the_branch(world)
+    world.git("--git-dir", str(world.fork), "update-ref", "-d", f"refs/heads/{UNIT}",
+              cwd=world.root)
+    code, answer = publish(world, proof())
+    assert code == 1 and answer["reference"] is None, answer
+    assert "cannot be fetched" in answer["detail"] and "owner decides" in answer["detail"]
+    assert len(world.script_calls("submit")) == 1
+
+
 def test_a_pull_request_opened_before_a_failure_is_its_reference(world):
     take(world)
     world.desk(release=[{"status": 503, "body": {"error": "restarted while answering"}}])
@@ -721,13 +766,29 @@ def test_a_closed_pull_request_is_not_a_publication(world):
     assert not [c for c in world.calls("gh-calls.jsonl") if c["argv"][:2] == ["pr", "create"]]
 
 
+def merged(world):
+    """Mark every pull request of the stand-in GitHub as merged."""
+    (world.control / "prs.json").write_text(json.dumps(
+        [dict(pr, state="MERGED") for pr in world.prs()]))
+
+
 def test_a_merged_pull_request_is_the_reference(world):
+    take(world)
+    assert publish(world, proof())[1]["reference"] == PULL_1
+    merged(world)
+    forget_the_branch(world)
+    code, answer = publish(world, proof())
+    assert code == 0 and answer["reference"] == PULL_1 and "merged" in answer["detail"], answer
+
+
+def test_a_merged_pull_request_whose_branch_is_gone_is_no_reference(world):
     take(world)
     (world.control / "prs.json").write_text(json.dumps([{
         "url": PULL_1, "headRefName": UNIT, "headRepositoryOwner": {"login": LOGIN},
         "state": "MERGED"}]))
     code, answer = publish(world, proof())
-    assert code == 0 and answer["reference"] == PULL_1 and "merged" in answer["detail"], answer
+    assert code == 1 and answer["reference"] is None, answer
+    assert PULL_1 in answer["detail"] and "owner decides" in answer["detail"]
 
 
 def test_publish_refuses_a_branch_of_the_units_name_it_did_not_make(world):
@@ -1290,7 +1351,9 @@ def test_a_run_takes_proves_and_publishes_a_unit(world, packs_root, registry):
     (checkrun,) = svc.ledger.query("CheckRun", attempt_id=attempt)
     assert checkrun["workspace_rev"] == taken["unit"]["params"]["commit"]
     assert world.git("rev-parse", "--abbrev-ref", "HEAD") == "main" and world.status() == []
-    assert svc.next_unit(COORD, run["run_id"]) == {"unit": None, "retry_after_s": 60}
+    waited = svc.next_unit(COORD, run["run_id"])
+    assert waited["unit"] is None and waited["retry_after_s"] == 60, waited
+    assert "ask again in about 60 seconds" in waited["detail"]["text"]
 
 
 def test_a_unit_proved_by_someone_else_meanwhile_is_withdrawn(world, packs_root, registry):
@@ -1308,7 +1371,6 @@ def test_a_unit_proved_by_someone_else_meanwhile_is_withdrawn(world, packs_root,
     assert world.prs() == [] and world.status() == []
 
 
-@pytest.mark.xfail(strict=False, reason="needs the core's stop answer")
 def test_a_stop_notice_stops_the_run(world, packs_root, registry):
     svc = service(world, packs_root, registry)
     run = started(svc)

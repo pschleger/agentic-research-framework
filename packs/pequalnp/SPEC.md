@@ -21,14 +21,14 @@ Each accepted proof is sent without asking the owner again, when the run was sta
 
 ## The precondition
 
-`desk.py precondition --workspace W` runs when a run starts and changes nothing. It answers `{"ok", "problems", "notes", "login", "gh_config_dir", "origin", "email", "script_sha256", "commit", "missing_tools", "mathlib_build", "workspace"}` and exits 1 when `problems` is not empty, which refuses the start:
+`desk.py precondition --workspace W` runs when a run starts and changes nothing. It answers `{"ok", "problems", "notes", "login", "gh_config_dir", "origin", "name", "email", "script_sha256", "commit", "missing_tools", "mathlib_build", "workspace"}` and exits 1 when `problems` is not empty, which refuses the start. `name` is the clone's `user.name`; `email` is the clone's `user.email` in full when it is a GitHub no-reply address, and otherwise only its kind (an address the owner chose to make public, not a no-reply address, or not set), so that no other address reaches the record. The start refuses:
 
 - each missing tool, with how to get it;
 - `gh` not signed in (`gh api user --jq .login`), with the configuration directory it used;
 - a workspace that is not the top of a git clone;
 - git configuration that the pack refuses (see The environment), naming each entry and its scope;
 - `origin`'s push address (`git remote get-url --push origin`) not a GitHub repository, the upstream repository itself, or a repository of an account other than the one `gh` acts as;
-- a `user.email` that is not a no-reply address, unless `arf.pequalnp.publicEmail` is true in the clone's own configuration (the address itself is not repeated in the answer), or no `user.name`;
+- a `user.email` that is not a no-reply address, unless `arf.pequalnp.publicEmail` is true in the clone's own configuration, or no `user.name`;
 - no `tools/pnp.sh`.
 
 `mathlib_build` says whether `lean/.lake/packages/mathlib/.lake/build` exists. For an SSH `origin`, `notes` says that git pushes with the SSH key offered, as the account that key belongs to. Neither refuses the start. Publishing checks the account again before each pull request.
@@ -41,7 +41,7 @@ The tiers are the desk's levels, `warmup`, `solid`, `hard` and `open`; each take
 
 1. Each untracked file that is the file of a unit the script has a state file for (`.pnp/<unit>.json`) is moved, unchanged, to `.pnp/set-aside/<unit>-<time>.lean`. Such a file is left by a unit the run no longer works (handed back, withdrawn, lapsed).
 2. The workspace must then not differ from its commit, `.pnp/` aside: no index entry is marked assume-unchanged or skip-worktree, every tracked file holds HEAD's bytes, compared without git's filters (as in The checker's step 1), and nothing is untracked. Otherwise nothing is taken and the answer names the paths.
-3. `main` is checked out and brought up to date: `git fetch https://github.com/open-goat/pequalnp-proofs.git main` and a fast-forward. Never a reset or a clean; a `main` that cannot be fast-forwarded is a problem the answer names.
+3. `main` is checked out and brought up to date: `git fetch https://github.com/open-goat/pequalnp-proofs.git main` and a fast-forward, after which `main` must be exactly the fetched commit. Never a reset or a clean; a `main` that cannot be fast-forwarded, or that holds commits of its own, is a problem the answer names, and nothing is taken.
 4. The script's SHA-256 and the commit are read: the unit's `revision`, `{"script_sha256", "commit"}`. A changed script does not stop the run; each unit records the script it was taken with.
 5. `tools/pnp.sh next --level L --kind prove`, and the unit is read from `.pnp/.last.json` and `.pnp/<unit>.json`.
 
@@ -56,9 +56,11 @@ Other outcomes:
 
 A problem is `{"problem": text}` with exit 1, which the service reports as a failed `next` with nothing taken.
 
+Each answer of `next` and `release` lists in `set_aside` the files step 1 (or the release) moved, and says so in its `detail`, which the service passes to the coordinator.
+
 The desk does not offer again for an hour a unit handed back as `other` or `out_of_time` (join.txt). Whether it offers again one handed back for another reason is not known; if it does, the service refuses to record a unit ID twice in a run and hands it back as `other`.
 
-**beat** (`desk.py beat --workspace W --unit U`) runs `tools/pnp.sh beat U` and answers:
+**beat** (`desk.py beat --workspace W --unit U`) runs `tools/pnp.sh beat U` and answers as the table says. The desk refuses a beat more than six hours after the unit was taken (join.txt), which the table answers as `not_renewed`; the coordinator plans a unit's work inside six hours and hands the unit back as `out_of_time` when that is not enough.
 
 | The script | The answer |
 | --- | --- |
@@ -113,7 +115,7 @@ The check runs on the owner's machine with the owner's Lean and Mathlib build; t
 
 After the service accepts a result (under the owner's standing acceptance, or by the owner's decision), `desk.py publish --workspace W --unit U --candidate P` runs, once, and answers `{"reference", "detail", "settled"?}`:
 
-1. It asks GitHub (`gh pr list --repo open-goat/pequalnp-proofs --head U --state all`) for a pull request whose head is branch U of the account's fork, an open one first, then a merged one. If there is one, and branch U here and as last pushed to origin (where they exist) hold the candidate's bytes in F, its address is the reference (the detail says so of a merged one) and nothing is sent again; if they hold other bytes, the answer has no reference and names the pull request, for the owner to decide. A pull request that was closed without being merged is not a publication: the answer has no reference, names it, exit 1, and none is opened again; the owner decides.
+1. It asks GitHub (`gh pr list --repo open-goat/pequalnp-proofs --head U --state all`) for a pull request whose head is branch U of the account's fork, an open one first, then a merged one. If there is one, branch U here and as last pushed to origin are compared with the candidate; when the clone has neither, branch U is fetched from `origin` first (`git fetch origin +refs/heads/U:refs/remotes/origin/U`). When they hold the candidate's bytes in F, the pull request's address is the reference (the detail says so of a merged one) and nothing is sent again; when they hold other bytes, or branch U cannot be fetched, the answer has no reference and names the pull request, for the owner to decide. A pull request that was closed without being merged is not a publication: the answer has no reference, names it, exit 1, and none is opened again; the owner decides.
 2. Otherwise, before anything is sent:
    - the workspace must not differ from its commit outside F and `.pnp/` (as the checker compares it);
    - the account is checked again as the precondition checks it: no refused git configuration, `origin`'s push address is the fork of the account `gh` acts as, not the upstream repository, `user.email` is a no-reply address or one the owner made public, and `user.name` is set;
@@ -196,10 +198,24 @@ What the pack depends on in `tools/pnp.sh` (the version with `PNP_TOOL_VERSION=1
 ## What the pack does not check
 
 - Files under ignored paths (`lean/.lake/`, Mathlib's build and the packages' `lakefile.lean` among them; build outputs other than the unit module's own) are trusted as found, and so is everything in the clone's `.git/` beyond the configuration entries the pack refuses (objects, refs, `info/attributes`, `info/exclude`). A worker that writes there can defeat the local check; there is no sandbox. The site's checker on the pull request is the independent check.
+- Everything else the owner's user can write is trusted as found too: the Lean toolchain under `~/.elan`, the programs on `PATH` (git, gh, lake, curl, python3, bash), and the owner's global git and gh configuration beyond the entries the pack refuses. Agents run as the owner, so a worker could change any of them.
 - Whether Lake puts a `LEAN_PATH` it is given before its own entries is not verified; the random names of step 7 remove the checker's dependence on it.
 - Memory: the project's limit of about 6.5 GB is not enforced on the owner's machine.
 - The script itself: whatever version the proofs repository carries is run; its hash is recorded with each unit.
 - The project's verdict on a pull request (ACCEPTED, REJECTED, FAULT) is not read back; the record holds the pull request's address.
+- A check is not reproduced elsewhere: `arf-replay --workspace` runs a recorded check again only in a clone at the unit's commit (step 1), with the unit's state file `.pnp/U.json` present and the unit still open at the desk (step 4); on another machine, or once the unit is settled, the replay reports a mismatch or an error.
+
+## Who wrote the checker
+
+One agent, the pack's author, wrote `checker`; no second author wrote a draft of it, and no second checker was compared with it. The core takes two authors for a shipped checker, so `[checker] authors` names that agent as `pequalnp-pack-author-sole-writer` and, second, `lean-kernel-decides-each-proof`: Lean's kernel, which decides whether each proof proves the statement (step 7) and wrote none of the program. The cross-check of two independent drafts is replaced by the kernel's check and by the project's own checker on each pull request.
+
+## On the owner's real workspace, first
+
+The pack's tests run against stand-ins. Before a run with the standing acceptance:
+
+- In `lean/` of the workspace, `LEAN_PATH=/x lake env printenv LEAN_PATH` must show `/x` among its entries; step 7 relies on a `LEAN_PATH` that Lake passes on.
+- Start the first run without the standing acceptance, so that the first pull request goes out on the owner's own accept, and check its verdict on the pull request.
+- Read the output of every `malformed` verdict of the first units. Any error at line 4 of the check file is taken as `malformed`, which tells the worker that its theorem has the wrong type; on a real Lean such an error may instead be a deterministic timeout or a universe error. Take it as a wrong statement only when Lean reports a type mismatch, and otherwise as a fault of the check, and tell the owner.
 
 ## The fixtures
 
