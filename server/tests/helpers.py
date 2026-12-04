@@ -227,6 +227,39 @@ def take(svc, run, unit_id="u-1", n="10", **kwargs):
     return svc.next_unit(COORD, run["run_id"])
 
 
+def standing_run(svc, tier="solid"):
+    """A run of the desk pack under the owner's standing acceptance, with its
+    checker frozen."""
+    run = svc.start_run(OWNER, "desk-pack", tier, "autonomous", decided("start the run"),
+                        standing_acceptance=True)
+    if not run["checker_frozen"]:
+        freeze_toy(svc, run["target_id"], "desk-pack")
+    return run
+
+
+def candidate(svc, run, unit_id="u-1", data=b"7", **opened):
+    """An attempt on the unit with a candidate submitted."""
+    attempt = svc.open_attempt(COORD, run["run_id"], unit_id, "direct", "Prove it.", **opened)
+    svc.my_brief(W1, attempt)
+    svc.submit_candidate(W1, attempt, data, "the integer", "cat candidate")
+    return attempt
+
+
+def proved(svc, run, unit_id="u-1", data=b"7", **answers):
+    """Take the unit, prove it and request the check; the attempt and the
+    check's answer. `answers` script the stand-in source's other commands
+    (see `desk_says`)."""
+    desk_says(svc, next=[unit(unit_id)], **answers)
+    svc.next_unit(COORD, run["run_id"])
+    attempt = candidate(svc, run, unit_id, data)
+    return attempt, svc.request_check(COORD, attempt)
+
+
+def publishes(svc):
+    """The publish steps the stand-in source has run, oldest first."""
+    return [call for call in desk_calls(svc) if call["command"] == "publish"]
+
+
 def reregister(svc, packs_root, pack=TOY):
     """Register the project's edited pack as the service's current copy."""
     return svc.packs.register(packs_root / pack)

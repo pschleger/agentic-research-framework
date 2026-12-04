@@ -52,10 +52,14 @@ UPDATABLE: dict[tuple[str, str], set[str]] = {
     ("Attempt", "review_slots"): {"coordinator", "service"},
     ("Attempt", "claim"): {"worker"},
     ("Attempt", "notes"): {"worker"},
+    # What the pack's publish step did with an accepted result.
+    ("Attempt", "publication"): {"service"},
     ("Unit", "state"): {"service"},
     ("Unit", "reason"): {"service"},
     ("Unit", "settled_at"): {"service"},
     ("Unit", "release"): {"service"},
+    # Who gave a settled unit's reason: its source, or the service itself.
+    ("Unit", "reason_from"): {"service"},
 }
 
 REVISION_FIXED = {"id", "revision", "state", "author", "claimed_by", "review_slots",

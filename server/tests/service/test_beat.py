@@ -256,3 +256,128 @@ def test_a_run_holding_a_unit_does_not_end(svc_desk, clock, run):
         svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
     svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
     svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+
+
+FAILS = {"print": "the desk is down", "exit": 1}
+
+
+def test_a_beat_that_cannot_start_counts_as_failed_and_says_why(svc_desk, clock, run,
+                                                               monkeypatch):
+    take(svc_desk, run, "u-1", lease=lease_ending(clock, 400))
+
+    def refused(pack):
+        raise GuardError("the workspace is refused")
+    monkeypatch.setattr(svc_desk, "workspace_of", refused)
+    beat_after(svc_desk, clock)
+    assert desk_beats(svc_desk) == [] and record(svc_desk)["state"] == "held"
+    failed = svc_desk.run_state(COORD, run["run_id"])["unit"]["beat_failed"]
+    assert failed["times"] == 1 and "the workspace is refused" in failed["why"]
+    beat_after(svc_desk, clock)  # the second failure in a row, past the lease's end
+    unit = record(svc_desk)
+    assert unit["state"] == "lapsed" and "the workspace is refused" in unit["reason"]
+
+
+def test_a_beat_that_answers_clears_the_failures(svc_desk, clock, run):
+    take(svc_desk, run, "u-1")
+    desk_says(svc_desk, beat=[FAILS, says("held")])
+    beat_after(svc_desk, clock)
+    assert svc_desk.run_state(COORD, run["run_id"])["unit"]["beat_failed"]["times"] == 1
+    beat_after(svc_desk, clock)
+    assert svc_desk.run_state(COORD, run["run_id"])["unit"]["beat_failed"] is None
+
+
+def test_one_failed_beat_past_the_end_does_not_lapse_the_unit(svc_desk, clock, run):
+    """A source that cannot be reached once, after the lease's recorded end,
+    may still hold the lease: the unit lapses at the second failure in a
+    row. An answer in between starts the count again."""
+    take(svc_desk, run, "u-1", lease=lease_ending(clock, 100))
+    desk_says(svc_desk, beat=[FAILS, says("held"), FAILS, FAILS])
+    beat_after(svc_desk, clock)
+    assert record(svc_desk)["state"] == "held"
+    beat_after(svc_desk, clock)
+    beat_after(svc_desk, clock)
+    assert record(svc_desk)["state"] == "held"
+    beat_after(svc_desk, clock)
+    assert record(svc_desk)["state"] == "lapsed"
+
+
+def test_a_lease_not_renewed_lapses_at_once_past_its_end(svc_desk, clock, run):
+    take(svc_desk, run, "u-1", lease=lease_ending(clock, 100))
+    desk_says(svc_desk, beat=[says("not_renewed", "too old")])
+    beat_after(svc_desk, clock)
+    assert record(svc_desk)["state"] == "lapsed"
+
+
+def test_an_end_that_is_not_a_time_does_not_replace_the_leases_end(svc_desk, clock, run):
+    take(svc_desk, run, "u-1", lease=lease_ending(clock, 1000))
+    desk_says(svc_desk, beat=[says("held", expires_at="soon"), says("not_renewed", "full")])
+    beat_after(svc_desk, clock)
+    beat_after(svc_desk, clock)  # before the recorded end
+    assert record(svc_desk)["state"] == "held"
+
+
+def test_a_reason_the_service_wrote_is_not_given_as_the_sources(svc_desk, clock, run):
+    take(svc_desk, run, "u-1", lease=lease_ending(clock, 100))
+    desk_says(svc_desk, beat=[FAILS, FAILS])
+    beat_after(svc_desk, clock)
+    beat_after(svc_desk, clock)
+    unit = record(svc_desk)
+    assert unit["state"] == "lapsed" and unit["reason_from"] == "service"
+    with pytest.raises(GuardError, match="the service's reason") as refused:
+        svc_desk.open_attempt(COORD, run["run_id"], "u-1", "direct", "Prove it.")
+    message = str(refused.value)
+    assert "the source's reason" not in message and "exited 1" in message
+    assert QUOTED in message  # what the source printed is still quoted
+
+
+def test_a_stop_is_kept_when_the_unit_cannot_be_withdrawn(svc_desk, clock, run, monkeypatch):
+    take(svc_desk, run, "u-1")
+    desk_says(svc_desk, beat=[says("stop", "closing"), says("stop", "closing")])
+    real = svc_desk.ledger.update
+
+    def fails(kind, entity_id, changes, actor):
+        if kind == "Unit":
+            raise RuntimeError("the disk is full")
+        return real(kind, entity_id, changes, actor)
+    monkeypatch.setattr(svc_desk.ledger, "update", fails)
+    beat_after(svc_desk, clock)
+    assert svc_desk.ledger.get("Run", run["run_id"])["stopped"] == "closing"
+    assert record(svc_desk)["state"] == "held"
+    with pytest.raises(GuardError, match="said to stop"):
+        svc_desk.next_unit(COORD, run["run_id"])
+    monkeypatch.setattr(svc_desk.ledger, "update", real)
+    beat_after(svc_desk, clock)
+    assert (record(svc_desk)["state"], record(svc_desk)["reason"]) == ("withdrawn", "closing")
+    assert svc_desk.ledger.get("Run", run["run_id"])["stopped"] == "closing"
+
+
+def test_the_owner_ends_a_stopped_run(svc_desk, clock, run):
+    take(svc_desk, run, "u-1")
+    desk_says(svc_desk, beat=[says("stop", "closing")])
+    beat_after(svc_desk, clock)
+    ended = svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+    assert svc_desk.ledger.get("Run", run["run_id"])["state"] == "ended"
+    assert ended["instances"] == 1
+
+
+def test_a_closed_service_beats_nothing(svc_desk, clock, run):
+    take(svc_desk, run, "u-1")
+    before = svc_desk.ledger.export()
+    svc_desk.close()
+    clock.now += INTERVAL
+    svc_desk.beat_due()
+    assert desk_beats(svc_desk) == [] and svc_desk.ledger.export() == before
+
+
+def test_no_revision_is_assigned_on_a_withdrawn_units_attempt(svc_desk, clock, run):
+    take(svc_desk, run, "u-1")
+    attempt = svc_desk.open_attempt(COORD, run["run_id"], "u-1", "direct", "Prove it.")
+    svc_desk.my_brief(W1, attempt)
+    svc_desk.submit_candidate(W1, attempt, b"7", "seven", "cat candidate")
+    assert svc_desk.request_check(COORD, attempt)["state"] == "verified"
+    desk_says(svc_desk, beat=[says("withdrawn", "solved elsewhere")])
+    beat_after(svc_desk, clock)
+    before = svc_desk.ledger.export()
+    with pytest.raises(GuardError, match="unit u-1 is withdrawn.*solved elsewhere"):
+        svc_desk.assign_revision(COORD, attempt)
+    assert svc_desk.ledger.export() == before

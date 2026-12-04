@@ -221,9 +221,16 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
     # human owner
     ("start_run", "Start a run of a pack in the project at a tier and mode.",
      _schema({"pack": STRING, "tier": STRING, "mode": STRING, "decision": DECISION},
-             {"budget": OBJECT, "mode_locked": BOOLEAN}),
+             {"budget": OBJECT, "mode_locked": BOOLEAN,
+              "standing_acceptance": {"type": "boolean",
+                                      "description": "Whether the owner's decision to start the "
+                                                     "run also accepts, and so publishes, each "
+                                                     "result the service's check verifies on "
+                                                     "the run's scoring target; only for a pack "
+                                                     "that permits it"}}),
      lambda s, a, x, c: s.start_run(a, x["pack"], x["tier"], x["mode"], x["decision"],
-                                 **_optional(x, budget=None, mode_locked=False))),
+                                 **_optional(x, budget=None, mode_locked=False,
+                                             standing_acceptance=False))),
     ("freeze_checker", "Freeze a self-tested checker draft as the target's checker.",
      _schema({"target_id": STRING, "draft_id": STRING, "decision": DECISION}),
      lambda s, a, x, c: s.freeze_checker(a, x["target_id"], x["draft_id"], x["decision"])),
@@ -295,6 +302,10 @@ _DEFINITIONS: list[tuple[str, str, dict, Callable]] = [
      _schema({"run_id": STRING, "unit": {"type": "string", "description": "The unit's ID"},
               "reason": STRING}),
      lambda s, a, x, c: s.release_unit(a, x["run_id"], x["unit"], x["reason"])),
+    ("publish_again", "Run the pack's publish step again for an accepted result whose "
+                      "publication holds no reference.",
+     _schema({"attempt_id": STRING}),
+     lambda s, a, x, c: s.publish_again(a, x["attempt_id"])),
     ("usage", "Show a run's token usage and wall-clock time by role.",
      _schema({"run_id": STRING}),
      lambda s, a, x, c: s.usage(a, x["run_id"])),

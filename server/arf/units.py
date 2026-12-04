@@ -7,21 +7,29 @@ reader of a tier's instances reads them through `instances`. The source's
 commands (`next`, `beat` and `release`) run outside the service's lock, so
 other calls go on while a source answers; what they read is read under the
 lock before, and what they record is checked again under the lock after. One
-command at a time runs for a run (`service._unit_calls`).
+command at a time runs for a run (`service._unit_calls`), the pack's publish
+step among them (see arf.publish).
 
 A held unit's lease is kept alive by the source's beat (`beat`), run once the
 pack's `beat_interval_s` has passed since the unit's last beat (`due`), and at
 once when a service first reaches a run holding a unit it has not beaten
 (`reach`). The beat's answer is `{"lease": "held" | "withdrawn" | "stop" |
 "not_renewed", "reason": str, "expires_at"?: str}`. `held` keeps the unit, and
-an `expires_at` it gives is the lease's end from then on, kept in memory only:
-nothing is recorded. `withdrawn` settles the unit as withdrawn with the
-reason; `stop` does the same and records on the run that its source said to
-stop, after which the run takes no more units. `not_renewed`, and a beat that
-fails or answers otherwise, leaves the unit held until the lease's end has
-passed, and then settles it as lapsed. The lease's end is the last one a beat
-gave in this service, or else the one recorded when the unit was taken; a
-unit taken without a lease lapses at the first beat that does not renew it.
+an `expires_at` it gives that reads as a time is the lease's end from then on,
+kept in memory only: nothing is recorded. `withdrawn` settles the unit as
+withdrawn with the reason; `stop` records on the run that its source said to
+stop, after which the run takes no more units, and then settles the unit as
+withdrawn. `not_renewed` leaves the unit held until the lease's end has
+passed, and then settles it as lapsed. A beat that fails (one that cannot be
+started, a command that fails, or an answer the protocol does not take) is
+no answer: it leaves the unit held until the lease's end has passed and the
+beat has failed twice in a row, and then settles it as lapsed with the
+service's own account of the failure. How many beats in a row failed, and
+why the last did, are kept in memory and shown with the held unit. The
+lease's end is the last one a beat gave in this service, or else the one
+recorded when the unit was taken; a unit taken without a lease lapses at the
+first beat that does not renew it. A settled unit's record says who gave its
+reason (`reason_from`): its source, or the service.
 
 What a source answers is data. A unit's ID and parameters reach a command
 line only once they match the forms the pack declares (`Source.problems`); a
@@ -41,7 +49,7 @@ from typing import Any
 from . import command
 from .ledger.eventstore import recorded_at
 from .ledger.interface import UNIT_STATES, GuardError
-from .pack import Instance, Pack
+from .pack import DEFAULT_BEAT_INTERVAL_S, Instance, Pack
 
 # The reason the service gives a source for a unit it hands back itself (one
 # that does not conform, or one it cannot record), when the pack declares it;
@@ -63,11 +71,27 @@ _ABSENT = object()  # a key an answer does not hold
 # The states of an attempt at work on its unit.
 AT_WORK = ("open", "candidate", "in_review")
 
+# How the coordinator ends the work of an attempt in each of those states, so
+# that its unit can be handed back.
+WAY_OUT = {
+    "open": "close it (close_attempt, to closed or known) before handing the unit back",
+    "candidate": "request its check first (request_check; on a run that needs reviews, "
+                 "assign_review first): a check that passes leaves it verified, and one that "
+                 "fails reopens it, to be closed with close_attempt; then hand the unit back",
+    "in_review": "settle its review before handing the unit back: request_check (a check that "
+                 "passes leaves it verified, and one that fails reopens it, to be closed with "
+                 "close_attempt), or close_attempt to refuted on a reproduced defect",
+}
+
 # What a beat may answer about a unit's lease.
 LEASE_ANSWERS = ("held", "withdrawn", "stop", "not_renewed")
 
 # What each call to a run's source is doing, as a refusal names it.
 TAKING, HANDING_BACK, KEEPING = "taken", "handed back", "kept alive by a beat"
+PUBLISHING = "published"
+
+# What a beat that gave no answer the protocol takes counts as.
+FAILED = "failed"
 
 
 def _require(condition: bool, message: str) -> None:
@@ -290,23 +314,35 @@ def _unit_problems(pack: Pack, unit: dict[str, Any]) -> tuple[bool, list[str]]:
     return source.id_problem(unit.get("id")) is None, problems
 
 
+NOTHING_RECORDED = "Nothing was recorded"
+
+
+def store_stopped(exc: BaseException) -> bool:
+    """Whether `exc` means the ledger's store stopped answering, so that a
+    write it interrupted may or may not have been recorded."""
+    from .cyoda.client import CyodaError
+    from .cyoda.ledger import LedgerHalted
+    return isinstance(exc, LedgerHalted) or (isinstance(exc, CyodaError) and exc.status == 0)
+
+
 def _not_taken(pack: Pack, workspace: Path | None, unit_id: str | None,
-               problems: list[str]) -> GuardError:
-    """The refusal of a unit the source handed out that is not taken. A unit
-    whose ID conforms is handed back with the service's reason; one whose ID
-    does not is not, since its ID goes on no command line."""
+               problems: list[str], recorded: str = NOTHING_RECORDED) -> GuardError:
+    """The refusal of a unit the source handed out that is not taken, ending
+    with what is known of its record (`recorded`). A unit whose ID conforms is
+    handed back with the service's reason; one whose ID does not is not, since
+    its ID goes on no command line."""
     why = "; ".join(problems)
     if unit_id is None:
         return GuardError(f"the unit the source handed out is not taken: {why}. It was not "
                           "handed back, since its ID is given to no command: its lease runs "
-                          "out at the source. Nothing was recorded")
+                          f"out at the source. {recorded}")
     reason = service_reason(pack)
     released, detail = _release(pack, workspace, unit_id, reason)
     outcome = ("the source released it" if released
                else "the source did not release it, and its lease runs out there")
     return GuardError(f"unit {unit_id} from the source is not taken: {why}. It was handed back "
                       f"with reason {reason!r}: {outcome} (what the source said, "
-                      f"{quoted_in(detail)}). Nothing was recorded")
+                      f"{quoted_in(detail)}). {recorded}")
 
 
 def take(service, run: dict[str, Any]) -> dict[str, Any]:
@@ -369,11 +405,16 @@ def take(service, run: dict[str, Any]) -> dict[str, Any]:
         except GuardError as exc:
             raise _not_taken(pack, workspace, unit_id, [str(exc)]) from exc
         except Exception as exc:
+            if store_stopped(exc):
+                raise _not_taken(
+                    pack, workspace, unit_id,
+                    [f"the ledger's store stopped answering while it was recorded ({exc})"],
+                    "It may or may not have been recorded: call run_state to see "
+                    "whether the run shows it held") from exc
             raise _not_taken(pack, workspace, unit_id,
                              [f"it could not be recorded: {exc}"]) from exc
     finally:
-        with service._lock:
-            service._unit_calls.pop(run_id, None)
+        service._source_done(run_id)
 
 
 def hand_back(service, unit_record: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -398,9 +439,8 @@ def hand_back(service, unit_record: dict[str, Any], reason: str) -> dict[str, An
                  f"one of: {', '.join(pack.source.reasons) or '(none declared)'}")
         busy = at_work(service.ledger, run_id, unit_id)
         if busy is not None:
-            raise GuardError(f"attempt {busy['id']} on unit {unit_id} is {busy['state']}; close "
-                             "it (close_attempt, or refute it once it is in review) before "
-                             "handing the unit back")
+            raise GuardError(f"attempt {busy['id']} on unit {unit_id} is {busy['state']}; "
+                             f"{WAY_OUT[busy['state']]}")
         _not_busy(service, run_id)
         workspace = service.workspace_of(pack)
         service._unit_calls[run_id] = HANDING_BACK
@@ -423,51 +463,100 @@ def hand_back(service, unit_record: dict[str, Any], reason: str) -> dict[str, An
                 f"what the source said, {quoted_in(detail)}), but the hand-back could not be "
                 f"recorded: {exc}. The record may still show the unit held") from exc
     finally:
-        with service._lock:
-            service._unit_calls.pop(run_id, None)
+        service._source_done(run_id)
     return {"unit": unit_id, "state": state, "released": released, "detail": quoted(detail)}
 
 
 # ---- the beat ------------------------------------------------------------------
-def _ended(end: Any, now: float) -> bool:
-    """Whether a lease's end, as a source gives it, has passed at `now`. A
-    lease without an end, or with one that is not a time, has ended."""
+def _moment(end: Any) -> float | None:
+    """A lease's end, as a source gives it, in seconds since the epoch; None
+    when it is not a time. A time without a zone is taken as UTC."""
     if not isinstance(end, str):
-        return True
+        return None
     try:
         moment = datetime.fromisoformat(end)
     except ValueError:
-        return True
+        return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.timestamp() <= now
+    return moment.timestamp()
+
+
+def _ended(end: Any, now: float) -> bool:
+    """Whether a lease's end, as a source gives it, has passed at `now`. A
+    lease without an end, or with one that is not a time, has ended."""
+    moment = _moment(end)
+    return moment is None or moment <= now
 
 
 def _beat_answer(outcome: command.Outcome) -> tuple[str, str, str | None]:
     """What a beat says: the lease, the reason (cut to DETAIL_LIMIT) and the
     lease's end, if it gives one. A beat that fails, or answers otherwise
-    than the protocol says, does not renew the lease."""
+    than the protocol says, gave no answer: FAILED, with the service's
+    account of why."""
     why = _failed(outcome)
     if why is not None:
-        return "not_renewed", cut(f"the beat command failed: {why}; {_said(outcome)}",
-                                  DETAIL_LIMIT), None
+        return FAILED, cut(f"the beat command failed: {why}; {_said(outcome)}",
+                           DETAIL_LIMIT), None
     answer = outcome.answer
     lease, reason, end = answer.get("lease"), answer.get("reason", ""), answer.get("expires_at")
     if not (isinstance(lease, str) and lease in LEASE_ANSWERS and isinstance(reason, str)
             and (end is None or isinstance(end, str))):
-        return "not_renewed", cut(
+        return FAILED, cut(
             "the beat command's answer is not {lease: held, withdrawn, stop or not_renewed, "
             f"reason: text, expires_at?: text}}; {_said(outcome)}", DETAIL_LIMIT), None
     return lease, cut(reason, DETAIL_LIMIT), end
 
 
-def beat(service, unit_record: dict[str, Any]) -> str | None:
-    """Run the source's beat for a held unit and apply its answer (see the
-    module's description). Return what the beat said of the lease; None when
-    no beat ran: the unit is no longer held, its run has ended, or another
-    command of the run's source is running."""
+def settle(service, record_id: str, state: str, reason: str, reason_from: str) -> None:
+    """Record a held unit as settled in `state`, with the reason and who gave
+    it, and forget what the service kept of it in memory. Call under the
+    service's lock."""
     from .service import SERVICE
 
+    service.ledger.update("Unit", record_id, {
+        "state": state, "reason": reason, "reason_from": reason_from,
+        "settled_at": recorded_at(service.clock())}, SERVICE)
+    service._forget(record_id)
+
+
+def _apply(service, record_id: str, run_id: str, lease: str, reason: str,
+           end: str | None) -> str | None:
+    """Apply what a beat said to the unit, if it is still held. Call under
+    the service's lock."""
+    from .service import SERVICE
+
+    now = service.ledger.get("Unit", record_id)
+    if now["state"] != "held":
+        return None
+    failed = lease == FAILED
+    if failed:
+        times = service._beat_failures.get(record_id, (0, ""))[0] + 1
+        service._beat_failures[record_id] = (times, reason)
+    else:
+        service._beat_failures.pop(record_id, None)
+    if _moment(end) is not None:
+        service._lease_ends[record_id] = end
+    if lease == "held":
+        return lease
+    if lease in ("not_renewed", FAILED):
+        end = service._lease_ends.get(record_id, (now["lease"] or {}).get("expires_at"))
+        if not _ended(end, service.clock()) or (failed and times < 2):
+            return "not_renewed"
+        settle(service, record_id, "lapsed", reason, "service" if failed else "source")
+        return "not_renewed"
+    if lease == "stop":
+        service.ledger.update("Run", run_id, {"stopped": reason}, SERVICE)
+    settle(service, record_id, "withdrawn", reason, "source")
+    return lease
+
+
+def beat(service, unit_record: dict[str, Any]) -> str | None:
+    """Run the source's beat for a held unit and apply its answer (see the
+    module's description). Return what the beat said of the lease, a failed
+    beat counting as `not_renewed`; None when no beat ran: the unit is no
+    longer held, its run has ended, or another command of the run's source is
+    running."""
     record_id, run_id, unit_id = unit_record["id"], unit_record["run_id"], unit_record["unit"]
     with service._serving():
         run = service._get("Run", run_id)
@@ -475,40 +564,26 @@ def beat(service, unit_record: dict[str, Any]) -> str | None:
                 or run_id in service._unit_calls):
             return None
         service._beaten[record_id] = service.clock()
-        pack = sourced_pack(service, run)
-        argv = _argv(pack, pack.source.beat, service.workspace_of(pack), unit=unit_id)
+        try:
+            pack = sourced_pack(service, run)
+            argv = _argv(pack, pack.source.beat, service.workspace_of(pack), unit=unit_id)
+        except GuardError as exc:
+            return _apply(service, record_id, run_id, FAILED,
+                          cut(f"the beat could not be started: {exc}", DETAIL_LIMIT), None)
         service._unit_calls[run_id] = KEEPING
     try:
         lease, reason, end = _beat_answer(_run(pack, argv))
         with service._serving():
-            now = service.ledger.get("Unit", record_id)
-            if now["state"] != "held":
-                return None
-            if end is not None:
-                service._lease_ends[record_id] = end
-            if lease == "held":
-                return lease
-            if lease == "not_renewed":
-                end = service._lease_ends.get(record_id, (now["lease"] or {}).get("expires_at"))
-                if not _ended(end, service.clock()):
-                    return lease
-            settled = "lapsed" if lease == "not_renewed" else "withdrawn"
-            service.ledger.update("Unit", record_id, {
-                "state": settled, "reason": reason,
-                "settled_at": recorded_at(service.clock())}, SERVICE)
-            service._forget(record_id)
-            if lease == "stop":
-                service.ledger.update("Run", run_id, {"stopped": reason}, SERVICE)
-            return lease
+            return _apply(service, record_id, run_id, lease, reason, end)
     finally:
-        with service._lock:
-            service._unit_calls.pop(run_id, None)
+        service._source_done(run_id)
 
 
 def due(service) -> list[dict[str, Any]]:
     """The units open runs hold whose beat is due: those this service has not
     beaten, and those whose last beat is at least their pack's
-    `beat_interval_s` old. Call under the service's lock."""
+    `beat_interval_s` old (DEFAULT_BEAT_INTERVAL_S when the run's pack copy
+    cannot be used, whose beat then fails). Call under the service's lock."""
     holding = service.ledger.query("Unit", state="held")
     if not holding:
         return []
@@ -521,9 +596,10 @@ def due(service) -> list[dict[str, Any]]:
         if last is not None:
             try:
                 pack = service._run_pack(run)
-            except GuardError:
-                continue
-            if not sourced(pack, run) or now - last < pack.source.beat_interval_s:
+                interval = pack.source.beat_interval_s if sourced(pack, run) else None
+            except GuardError:  # its beat fails, and counts as failed
+                interval = DEFAULT_BEAT_INTERVAL_S
+            if interval is None or now - last < interval:
                 continue
         out.append(unit)
     return out

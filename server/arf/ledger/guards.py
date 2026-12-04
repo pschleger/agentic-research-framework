@@ -24,7 +24,9 @@ TRANSITIONS: dict[tuple[str, str], str] = {
     # it could have left review.
     ("verified", "open"): "check_failed_or_defect",
     ("verified", "refuted"): "refuted_by_coordinator",
-    ("verified", "accepted"): "human_owner_only",
+    # The owner accepts a result by their decision, or the service under the
+    # owner's standing decision for the run (see `standing_decision`).
+    ("verified", "accepted"): "owner_or_standing_decision",
 }
 
 
@@ -168,14 +170,45 @@ def check(view, attempt: dict[str, Any], to_state: str, evidence: dict[str, Any]
     elif guard == "timebox_elapsed":
         _require(actor.role == "service", "only the ledger service expires attempts")
 
-    elif guard == "human_owner_only":
-        _require(actor.role == "human_owner", "only the human owner accepts")
+    elif guard == "owner_or_standing_decision":
+        if actor.role == "service":
+            standing_decision(view, attempt, evidence)
+        else:
+            _require(actor.role == "human_owner", "only the human owner accepts, or the ledger "
+                                                  "service under the owner's standing decision")
         target = view.get("Target", attempt["target_id"])
         _require(target["role"] != "branch" or bool(target.get("approved_by")),
                  "the branch target has not been approved by the human owner")
         _require(not has_reproduced_defect(view, attempt),
                  "a reproduced defect stands against the current revision; the coordinator "
                  "refutes the attempt or frees it for revision")
+
+
+def standing_decision(view, attempt: dict[str, Any], evidence: dict[str, Any]) -> None:
+    """The service accepts a result only under the owner's standing decision:
+    its run carries a standing acceptance, the result is on the run's scoring
+    target, the evidence names the decision that started the run with it,
+    and the unit the attempt works on, if any, is not withdrawn."""
+    run = view.get("Run", attempt["run_id"])
+    _require(run.get("standing_acceptance") is True,
+             f"run {run['id']} has no standing acceptance; the owner accepts each result")
+    _require(attempt["target_id"] == run["scoring_target_id"],
+             "a standing acceptance covers results on the run's scoring target only; a branch "
+             "target's result is the owner's to accept")
+    decision_id = evidence.get("standing_decision")
+    try:
+        decision = view.get("Decision", decision_id)
+    except (KeyError, TypeError):
+        decision = None
+    _require(decision is not None and decision["action"] == "start_run"
+             and decision["run_id"] == run["id"] and decision.get("standing_acceptance") is True
+             and decision["created_by"]["role"] == "human_owner",
+             f"the evidence does not name the decision that started run {run['id']} with its "
+             "standing acceptance")
+    for unit in view.query("Unit", run_id=run["id"], unit=attempt["instance"]):
+        _require(unit["state"] != "withdrawn",
+                 f"unit {unit['unit']} is withdrawn; its result is not accepted under the "
+                 "standing acceptance")
 
 
 def binding_rule(view, attempt: dict[str, Any]) -> None:

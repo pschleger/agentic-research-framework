@@ -15,14 +15,17 @@ import pytest
 
 from pathlib import Path
 
+from arf import mcp_server
+from arf.cyoda.ledger import LedgerHalted
 from arf.cyoda.process import process_info
-from arf.mcp_server import Session
+from arf.mcp_server import Session, StoreStopped
 from arf.ledger import GuardError
 from arf.project import Project, StoreUnavailable
 from arf.tools import TOOLS
 
 from helpers import (MAIN, Clock, StdioServer, arf_mcp, decided, desk_beats, desk_says,
-                     install_desk, needs_cyoda, path_without_cyoda, stamp, unit, waited)
+                     desk_workspace, install_desk, needs_cyoda, path_without_cyoda, stamp, unit,
+                     waited)
 
 pytestmark = pytest.mark.anyio
 
@@ -820,6 +823,87 @@ def test_the_timer_survives_a_reopened_record(project, monkeypatch):
     finally:
         session.close()
     assert not session._beating.is_alive()
+
+
+def test_closing_the_session_closes_its_service_before_the_project(project, monkeypatch):
+    """A beat still under way when the session closes writes nothing to the
+    record it reached once the project is let go."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    monkeypatch.setattr(mcp_server, "BEAT_JOIN_S", 0.05)
+    install_desk(project / "packs")
+    clock = Clock()
+    session = Session(Project(project, clock=clock), beat_every=0.01)
+    try:
+        holding_a_unit(session)
+        service = session.project.service
+        desk_says(service, beat=[{"print": {"lease": "withdrawn", "reason": "gone"},
+                                  "wait_for": "go"}])
+        clock.now += 300
+        assert waited(lambda: desk_beats(service)), "the session's timer ran no beat"
+    finally:
+        session.close()
+    assert service._closed
+    (desk_workspace(service) / "go").touch()
+    session._beating.join(20)
+    assert not session._beating.is_alive()
+    reopened = Project(project)
+    try:
+        assert reopened.open().ledger.query("Unit")[0]["state"] == "held"
+    finally:
+        reopened.close()
+
+
+def test_a_halted_ledger_is_reopened_on_a_new_service_and_the_old_one_closed(project,
+                                                                             monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project), beat_every=3600)
+    try:
+        session.call("start_run", {"pack": "toy-pack", "tier": "smoke", "mode": "autonomous",
+                                   "decision": decided(), "_actor": MAIN})
+        old = session.project.service
+        old.ledger.halted = "the store stopped"
+        session.call("status", {"_actor": MAIN})
+        assert session.project.service is not old and old._closed
+    finally:
+        session.close()
+
+
+def test_a_store_that_stops_during_a_call_closes_the_service(project, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project), beat_every=3600)
+    try:
+        run_id = session.call("start_run", {"pack": "toy-pack", "tier": "smoke",
+                                            "mode": "autonomous", "decision": decided(),
+                                            "_actor": MAIN})["run_id"]
+        old = session.project.service
+
+        def stops(actor, run_id):
+            raise LedgerHalted("the store stopped")
+        monkeypatch.setattr(old, "run_state", stops)
+        with pytest.raises(StoreStopped):
+            session.call("run_state", {"run_id": run_id, "_actor": MAIN})
+        assert old._closed and session.project.service is None
+    finally:
+        session.close()
+
+
+def test_the_timer_survives_an_unexpected_failure(project, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    session = Session(Project(project), beat_every=0.01)
+    try:
+        session.call("start_run", {"pack": "toy-pack", "tier": "smoke", "mode": "autonomous",
+                                   "decision": decided(), "_actor": MAIN})
+        calls = []
+
+        def flaky():
+            calls.append(True)
+            if len(calls) == 1:
+                raise RuntimeError("an unexpected failure")
+        monkeypatch.setattr(session.project.service, "beat_due", flaky)
+        assert waited(lambda: len(calls) >= 2), "the timer stopped after a failure"
+        assert session._beating.is_alive()
+    finally:
+        session.close()
 
 
 def test_help_starts_no_server(project):

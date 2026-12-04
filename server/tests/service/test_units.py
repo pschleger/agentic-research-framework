@@ -443,3 +443,47 @@ def test_the_service_hands_back_with_the_last_reason_when_other_is_not_one(svc_d
     with pytest.raises(GuardError, match="handed back with reason 'stale'"):
         svc_desk.next_unit(COORD, run["run_id"])
     assert desk_calls(svc_desk)[-1] == {"command": "release", "unit": "u-1", "reason": "stale"}
+
+
+def test_a_unit_whose_recording_meets_a_stopped_store_says_what_is_known(svc_desk, run,
+                                                                         monkeypatch):
+    from arf.cyoda.ledger import LedgerHalted
+    real = svc_desk.ledger.create
+
+    def stops(kind, fields, actor):
+        if kind == "Unit":
+            raise LedgerHalted("event 9 may or may not be in the event log")
+        return real(kind, fields, actor)
+    monkeypatch.setattr(svc_desk.ledger, "create", stops)
+    desk_says(svc_desk, next=[unit("u-1")])
+    with pytest.raises(GuardError, match="may or may not have been recorded") as refused:
+        svc_desk.next_unit(COORD, run["run_id"])
+    assert "Nothing was recorded" not in str(refused.value)
+    assert "run_state" in str(refused.value)
+    assert desk_calls(svc_desk)[-1] == {"command": "release", "unit": "u-1", "reason": "other"}
+
+
+def at_work_in(svc, run, state):
+    """An attempt on unit u-1 that is open, has a candidate, or is in review."""
+    attempt = svc.open_attempt(COORD, run["run_id"], "u-1", "direct", "Prove it.")
+    if state == "open":
+        return attempt
+    svc.my_brief(W1, attempt)
+    svc.submit_candidate(W1, attempt, b"7", "seven", "cat candidate")
+    if state == "in_review":
+        svc.assign_review(COORD, attempt, ["arithmetic"])
+    return attempt
+
+
+@pytest.mark.parametrize("state, way_out", [
+    ("open", r"close_attempt, to closed or known"),
+    ("candidate", r"request_check"),
+    ("in_review", r"request_check.*close_attempt to refuted"),
+])
+def test_a_hand_back_refused_for_work_under_way_names_the_way_out(svc_desk, run, state,
+                                                                  way_out):
+    take(svc_desk, run, "u-1")
+    attempt = at_work_in(svc_desk, run, state)
+    assert svc_desk.ledger.get("Attempt", attempt)["state"] == state
+    with pytest.raises(GuardError, match=f"attempt {attempt} on unit u-1 is {state}; .*{way_out}"):
+        svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")

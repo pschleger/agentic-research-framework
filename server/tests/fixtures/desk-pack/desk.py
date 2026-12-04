@@ -2,7 +2,8 @@
 """Stand-in for a pack's source commands, scripted by the test that runs it.
 
 Every call appends one JSON line to `calls.jsonl` in the workspace: the
-subcommand and its options. `next`, `beat`, `release` and `publish` answer from
+subcommand and its options, and the content of the file `--candidate` names
+as `content`. `next`, `beat`, `release` and `publish` answer from
 `script.json` in the workspace: an object whose key for each subcommand holds a
 list of answers, the first of which a call takes (and removes). An answer is
 an object with `print` (a JSON value to print, or a string printed as it is),
@@ -70,6 +71,8 @@ def main():
         return precondition(workspace)
     call = {"command": opts.command, **{k: v for k, v in vars(opts).items()
                                          if k not in ("command", "workspace") and v is not None}}
+    if opts.candidate is not None:
+        call["content"] = pathlib.Path(opts.candidate).read_text()
     with (workspace / "calls.jsonl").open("a") as log:
         log.write(json.dumps(call) + "\n")
     return scripted(workspace, opts.command)

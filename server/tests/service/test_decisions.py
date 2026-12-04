@@ -104,6 +104,8 @@ def test_refused_owner_action_records_no_decision(svc):
     decisions = len(svc.ledger.query("Decision"))
     refused = [
         lambda: svc.start_run(OWNER, TOY, "huge", "autonomous", decided()),
+        lambda: svc.start_run(OWNER, TOY, "smoke", "autonomous", decided(),
+                              standing_acceptance=True),  # the pack does not permit it
         lambda: svc.accept_result(OWNER, candidate, decided()),  # not verified
         lambda: svc.set_mode(OWNER, locked["run_id"], "hands_on", decided()),
         lambda: svc.approve_branch(OWNER, run["target_id"], decided()),  # not a branch
@@ -120,6 +122,15 @@ def test_refused_owner_action_records_no_decision(svc):
     with pytest.raises(GuardError, match="has ended"):
         svc.end_run(OWNER, run["run_id"], decided("end the run"))
     assert svc.ledger.export() == before
+
+
+def test_a_standing_acceptance_is_the_owners_decision(svc_desk):
+    before = svc_desk.ledger.export()
+    for decision in (None, {}):
+        with pytest.raises(GuardError, match="the owner's to decide"):
+            svc_desk.start_run(OWNER, "desk-pack", "solid", "autonomous", decision,
+                               standing_acceptance=True)
+    assert svc_desk.ledger.export() == before
 
 
 def test_long_decision_text_is_kept(svc):

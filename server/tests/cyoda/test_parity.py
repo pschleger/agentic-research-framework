@@ -11,7 +11,7 @@ from arf.ledger.eventstore import ChainError, recorded_at
 from arf.ledger.interface import KINDS
 from arf.service import LedgerService
 from helpers import (COORD, OWNER, W1, Clock, decided, desk_run, desk_says, desk_workspace,
-                     install_desk, needs_cyoda, review_run, take, toy_run)
+                     install_desk, needs_cyoda, proved, review_run, standing_run, take, toy_run)
 
 pytestmark = needs_cyoda
 
@@ -101,6 +101,24 @@ def test_units_settled_by_beats_in_cyoda_replay_through_the_file_ledger(svc_desk
     assert [(u["state"], u["reason"]) for u in svc_desk.ledger.query("Unit")] == [
         ("lapsed", "full"), ("withdrawn", "closing")]
     assert svc_desk.ledger.get("Run", run["run_id"])["stopped"] == "closing"
+    assert_replays_through_the_file_ledger(svc_desk, tmp_path)
+
+
+def test_a_standing_acceptance_and_a_publication_replay_through_the_file_ledger(svc_desk,
+                                                                               tmp_path):
+    run = standing_run(svc_desk)
+    first, checked = proved(svc_desk, run, "u-1",
+                            publish=[{"print": {"reference": None, "detail": "not yet"}}])
+    assert checked["state"] == "accepted" and checked["publication"]["reference"] is None
+    desk_says(svc_desk, publish=[{"print": {"reference": "https://example.invalid/pr/1",
+                                            "detail": "opened"}}])
+    svc_desk.publish_again(COORD, first)
+    proved(svc_desk, run, "u-2", publish=[{"print": {
+        "reference": None, "detail": "done elsewhere", "settled": "proved_elsewhere"}}])
+    assert [u["state"] for u in svc_desk.ledger.query("Unit")] == ["published", "withdrawn"]
+    assert svc_desk.ledger.get("Attempt", first)["publication"]["reference"] == \
+        "https://example.invalid/pr/1"
+    assert svc_desk.ledger.get("Decision", run["decision_id"])["standing_acceptance"] is True
     assert_replays_through_the_file_ledger(svc_desk, tmp_path)
 
 

@@ -174,7 +174,7 @@ class Session:
         with self._opening:
             service = self.project.open()
             if getattr(service.ledger, "halted", None):
-                self.project.close()
+                self._close_project()
                 service = self.project.open()
             if self._served is None:
                 self._served = inbox.announce(self.project.arf)
@@ -217,7 +217,7 @@ class Session:
                 if not (prepared and self.project.service is None and os.path.lexists(journal)):
                     raise
                 if _stopped(exc):
-                    self.project.close()
+                    self._close_project()
                 raise StoreUnavailable(
                     f"the removal of pack {prepared[-1].pack} stopped part way: {exc}. Nothing "
                     f"is lost: its journal ({journal}) holds the removal, and the next call "
@@ -259,7 +259,7 @@ class Session:
             if not _stopped(exc):
                 raise
             with self._opening:
-                self.project.close()
+                self._close_project()
             raise StoreStopped(
                 f"the ledger's store stopped answering during this call ({exc}), so this step "
                 "may or may not have been recorded. The ledger is closed, and the next call "
@@ -269,6 +269,15 @@ class Session:
             self._attach(session_id, result["run_id"] if name == "start_run"
                          else args["run_id"])
         return result
+
+    def _close_project(self) -> None:
+        """Close the project, closing its service first: a call or a beat
+        still under way on it then changes nothing once the project's lock is
+        let go. Call holding `_opening`."""
+        service = self.project.service
+        if service is not None:
+            service.close()
+        self.project.close()
 
     def close(self) -> None:
         """Stop the timer, record what the inbox still holds, close the
@@ -280,7 +289,7 @@ class Session:
         with self._opening:
             if self.project.service is not None:
                 inbox.drain(self.project, self.project.service, self.attached)
-            self.project.close()
+            self._close_project()
             if self._served is not None:
                 served, self._served = self._served, None
                 inbox.leave(self.project.arf, served)
