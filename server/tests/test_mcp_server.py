@@ -21,8 +21,8 @@ from arf.ledger import GuardError
 from arf.project import Project, StoreUnavailable
 from arf.tools import TOOLS
 
-from helpers import (MAIN, StdioServer, arf_mcp, decided, needs_cyoda, path_without_cyoda,
-                     stamp)
+from helpers import (MAIN, Clock, StdioServer, arf_mcp, decided, desk_beats, desk_says,
+                     install_desk, needs_cyoda, path_without_cyoda, stamp, unit, waited)
 
 pytestmark = pytest.mark.anyio
 
@@ -754,6 +754,72 @@ def test_a_record_that_does_not_reopen_after_a_removal_says_the_pack_was_removed
         assert status["open_runs"] == [] and status["packs"] == []
     finally:
         session.close()
+
+
+def holding_a_unit(session):
+    """A run of the desk pack holding unit u-1, taken through the session;
+    return the run's ID."""
+    run_id = session.call("start_run", {"pack": "desk-pack", "tier": "solid",
+                                        "mode": "autonomous", "decision": decided(),
+                                        "_actor": MAIN})["run_id"]
+    desk_says(session.project.service, next=[unit("u-1")])
+    session.call("next_unit", {"run_id": run_id, "_actor": MAIN})
+    return run_id
+
+
+def test_the_session_beats_while_it_lives_and_stops_when_it_closes(project, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    install_desk(project / "packs")
+    clock = Clock()
+    session = Session(Project(project, clock=clock), beat_every=0.01)
+    try:
+        holding_a_unit(session)
+        service = session.project.service
+        assert desk_beats(service) == []
+        clock.now += 300  # the desk pack's beat_interval_s
+        assert waited(lambda: desk_beats(service)), "the session's timer ran no beat"
+    finally:
+        session.close()
+    assert not session._beating.is_alive()
+    assert len(desk_beats(service)) == 1
+
+
+def test_the_timer_never_opens_the_project(project, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")
+    opened = []
+    real = Project.open
+
+    def opening(self):
+        opened.append(True)
+        return real(self)
+    monkeypatch.setattr(Project, "open", opening)
+    session = Session(Project(project), beat_every=0.01)
+    try:
+        time.sleep(0.1)
+        assert opened == [] and session.project.service is None
+    finally:
+        session.close()
+
+
+def test_the_timer_survives_a_reopened_record(project, monkeypatch):
+    """After a pack's removal the record is opened again on a new service:
+    the timer beats on that one, which beats at once the unit it has not
+    beaten."""
+    monkeypatch.setenv("ARF_STORE", "file")
+    install_desk(project / "packs")
+    session = Session(Project(project, clock=Clock()), beat_every=0.01)
+    try:
+        holding_a_unit(session)
+        before = session.project.service
+        ended_toy_run(session)
+        session.call("remove_pack", dict(REMOVE_TOY))
+        after = session.project.service
+        assert after is not before
+        assert waited(lambda: desk_beats(after)), "the timer did not beat on the reopened record"
+        assert session._beating.is_alive()
+    finally:
+        session.close()
+    assert not session._beating.is_alive()
 
 
 def test_help_starts_no_server(project):

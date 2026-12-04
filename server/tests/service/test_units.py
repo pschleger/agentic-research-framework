@@ -1,15 +1,16 @@
 """A run whose tier names a source takes its units one at a time from the
 pack's source, and each unit taken is an instance of the run."""
 import threading
-import time
 
 import pytest
 
 from arf import figures
 from arf.ledger import GuardError
+from arf.service import SERVICE
+from arf.units import DETAIL_LIMIT, QUOTED, TEXT_LIMIT, TEXT_VALUE_LIMIT
 
 from helpers import (CA1, COORD, OWNER, R1, W1, decided, desk_calls, desk_run, desk_says,
-                     frozen_run, take, unit)
+                     desk_workspace, frozen_run, take, unit, waited)
 
 
 def units(svc):
@@ -107,9 +108,10 @@ def test_a_parameter_the_pack_does_not_declare_is_refused(svc_desk, run):
 ])
 def test_a_source_that_prints_nonsense_records_nothing(svc_desk, run, answer, why):
     desk_says(svc_desk, next=[answer])
-    with pytest.raises(GuardError, match=why):
+    with pytest.raises(GuardError, match=why) as refused:
         svc_desk.next_unit(COORD, run["run_id"])
     assert units(svc_desk) == [] and commands(svc_desk) == ["next"]
+    assert QUOTED in str(refused.value)  # what the source wrote is marked as quoted
 
 
 def test_a_unit_whose_lease_is_not_well_formed_is_handed_back(svc_desk, run):
@@ -139,30 +141,29 @@ def test_a_unit_id_is_taken_once_in_a_run(svc_desk, run):
 
 
 def test_a_slow_source_does_not_hold_the_service(svc_desk, run):
-    desk_says(svc_desk, next=[{**unit("u-1"), "sleep": 3}])
+    """Other calls answer while the source has not: it waits for a file that
+    the test makes only once they have."""
+    desk_says(svc_desk, next=[{**unit("u-1"), "wait_for": "go"}])
     answers = []
     taking = threading.Thread(target=lambda: answers.append(
         svc_desk.next_unit(COORD, run["run_id"])))
     taking.start()
     try:
-        deadline = time.monotonic() + 10
-        while not desk_calls(svc_desk) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert desk_calls(svc_desk), "the source was not called"
-        started = time.monotonic()
+        assert waited(lambda: desk_calls(svc_desk)), "the source was not called"
         state = svc_desk.run_state(COORD, run["run_id"])
-        assert time.monotonic() - started < 1.5 and taking.is_alive()
-        assert state["unit"] is None
+        assert taking.is_alive() and state["unit"] is None
         with pytest.raises(GuardError, match="being taken"):
             svc_desk.next_unit(COORD, run["run_id"])
+        assert taking.is_alive()
     finally:
+        (desk_workspace(svc_desk) / "go").touch()
         taking.join(20)
     assert answers[0]["unit"]["id"] == "u-1" and len(units(svc_desk)) == 1
     assert commands(svc_desk) == ["next"]
 
 
 def test_a_run_ended_while_its_source_answers_hands_the_unit_back(svc_desk, run):
-    desk_says(svc_desk, next=[{**unit("u-1"), "sleep": 2}])
+    desk_says(svc_desk, next=[{**unit("u-1"), "wait_for": "go"}])
     errors = []
 
     def taking():
@@ -172,11 +173,12 @@ def test_a_run_ended_while_its_source_answers_hands_the_unit_back(svc_desk, run)
             errors.append(str(exc))
     thread = threading.Thread(target=taking)
     thread.start()
-    deadline = time.monotonic() + 10
-    while not desk_calls(svc_desk) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
-    thread.join(20)
+    try:
+        assert waited(lambda: desk_calls(svc_desk)), "the source was not called"
+        svc_desk.end_run(OWNER, run["run_id"], decided("end the run"))
+    finally:
+        (desk_workspace(svc_desk) / "go").touch()
+        thread.join(20)
     assert errors and "has ended" in errors[0] and "handed back" in errors[0]
     assert units(svc_desk) == [] and commands(svc_desk) == ["next", "release"]
 
@@ -283,6 +285,7 @@ def test_coverage_counts_units_taken(svc_desk, run):
     assert state["units"] == {"taken": 3, "verified": 1, "published": 0, "handed_back": 2,
                               "withdrawn": 0, "lapsed": 0}
     assert state["unit"]["id"] == "u-3"
+    svc_desk.release_unit(COORD, run["run_id"], "u-3", "other")
     record = svc_desk.ledger.get("Run", run["run_id"])
     pack = svc_desk.pack("desk-pack")
     best = figures.best(svc_desk.ledger, record, pack)
@@ -318,3 +321,125 @@ def test_an_ended_run_takes_no_unit(svc_desk, run):
     with pytest.raises(GuardError, match="has ended"):
         svc_desk.next_unit(COORD, run["run_id"])
     assert commands(svc_desk) == []
+
+
+def test_a_unit_that_cannot_be_recorded_is_handed_back(svc_desk, run, monkeypatch):
+    real = svc_desk.ledger.create
+
+    def fails(kind, fields, actor):
+        if kind == "Unit":
+            raise RuntimeError("the disk is full")
+        return real(kind, fields, actor)
+    monkeypatch.setattr(svc_desk.ledger, "create", fails)
+    desk_says(svc_desk, next=[unit("u-1")])
+    with pytest.raises(GuardError, match=r"u-1.*the disk is full.*handed back"):
+        svc_desk.next_unit(COORD, run["run_id"])
+    assert units(svc_desk) == []
+    assert desk_calls(svc_desk)[-1] == {"command": "release", "unit": "u-1", "reason": "other"}
+
+
+def test_a_release_that_cannot_be_recorded_names_the_unit(svc_desk, run, monkeypatch):
+    take(svc_desk, run, "u-1")
+    real = svc_desk.ledger.update
+
+    def fails(kind, entity_id, changes, actor):
+        if kind == "Unit":
+            raise RuntimeError("the disk is full")
+        return real(kind, entity_id, changes, actor)
+    monkeypatch.setattr(svc_desk.ledger, "update", fails)
+    with pytest.raises(GuardError, match=r"unit u-1 was handed back to the source.*"
+                                         r"could not be recorded.*the disk is full"):
+        svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+    assert commands(svc_desk) == ["next", "release"]
+
+
+def text_size(text):
+    return sum(len(key) + len(value) for key, value in text.items())
+
+
+def test_a_units_text_is_cut_to_its_bounds(svc_desk, run):
+    text = {"long": "x" * 30_000, "listed": ["y" * 30_000],
+            **{f"part {n}": "z" * 19_000 for n in range(6)}}
+    take(svc_desk, run, "u-1", text=text)
+    (record,) = units(svc_desk)
+    kept = record["text"]
+    assert all(isinstance(value, str) and len(value) <= TEXT_VALUE_LIMIT
+               for value in kept.values())
+    assert kept["long"].endswith("[cut]") and kept["long"].startswith("x" * 1000)
+    assert kept["listed"].endswith("[cut]") and kept["listed"].startswith('["yyy')
+    assert text_size(kept) <= TEXT_LIMIT and "[cut]" in kept
+    assert kept["part 0"] == "z" * 19_000
+    assert svc_desk.run_state(COORD, run["run_id"])["unit"]["text"]["text"] == kept
+
+
+def test_what_a_release_says_is_cut(svc_desk, run):
+    take(svc_desk, run, "u-1")
+    desk_says(svc_desk, release=[{"print": {"released": True, "detail": "d" * 5000}}])
+    handed = svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+    (record,) = units(svc_desk)
+    detail = record["release"]["detail"]
+    assert len(detail) <= DETAIL_LIMIT and detail.endswith("[cut]")
+    assert handed["detail"]["text"] == detail
+
+
+def test_a_unit_is_not_handed_back_while_an_attempt_works_it(svc_desk, run):
+    take(svc_desk, run, "u-1")
+    attempt = svc_desk.open_attempt(COORD, run["run_id"], "u-1", "direct", "Prove it.")
+    with pytest.raises(GuardError, match=f"attempt {attempt} on unit u-1 is open; close it"):
+        svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+    assert commands(svc_desk) == ["next"]
+    svc_desk.close_attempt(COORD, attempt, "closed", {"blocker_artifact": "a dead end"})
+    assert svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")["state"] == \
+        "handed_back"
+
+
+def test_no_attempt_is_opened_while_its_unit_is_being_handed_back(svc_desk, run):
+    take(svc_desk, run, "u-1")
+    desk_says(svc_desk, release=[{"print": {"released": True, "detail": "ok"},
+                                  "wait_for": "go"}])
+    releasing = threading.Thread(target=svc_desk.release_unit,
+                                 args=(COORD, run["run_id"], "u-1", "too_hard"))
+    releasing.start()
+    try:
+        assert waited(lambda: "release" in commands(svc_desk)), "the source was not called"
+        with pytest.raises(GuardError, match="unit u-1 is being handed back"):
+            svc_desk.open_attempt(COORD, run["run_id"], "u-1", "direct", "Prove it.")
+        assert releasing.is_alive()
+    finally:
+        (desk_workspace(svc_desk) / "go").touch()
+        releasing.join(20)
+    assert svc_desk.ledger.query("Attempt") == [] and units(svc_desk)[0]["state"] == "handed_back"
+
+
+def test_a_revision_is_not_assigned_while_another_attempt_works_the_unit(svc_desk, run):
+    take(svc_desk, run, "u-1")
+    first = svc_desk.open_attempt(COORD, run["run_id"], "u-1", "direct", "Prove it.")
+    svc_desk.my_brief(W1, first)
+    svc_desk.submit_candidate(W1, first, b"7", "seven", "cat candidate")
+    assert svc_desk.request_check(COORD, first)["state"] == "verified"
+    att = svc_desk.ledger.get("Attempt", first)
+    sha = svc_desk.ledger.put_artifact(b"trace")
+    defect = svc_desk.ledger.create("Defect", {
+        "attempt_id": first, "attempt_revision": att["revision"], "root_cause": "wrong",
+        "stage_caught": "review", "minimal_trace": sha,
+        "failing_candidate": svc_desk._candidate(att)["sha256"]}, SERVICE)
+    svc_desk.ledger.mark_reproduced(defect, SERVICE)
+    second = svc_desk.open_attempt(COORD, run["run_id"], "u-1", "other", "Prove it.")
+    with pytest.raises(GuardError, match=f"attempt {second} on unit u-1 is open; one attempt"):
+        svc_desk.assign_revision(COORD, first)
+    assert svc_desk.ledger.get("Attempt", first)["state"] == "verified"
+    svc_desk.close_attempt(COORD, second, "closed", {"blocker_artifact": "a dead end"})
+    svc_desk.assign_revision(COORD, first)
+    assert svc_desk.ledger.get("Attempt", first)["state"] == "open"
+
+
+def test_the_service_hands_back_with_the_last_reason_when_other_is_not_one(svc_desk,
+                                                                          packs_root):
+    manifest = packs_root / "desk-pack" / "pack.toml"
+    manifest.write_text(manifest.read_text().replace('reasons = ["too_hard", "other"]',
+                                                     'reasons = ["too_hard", "stale"]'))
+    run = desk_run(svc_desk, tier="solid")
+    desk_says(svc_desk, next=[unit("u-1", n="10 --flag")])
+    with pytest.raises(GuardError, match="handed back with reason 'stale'"):
+        svc_desk.next_unit(COORD, run["run_id"])
+    assert desk_calls(svc_desk)[-1] == {"command": "release", "unit": "u-1", "reason": "stale"}

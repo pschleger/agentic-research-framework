@@ -7,11 +7,11 @@ import pytest
 
 from arf.cyoda.ledger import CyodaLedger
 from arf.ledger import FileLedger
-from arf.ledger.eventstore import ChainError
+from arf.ledger.eventstore import ChainError, recorded_at
 from arf.ledger.interface import KINDS
 from arf.service import LedgerService
-from helpers import (COORD, OWNER, W1, decided, desk_run, desk_workspace, install_desk,
-                     needs_cyoda, review_run, take, toy_run)
+from helpers import (COORD, OWNER, W1, Clock, decided, desk_run, desk_says, desk_workspace,
+                     install_desk, needs_cyoda, review_run, take, toy_run)
 
 pytestmark = needs_cyoda
 
@@ -83,6 +83,24 @@ def test_units_in_cyoda_replay_through_the_file_ledger(svc_desk, tmp_path):
     svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
     take(svc_desk, run, "u-2")
     assert [u["state"] for u in svc_desk.ledger.query("Unit")] == ["handed_back", "held"]
+    assert_replays_through_the_file_ledger(svc_desk, tmp_path)
+
+
+def test_units_settled_by_beats_in_cyoda_replay_through_the_file_ledger(svc_desk, tmp_path):
+    clock = Clock()
+    svc_desk.clock = clock
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1", lease={"id": "l-1", "expires_at": recorded_at(clock.now + 100)})
+    desk_says(svc_desk, beat=[{"print": {"lease": "not_renewed", "reason": "full"}}])
+    clock.now += 300
+    svc_desk.beat_due()
+    take(svc_desk, run, "u-2")
+    desk_says(svc_desk, beat=[{"print": {"lease": "stop", "reason": "closing"}}])
+    clock.now += 300
+    svc_desk.beat_due()
+    assert [(u["state"], u["reason"]) for u in svc_desk.ledger.query("Unit")] == [
+        ("lapsed", "full"), ("withdrawn", "closing")]
+    assert svc_desk.ledger.get("Run", run["run_id"])["stopped"] == "closing"
     assert_replays_through_the_file_ledger(svc_desk, tmp_path)
 
 

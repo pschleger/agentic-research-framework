@@ -306,3 +306,19 @@ def test_a_settled_unit_does_not_change_state_again(ledgers):
     # A lapsed unit's verified result is still published.
     led.update("Unit", lapsed, {"state": "published"}, SERVICE)
     assert ledgers.reopen(led).get("Unit", lapsed)["state"] == "published"
+
+
+def test_only_the_service_says_a_run_was_told_to_stop_and_it_replays(ledgers):
+    led = ledgers.open()
+    _, run, _ = populate(led)
+    unit = led.create("Unit", unit_fields(run), SERVICE)
+    for actor in (OWNER, COORD, WORKER):
+        with pytest.raises(GuardError, match="Run.stopped"):
+            led.update("Run", run, {"stopped": "closing"}, actor)
+    led.update("Unit", unit, {"state": "withdrawn", "reason": "closing",
+                              "settled_at": "2027-01-15T08:30:00Z"}, SERVICE)
+    led.update("Run", run, {"stopped": "closing"}, SERVICE)
+    again = ledgers.reopen(led)
+    assert again.get("Run", run)["stopped"] == "closing"
+    assert again.get("Unit", unit)["state"] == "withdrawn"
+    assert again.export() == led.export()

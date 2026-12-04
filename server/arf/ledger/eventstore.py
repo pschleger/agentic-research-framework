@@ -47,6 +47,8 @@ UPDATABLE: dict[tuple[str, str], set[str]] = {
     ("Run", "covered"): {"human_owner"},
     ("Run", "instances"): {"human_owner"},
     ("Run", "hidden"): {"human_owner"},
+    # What a run's source said when it told the run to take no more units.
+    ("Run", "stopped"): {"service"},
     ("Attempt", "review_slots"): {"coordinator", "service"},
     ("Attempt", "claim"): {"worker"},
     ("Attempt", "notes"): {"worker"},

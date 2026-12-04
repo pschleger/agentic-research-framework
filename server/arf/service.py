@@ -145,8 +145,13 @@ class LedgerService:
         self.check_timeout = 600.0
         self._lock = threading.RLock()
         self._closed = False
-        # The runs whose source is being asked for a unit or told of a hand-back.
-        self._unit_calls: set[str] = set()
+        # The runs whose source is running a command, and what it is doing
+        # (see arf.units): one command at a time runs for a run.
+        self._unit_calls: dict[str, str] = {}
+        # When this service last beat each held unit (by record ID), and the
+        # lease's end the unit's last beat gave. Neither is recorded.
+        self._beaten: dict[str, float] = {}
+        self._lease_ends: dict[str, str] = {}
 
     # ---- closing ------------------------------------------------------
     @contextlib.contextmanager
@@ -172,6 +177,11 @@ class LedgerService:
 
     def _still_serving(self) -> None:
         _require(not self._closed, CLOSED)
+
+    def _forget(self, unit_record_id: str) -> None:
+        """Drop what this service keeps in memory of a unit that has settled."""
+        self._beaten.pop(unit_record_id, None)
+        self._lease_ends.pop(unit_record_id, None)
 
     # ---- lookups ------------------------------------------------------
     def pack(self, name: str) -> Pack:
@@ -520,9 +530,14 @@ class LedgerService:
     @tool("human_owner", changes="run_id")
     def end_run(self, actor: Actor, run_id: str, decision: dict) -> dict:
         """End a run. Its best verified score per instance, and the pack's
-        aggregate over them, are fixed from this point."""
+        aggregate over them, are fixed from this point. Refused while the run
+        holds a unit: it is handed back first."""
         _decision_given("end_run", decision)
         run = self._get("Run", run_id)
+        holding = units.held(self.ledger, run_id)
+        if holding is not None:
+            raise GuardError(f"run {run_id} holds unit {holding['unit']}; hand it back first "
+                             "(release_unit), then end the run")
         best = self._best(run)
         score, coverage = self._score(run, best), self._coverage(run, best)
         self.ledger.update("Run", run_id, {"state": "ended", "final_best": best,
@@ -574,14 +589,24 @@ class LedgerService:
                     for r in self.ledger.query("Run") if r["state"] == "open"]
 
     # ---- coordinator --------------------------------------------------
-    @tool("coordinator")
+    @tool("coordinator", waits=True)
     def run_state(self, actor: Actor, run_id: str) -> dict:
         """The run's targets and attempts, its best verified score per
         instance, the pack's aggregate over them, and how many of the tier's
         instances that covers: as fixed at its end, for a run that has ended.
         For a run whose tier takes its instances from the pack's source, also
-        the unit it holds (`unit`, None when it holds none) and how many units
-        it took and how they stand (`units`)."""
+        the unit it holds (`unit`, None when it holds none), how many units it
+        took and how they stand (`units`), and what its source said when it
+        told the run to stop (`stopped`, None until then). A unit this service
+        has not beaten is beaten first, outside the lock (see arf.units.reach)."""
+        try:
+            units.reach(self, run_id)
+        except GuardError:
+            pass  # a run that cannot be beaten is answered as it stands
+        with self._serving():
+            return self._run_state(run_id)
+
+    def _run_state(self, run_id: str) -> dict:
         run = self._get("Run", run_id)
         targets = [self.ledger.get("Target", run["scoring_target_id"])]
         targets += self.ledger.query("Target", run_id=run_id)
@@ -601,7 +626,7 @@ class LedgerService:
         if units.sourced(pack, run):
             holding = units.held(self.ledger, run_id)
             taken = {"unit": units.described(holding) if holding else None,
-                     "units": units.counts(self.ledger, run)}
+                     "units": units.counts(self.ledger, run), "stopped": run.get("stopped")}
         return {
             "run": run_id, "state": state, "mode": run["mode"], "budget": run["budget"],
             "targets": [{"id": t["id"], "role": t["role"], "version": t["version"],
@@ -675,16 +700,40 @@ class LedgerService:
         return attempt_id
 
     def _unit_takes_an_attempt(self, run_id: str, unit_id: str) -> None:
-        """Refuse an attempt on a unit the run no longer holds, or on which
-        another attempt is at work: one attempt at a time works a unit."""
+        """Refuse an attempt on a unit the run no longer holds, or is handing
+        back, or on which another attempt is at work: one attempt at a time
+        works a unit."""
         unit = units.unit_of(self.ledger, run_id, unit_id)
         _require(unit["state"] == "held",
-                 f"unit {unit_id} is {unit['state']}; an attempt is opened only on the unit the "
-                 "run holds")
+                 f"unit {unit_id} is {unit['state']}{self._settled_why(unit)}; an attempt is "
+                 "opened only on the unit the run holds")
+        _require(self._unit_calls.get(run_id) != units.HANDING_BACK,
+                 f"unit {unit_id} is being handed back; an attempt is opened only on the unit "
+                 "the run holds")
+        self._one_at_work(run_id, unit_id)
+
+    def _one_at_work(self, run_id: str, unit_id: str, attempt_id: str | None = None) -> None:
+        """Refuse a step that sets an attempt (other than `attempt_id`) to
+        work on a unit while another attempt is at work on it."""
         busy = units.at_work(self.ledger, run_id, unit_id)
-        if busy is not None:
+        if busy is not None and busy["id"] != attempt_id:
             raise GuardError(f"attempt {busy['id']} on unit {unit_id} is {busy['state']}; one "
                              "attempt at a time works a unit")
+
+    @staticmethod
+    def _settled_why(unit: dict[str, Any]) -> str:
+        """Why the source settled a unit, as a refusal gives it: empty for a
+        unit the source did not settle."""
+        if unit["state"] not in ("withdrawn", "lapsed"):
+            return ""
+        return f" (the source's reason, {units.quoted_in(unit['reason'])})"
+
+    def _not_withdrawn(self, att: dict[str, Any]) -> None:
+        """Refuse work on an attempt whose unit the source withdrew."""
+        found = self.ledger.query("Unit", run_id=att["run_id"], unit=att["instance"])
+        if found and found[0]["state"] == "withdrawn":
+            raise GuardError(f"unit {att['instance']} is withdrawn{self._settled_why(found[0])}; "
+                             f"attempt {att['id']} on it takes no candidate and no check")
 
     @tool("coordinator", changes="run_id")
     def open_branch_target(self, actor: Actor, run_id: str, statement: str, relation: str,
@@ -795,6 +844,8 @@ class LedgerService:
         failed check."""
         att = self._get("Attempt", attempt_id)
         if att["state"] in ("in_review", "verified"):
+            if self.ledger.query("Unit", run_id=att["run_id"], unit=att["instance"]):
+                self._one_at_work(att["run_id"], att["instance"], attempt_id)
             self.ledger.transition(attempt_id, "open", {}, SERVICE)
         self.ledger.release_attempt(attempt_id, actor)
 
@@ -843,6 +894,21 @@ class LedgerService:
             brief["source_text"] = units.quoted(unit["text"])
         return brief
 
+    def beat_due(self) -> None:
+        """Beat every unit an open run holds whose beat is due (see
+        arf.units.due), each outside the lock, and apply what its source says
+        (arf.units.beat). A project without a held unit costs one query. Not a
+        tool: the session's timer calls it."""
+        with self._serving():
+            holding = units.due(self)
+        for unit in holding:
+            try:
+                units.beat(self, unit)
+            except GuardError:
+                if self._closed:
+                    raise
+                # A unit whose pack copy cannot be used is left as it stands.
+
     def expire_due(self) -> list[str]:
         """Expire every open attempt whose time has passed; return their IDs.
         An expired attempt takes no candidate. Not a tool: the entry point that
@@ -860,6 +926,7 @@ class LedgerService:
     def submit_candidate(self, actor: Actor, attempt_id: str, data: bytes, claim: str,
                          replay_command: str, notes: str = "") -> dict:
         att = self._held_attempt(actor, attempt_id)
+        self._not_withdrawn(att)
         _require(att["state"] == "open",
                  f"attempt {attempt_id} is {att['state']}; only an open attempt takes a candidate")
         _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
@@ -1157,6 +1224,7 @@ class LedgerService:
     @tool("coordinator", changes="attempt_id")
     def request_check(self, actor: Actor, attempt_id: str) -> dict:
         att = self._get("Attempt", attempt_id)
+        self._not_withdrawn(att)
         _require(att["state"] in ("candidate", "in_review"),
                  f"attempt {attempt_id} is {att['state']}; a check needs a candidate "
                  "or an attempt in review")

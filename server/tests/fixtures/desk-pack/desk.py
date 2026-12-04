@@ -6,8 +6,9 @@ subcommand and its options. `next`, `beat`, `release` and `publish` answer from
 `script.json` in the workspace: an object whose key for each subcommand holds a
 list of answers, the first of which a call takes (and removes). An answer is
 an object with `print` (a JSON value to print, or a string printed as it is),
-and optionally `exit` (the exit code, 0 unless given) and `sleep` (seconds to
-wait first). With no answer left, `next` says no unit is available, `release`
+and optionally `exit` (the exit code, 0 unless given), `sleep` (seconds to
+wait first) and `wait_for` (the name of a file in the workspace to wait for
+first, for up to 30 seconds, so that a test decides when the call answers). With no answer left, `next` says no unit is available, `release`
 that the unit was released, `beat` that the lease holds, and `publish` that
 nothing was published.
 
@@ -47,6 +48,10 @@ def scripted(workspace, command):
     if path.exists():
         path.write_text(json.dumps(script))
     time.sleep(answer.get("sleep", 0))
+    if "wait_for" in answer:
+        deadline = time.monotonic() + 30
+        while not (workspace / answer["wait_for"]).exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
     printed = answer.get("print")
     if printed is not None:
         print(printed if isinstance(printed, str) else json.dumps(printed), end="")

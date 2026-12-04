@@ -194,13 +194,30 @@ def desk_calls(svc):
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
+def desk_beats(svc):
+    """The beats the stand-in source has had, oldest first."""
+    return [call for call in desk_calls(svc) if call["command"] == "beat"]
+
+
+def waited(condition, seconds=10.0):
+    """Whether `condition()` holds within `seconds`, asked every 10 ms."""
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
 def unit(unit_id="u-1", n="10", text=None, lease=True, revision=None, **more):
-    """An answer of the stand-in source's `next` that hands out a unit."""
+    """An answer of the stand-in source's `next` that hands out a unit. `lease`
+    is True for a lease that ends in 2030, False for none, or the lease itself."""
+    if lease is True:
+        lease = {"id": f"lease-{unit_id}", "expires_at": "2030-01-01T00:00:00Z"}
     return {"print": {"unit": {
         "id": unit_id, "params": {"n": n} if n is not None else {},
         "text": {"title": f"Unit {unit_id}"} if text is None else text,
-        "lease": {"id": f"lease-{unit_id}", "expires_at": "2030-01-01T00:00:00Z"} if lease
-        else None,
+        "lease": lease or None,
         "revision": revision, **more}}}
 
 

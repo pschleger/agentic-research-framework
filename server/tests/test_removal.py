@@ -433,6 +433,7 @@ def test_removing_a_pack_takes_its_units(svc_desk):
     take(svc_desk, run, "u-1")
     svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
     take(svc_desk, run, "u-2")
+    svc_desk.release_unit(COORD, run["run_id"], "u-2", "other")
     end(svc_desk, run["run_id"])
     taken = ids(svc_desk.ledger.query("Unit"))
     done = removal.prepare(svc_desk.ledger, svc_desk.project_dir, "desk-pack", [],
