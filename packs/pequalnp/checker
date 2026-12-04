@@ -9,8 +9,9 @@ unit's statement, as far as the owner's machine can tell. See SPEC.md,
 It prints one JSON object and exits 0 accepted, 1 unmet, 3 malformed, 5
 error. In order:
 
-1. The workspace is the clone at the unit's commit (HEAD); its git
-   configuration holds none of the entries refused_config names; no index
+1. The workspace is the clone at the unit's commit (HEAD); the clone's own
+   git configuration, and git's in any scope for hooks, holds none of the
+   entries refused_config names; no index
    entry is marked assume-unchanged or skip-worktree; its tracked files hold
    HEAD's bytes, compared without git's filters, but for F; nothing is
    untracked but F and `.pnp/`; the script's state file for the unit
@@ -205,26 +206,27 @@ def environment(opts):
 
 
 def refused_config(entries):
-    """The entries of git's configuration, outside the command's own (the
-    environment's), that could run a program, redirect a fetch or a push, hide
-    an edit, or change the commit's identity: `hook.*`, `filter.*`,
-    `core.sshCommand`, `core.hooksPath`, `http.*proxy`, `http.*sslVerify`,
-    `url.*.insteadOf`, `url.*.pushInsteadOf`, `remote.origin.pushurl`,
-    `remote.origin.push`, `author.*`, `committer.*`, and `include.*` or
-    `includeIf.*` in the clone's own configuration. Each as `key (scope)`."""
+    """The entries of git's configuration that could run a program, redirect a
+    fetch or a push, hide an edit, or change the commit's identity: a hook
+    (`hook.*`) in any scope but the command's own (the environment's); and in
+    the clone's own configuration (scopes local and worktree, with what they
+    include) `filter.*`, `core.sshCommand`, `core.hooksPath`, `http.*proxy`,
+    `http.*sslVerify`, `url.*.insteadOf`, `url.*.pushInsteadOf`,
+    `remote.origin.pushurl`, `remote.origin.push`, `author.*`, `committer.*`,
+    `include.*` and `includeIf.*`. The owner's global and system
+    configuration is theirs otherwise. Each as `key (scope)`."""
     found = []
     for scope, key in entries:
         k = key.lower()
         if scope == "command":
             continue
-        if (k.startswith(("hook.", "filter.", "author.", "committer."))
+        if k.startswith("hook.") or (scope in ("local", "worktree") and (
+                k.startswith(("filter.", "author.", "committer.", "include.", "includeif."))
                 or k in ("core.sshcommand", "core.hookspath", "remote.origin.pushurl",
                          "remote.origin.push")
                 or (k.startswith("http.") and (k.endswith("proxy") or k.endswith("sslverify")))
                 or (k.startswith("url.") and (k.endswith(".insteadof")
-                                              or k.endswith(".pushinsteadof")))
-                or (scope in ("local", "worktree")
-                    and k.startswith(("include.", "includeif.")))):
+                                              or k.endswith(".pushinsteadof"))))):
             found.append("%s (%s)" % (key, scope))
     return found
 

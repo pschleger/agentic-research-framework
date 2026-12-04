@@ -29,7 +29,8 @@ git's configuration through the environment (GIT_CONFIG): hooks read from
 credential helper `gh auth git-credential`, so that `gh`, `git` and the
 script act as the one account `gh` is signed in as. Configuration that could
 run a program, redirect a fetch or a push, hide an edit or change a commit's
-identity is refused before a pull request is prepared (refused_config).
+identity is refused before a unit is taken and before a pull request is
+prepared (refused_config).
 Nothing here changes any git or gh configuration.
 
 `beat` reads two pages of the desk itself (`desk_read`) to tell a unit
@@ -73,7 +74,7 @@ RELEASE_S = 60         # the script's release
 SUBMIT_S = 900         # the script's submit
 BUILD_MAX_S = 45 * 60  # the project's limit on a file, which bounds the script's check
 CHECK_MARGIN_S = 300   # the script's check besides the build
-GIT_CALLS_NEXT = 12
+GIT_CALLS_NEXT = 13
 GIT_CALLS_PUBLISH = 30
 STOP_WAIT_S = 3        # between SIGTERM and the kill of a program over its limit
 RESERVE_S = 30         # the end of each budget, kept for bringing the workspace back to main
@@ -337,13 +338,17 @@ def differing(ws, env):
 
 
 def refused_config(ws, env):
-    """The entries of git's effective configuration in the clone, outside the
-    environment's own, that could run a program, redirect a fetch or a push,
-    hide an edit, or change a commit's identity: `hook.*`, `filter.*`,
-    `core.sshCommand`, `core.hooksPath`, `http.*proxy`, `http.*sslVerify`,
-    `url.*.insteadOf`, `url.*.pushInsteadOf`, `remote.origin.pushurl`,
-    `remote.origin.push`, `author.*`, `committer.*`, and `include.*` or
-    `includeIf.*` in the clone's own configuration. Each as `key (scope)`."""
+    """The entries of git's configuration in the clone that could run a
+    program, redirect a fetch or a push, hide an edit, or change a commit's
+    identity: a hook (`hook.*`) in any scope but the environment's own; and in
+    the clone's own configuration (scopes local and worktree, with what they
+    include) `filter.*`, `core.sshCommand`, `core.hooksPath`, `http.*proxy`,
+    `http.*sslVerify`, `url.*.insteadOf`, `url.*.pushInsteadOf`,
+    `remote.origin.pushurl`, `remote.origin.push`, `author.*`, `committer.*`,
+    `include.*` and `includeIf.*`. The owner's global and system
+    configuration is theirs otherwise: a rewrite there of where git pushes
+    shows in `git remote get-url --push origin`, which account() compares
+    with the fork. Each as `key (scope)`."""
     fields = out_of(git(ws, env, "config", "--list", "--show-scope", "-z"),
                     "config --list").split("\0")
     found = []
@@ -352,16 +357,19 @@ def refused_config(ws, env):
         k = key.lower()
         if scope == "command":
             continue
-        if (k.startswith(("hook.", "filter.", "author.", "committer."))
+        if k.startswith("hook.") or (scope in ("local", "worktree") and (
+                k.startswith(("filter.", "author.", "committer.", "include.", "includeif."))
                 or k in ("core.sshcommand", "core.hookspath", "remote.origin.pushurl",
                          "remote.origin.push")
                 or (k.startswith("http.") and (k.endswith("proxy") or k.endswith("sslverify")))
                 or (k.startswith("url.") and (k.endswith(".insteadof")
-                                              or k.endswith(".pushinsteadof")))
-                or (scope in ("local", "worktree")
-                    and k.startswith(("include.", "includeif.")))):
+                                              or k.endswith(".pushinsteadof"))))):
             found.append("%s (%s)" % (clean(key, 200), scope))
     return found
+
+
+REFUSED_WHY = ("which could run a program, redirect a fetch or a push, hide an edit or change a "
+               "commit's identity; remove it (git config --unset <key>, in the scope named)")
 
 
 def branch(ws, env):
@@ -550,10 +558,8 @@ def account(ws, env, login, answer, problems):
     except Problem as exc:
         refused = [str(exc)]
     if refused:
-        problems.append("git's configuration for the clone holds %s, which could run a program, "
-                        "redirect a fetch or a push, hide an edit or change a commit's identity; "
-                        "remove it (git config --unset <key>, in the scope named)"
-                        % ", ".join(refused[:20]))
+        problems.append("git's configuration for the clone holds %s, %s"
+                        % (", ".join(refused[:20]), REFUSED_WHY))
     try:
         owner, name, url = origin_of(ws, env)
         answer["origin"] = "%s/%s" % (owner, name)
@@ -731,6 +737,10 @@ def unrecorded(last):
 def next_(ws, level):
     env = environment(ws)
     clone(ws, env)
+    refused = refused_config(ws, env)
+    if refused:
+        raise Problem("git's configuration for the clone holds %s, %s; nothing was taken"
+                      % (", ".join(refused[:20]), REFUSED_WHY))
     moved = set_aside(ws, env)
     dirty = [path for path in differing(ws, env) if not path.startswith(".pnp/")]
     if dirty:

@@ -1125,10 +1125,50 @@ def test_the_checker_refuses_git_configuration_that_redirects_or_hides(world, ke
     assert code == 5 and key.lower().split(".")[0] in answer["reason"].lower(), answer
 
 
+def test_the_owners_own_configuration_is_theirs(world):
+    unit = take(world)
+    world.git("config", "--global", "filter.lfs.clean", "git-lfs clean -- %f")
+    world.git("config", "--global", "url.https://example.invalid/.insteadOf",
+              "https://nowhere.invalid/")
+    code, answer = check(world, unit, proof())
+    assert code == 0 and answer["verdict"] == "accepted", answer
+    code, answer = publish(world, proof())
+    assert code == 0 and answer["reference"] == PULL_1, answer
+
+
+def test_a_hook_in_the_owners_configuration_is_refused(world):
+    unit = take(world)
+    world.git("config", "--global", "hook.audit.event", "pre-push")
+    world.git("config", "--global", "hook.audit.command", "true")
+    code, answer = check(world, unit, proof())
+    assert code == 5 and "hook.audit" in answer["reason"], answer
+    code, answer = publish(world, proof())
+    assert code == 1 and "hook.audit" in answer["detail"] and world.prs() == [], answer
+
+
+def test_a_global_rewrite_of_the_push_address_is_refused(world):
+    take(world)
+    world.git("config", "--global", "url.https://github.com/someone-else/.pushInsteadOf",
+              f"https://github.com/{LOGIN}/")
+    code, answer = publish(world, proof())
+    assert code == 1 and "someone-else" in answer["detail"], answer
+    assert world.prs() == [] and world.script_calls("submit") == []
+
+
+@pytest.mark.parametrize("key,value", [("filter.hide.clean", "cat"),
+                                       ("url./tmp/elsewhere.insteadOf", "https://github.com/")])
+def test_next_refuses_git_configuration_that_redirects_or_hides(world, key, value):
+    world.git("config", "--local", key, value)
+    world.desk(next=[gap()])
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 1 and key.split(".")[0] in answer["problem"], answer
+    assert world.script_calls("next") == []
+
+
 def test_a_clean_filter_cannot_hide_an_edit_from_next(world):
     original = (world.ws / "lean" / "lakefile.lean").read_bytes()
     (world.root / "original").write_bytes(original)
-    world.git("config", "--local", "filter.hide.clean", f"cat {world.root / 'original'}")
+    world.git("config", "--global", "filter.hide.clean", f"cat {world.root / 'original'}")
     (world.ws / ".git" / "info" / "attributes").write_text("lean/lakefile.lean filter=hide\n")
     changed = bytes(c if c == 10 else 120 for c in original)  # x for each byte, the same size
     (world.ws / "lean" / "lakefile.lean").write_bytes(changed)
