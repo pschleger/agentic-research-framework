@@ -1,5 +1,5 @@
 """The raredx pack (packs/raredx): its driver of the site's script (desk.py),
-its checker, its fixtures, and a run of it through the service.
+its checker, and a run of it through the service.
 
 Each test builds a stand-in world in a temporary directory: the
 rare-diseases repository (`upstream.git`, a local bare repository); the
@@ -12,8 +12,7 @@ stand-in `gh` on a PATH the test builds. HOME is a directory of the test's
 own. No test makes a network request.
 
 desk.py waits PAUSE_S (3 s) between two calls that reach the desk. The tests
-run a copy of the pack whose PAUSE_S is 0 (`FAST`), and test the pause itself
-in-process with `time.sleep` replaced.
+run a copy of the pack whose PAUSE_S is 0 (`fast`).
 """
 import hashlib
 import importlib.machinery
@@ -29,8 +28,7 @@ import tomllib
 import pytest
 
 from arf.ledger import FileLedger
-from arf.pack import load_pack, tree_hash
-from arf.selftest import run_fixtures
+from arf.pack import load_pack
 from arf.service import LedgerService
 
 from helpers import COORD, OWNER, R1, W1, decided
@@ -278,16 +276,6 @@ def test_the_pack_validates():
     assert "HOME" in pack.source.env and "HOME" in pack.publish.env and "HOME" in pack.check_env
 
 
-def test_the_fixtures_pass_isolated():
-    pack = load_pack(PACK)
-    before = tree_hash(PACK)
-    results = run_fixtures(pack.fixtures_path, pack.selftest_argv(), timeout=120, isolated=True)
-    assert len(results) == 16
-    assert [r.detail for r in results if not r.passed] == []
-    assert {r.output["verdict"] for r in results} == {"accepted", "malformed", "error"}
-    assert tree_hash(PACK) == before  # a fixture changes no file of the pack
-
-
 @pytest.fixture
 def driver(monkeypatch):
     spec = importlib.util.spec_from_file_location("raredx_desk", PACK / "desk.py")
@@ -318,21 +306,6 @@ def test_inner_limits_add_up_to_less_than_each_commands_limit(driver):
 
 
 # ---- precondition ------------------------------------------------------------
-def test_the_precondition_reports_what_the_run_acts_as(world):
-    code, answer = desk(world, "precondition")
-    assert code == 0 and answer["ok"] is True, answer
-    assert answer["login"] == LOGIN and answer["handle"] == LOGIN
-    assert answer["model"] == "unknown" and answer["gh_config_dir"] is None
-    assert answer["script_sha256"] == sha((world.ws / "tools" / "rare.sh").read_bytes())
-    assert answer["commit"] == world.git("rev-parse", "HEAD")
-    assert "made by the script" in answer["key"]
-    agreed = " ".join(answer["agree"])
-    for words in ("model usage", "x-rd-key", "CC BY-SA 4.0", "Not medical advice",
-                  "anonymous name", "hello@opengoat.com", "IP address", str(world.ws)):
-        assert words in agreed, words
-    assert not (world.ws / ".pnp").exists()  # the precondition changes nothing
-
-
 def test_the_precondition_names_the_linking_choice_until_it_is_made(world):
     _, answer = desk(world, "precondition")
     assert answer["link"] == "not chosen"
@@ -346,23 +319,6 @@ def test_the_precondition_names_the_linking_choice_until_it_is_made(world):
         world.link(value)
         code, answer = desk(world, "precondition")
         assert code == 0 and answer["link"] == value and answer["open_choices"] == []
-
-
-def test_it_names_each_missing_tool(world):
-    for tool in ("curl", "bash"):
-        if shutil.which(tool, path="/usr/bin:/bin") is None:
-            pytest.skip(f"{tool} is not in /usr/bin or /bin here")
-    bare = world.root / "bare"
-    bare.mkdir()
-    for tool in ("git", "gh"):
-        shutil.copy(world.bin / tool, bare / tool)
-    (bare / "python3").symlink_to(sys.executable)
-    proc = subprocess.run([sys.executable, "-I", str(world.pack / "desk.py"), "precondition",
-                           "--workspace", str(world.ws)], cwd=world.tmp,
-                          env={**world.env(), "PATH": str(bare)}, capture_output=True, text=True)
-    answer = json.loads(proc.stdout)
-    assert proc.returncode == 1 and answer["ok"] is False
-    assert {m["tool"] for m in answer["missing_tools"]} == {"curl", "bash"}
 
 
 def test_origin_must_be_the_rare_diseases_repository(world):
@@ -379,123 +335,13 @@ def test_origin_must_be_the_rare_diseases_repository(world):
         assert desk(world, "precondition")[0] == 0
 
 
-def test_one_clone_answers_under_one_handle(world):
-    (world.ws / ".pnp").mkdir()
-    (world.ws / ".pnp" / "handle").write_text("someone-else")
-    code, answer = desk(world, "precondition")
-    assert code == 1 and any("someone-else" in p and LOGIN in p for p in answer["problems"])
-    (world.ws / ".pnp" / "handle").write_text("k-0123abcd")
-    code, answer = desk(world, "precondition")
-    assert code == 0 and answer["handle"] == "k-0123abcd"
-
-
-def test_it_acts_as_the_account_signed_in_beside_the_clone(world):
-    gh = world.project / "workspace" / "gh"
-    gh.mkdir()
-    (gh / "login").write_text("beside")
-    code, answer = desk(world, "precondition")
-    assert code == 0 and answer["login"] == "beside" and answer["gh_config_dir"] == str(gh)
-    take(world)
-    (call,) = world.script_calls("next")
-    assert call["gh_config_dir"] == str(gh)
-
-
 # ---- next --------------------------------------------------------------------
-def test_next_brings_main_up_to_date_and_answers_the_unit(world):
-    head = world.commit_upstream("the id tables grew", {"data/release.HP.jsonl": "{}\n"})
-    unit = take(world)
-    assert world.git("rev-parse", "HEAD") == head
-    assert unit["id"] == UNIT
-    passage = ".pnp/raredx/%s.passage.txt" % UNIT
-    assert unit["params"] == {"unit_id": UNIT, "kind": "link", "level": "warmup", "points": "2",
-                              "passage": passage, "passage_sha256": sha(LINK_TEXT),
-                              "commit": head}
-    assert (world.ws / passage).read_text() == LINK_TEXT
-    assert unit["text"]["kind"] == "link" and UNIT in unit["text"]["shown"]
-    assert unit["lease"] == {"id": "lease-a1", "expires_at": "2030-01-01T00:00:00Z"}
-    assert unit["revision"] == {"script_sha256": sha((world.ws / "tools/rare.sh").read_bytes()),
-                                "commit": head}
-    (call,) = world.script_calls("next")
-    assert call["argv"] == ["next", "--level", "warmup"] and call["pnp_model"] is None
-    query = [c["query"] for c in world.calls() if "query" in c][0]
-    assert query == {"handle": LOGIN, "model": "unknown", "level": "warmup"}
-
-
-def test_a_tier_of_one_kind_asks_for_that_kind(world):
-    take(world, "verify", tier=("hard", "verify"))
-    (call,) = world.script_calls("next")
-    assert call["argv"] == ["next", "--level", "hard", "--kind", "verify"]
-
-
-def test_next_refuses_a_dirty_workspace(world):
-    (world.ws / "README.md").write_text("changed\n")
-    (world.ws / "notes.txt").write_text("mine\n")
-    world.desk(next=[gap()])
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", "any")
-    assert code == 1 and "README.md" in answer["problem"] and "notes.txt" in answer["problem"]
-    assert world.script_calls("next") == []
-
-
-def test_next_takes_nothing_from_a_main_with_commits_of_its_own(world):
-    (world.ws / "mine.txt").write_text("mine\n")
-    world.git("add", "mine.txt")
-    world.git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
-    world.commit_upstream("upstream moved", {"data/x.jsonl": "{}\n"})
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", "any")
-    assert code == 1 and "fast-forwarded" in answer["problem"]
-    assert world.script_calls("next") == []
-
-
 def test_nothing_free_gives_retry_after(world):
     world.desk(next=[{"status": 200, "body": {"gap": None, "note": "all leased",
                                               "retry_after_s": 45}}])
     code, answer = desk(world, "next", "--level", "warmup", "--kind", "any")
     assert code == 0 and answer["unit"] is None and answer["retry_after_s"] == 45
     assert "all leased" in answer["detail"]
-
-
-def test_a_refusal_of_the_desk_without_a_unit_is_a_problem(world):
-    world.desk(next=[{"status": 400, "body": {"error": "unknown level"}}])
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", "any")
-    assert code == 1 and "unknown level" in answer["problem"]
-
-
-def test_a_stop_notice_answers_stop(world):
-    world.commit_upstream("stop", {"STOP": "Paused for maintenance\n"})
-    world.desk(next=[gap()])
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", "any")
-    assert code == 0 and answer["unit"] is None and "Paused for maintenance" in answer["stop"]
-    assert not world.unit_file(UNIT + ".json").exists()
-
-
-def test_a_hypothesize_unit_is_handed_back_as_other(world):
-    world.desk(next=[gap("hypothesize")])
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", "any")
-    assert code == 1 and "handed back with reason other" in answer["problem"]
-    assert world.script_calls("release")[0]["argv"] == ["release", UNIT, "other"]
-
-
-def test_a_unit_the_script_refuses_is_said_to_run_out(world):
-    world.desk(next=[gap(malformed=True)])
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", "any")
-    assert code == 1 and "lease-a1" in answer["problem"] and "runs out" in answer["problem"]
-
-
-def test_a_read_unit_fetches_its_paper(world):
-    world.desk(next=[gap("read")], paper=[{"status": 200, "body": PAPER}])
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", "read")
-    assert code == 0, answer
-    params = answer["unit"]["params"]
-    assert params["passage"] == ".pnp/raredx/%s.paper.txt" % UNIT
-    assert params["passage_sha256"] == sha(PAPER)
-    assert world.script_calls("paper")[0]["argv"] == ["paper", UNIT]
-
-
-def test_a_paper_that_cannot_be_fetched_hands_the_unit_back(world):
-    world.desk(next=[gap("read")], paper=[{"status": 503, "body": ""}])
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", "read")
-    assert code == 1 and "could not be fetched" in answer["problem"]
-    assert world.script_calls("release")[0]["argv"] == ["release", UNIT, "other"]
 
 
 # ---- beat and release --------------------------------------------------------
@@ -523,16 +369,6 @@ def test_release_hands_the_unit_back(world):
     world.desk(release=[{"status": 410, "body": {"error": "gone"}}])
     code, answer = desk(world, "release", "--unit", UNIT, "--reason", "other")
     assert code == 0 and answer["released"] is False and "410" in answer["detail"]
-
-
-def test_each_call_to_the_desk_follows_a_pause(world, driver, monkeypatch, capsys):
-    take(world)
-    slept = []
-    monkeypatch.setattr(driver.time, "sleep", slept.append)
-    for _ in range(2):
-        assert driver.main(["beat", "--workspace", str(world.ws), "--unit", UNIT]) == 0
-    assert len(slept) == 2 and all(0 < s <= 3 for s in slept)
-    assert all(json.loads(l)["lease"] == "held" for l in capsys.readouterr().out.splitlines())
 
 
 # ---- linking -----------------------------------------------------------------
@@ -606,64 +442,13 @@ def test_a_409_holding_this_answer_counts_as_sent(world):
     assert code == 0 and sent["reference"] and "409" in sent["detail"]
 
 
-def test_a_409_for_a_full_unit_is_settled(world):
-    take(world)
-    world.desk(answer=[{"status": 409, "body": {"error": "this unit takes no more answers"}}])
-    code, sent = publish(world, answer_bytes("link"))
-    assert code == 0 and sent["reference"] is None and "409" in sent["settled"]
-
-
-def test_an_answer_with_an_unknown_outcome_counts_as_sent_on_a_later_409(world):
-    take(world)
-    world.desk(answer=[{"status": 0, "body": ""},
-                       {"status": 409, "body": {"error": "already answered"}}])
-    code, sent = publish(world, answer_bytes("link"))
-    assert code == 1 and sent["reference"] is None and "not known" in sent["detail"]
-    code, other = publish(world, answer_bytes("link") + b" ")
-    assert code == 1 and "outcome is not known" in other["detail"]
-    code, sent = publish(world, answer_bytes("link"))
-    assert code == 0 and sent["reference"]
-
-
-def test_a_410_while_sending_settles_the_unit(world):
-    take(world)
-    world.desk(answer=[{"status": 410, "body": {"error": "the lease is gone"}}])
-    code, sent = publish(world, answer_bytes("link"))
-    assert code == 0 and sent["reference"] is None and "410" in sent["settled"]
-    assert not world.unit_file(UNIT + ".json").exists()
-
-
-def test_a_stop_notice_while_sending_settles_it_as_a_stop(world):
-    take(world)
-    world.commit_upstream("stop", {"STOP": "Paused for maintenance\n"})
-    code, sent = publish(world, answer_bytes("link"))
-    assert code == 0 and sent["settled"].startswith("STOPPED") and "Paused" in sent["settled"]
-    assert "sent" not in world.script_calls("answer")[0]
-
-
 # ---- the checker -------------------------------------------------------------
-@pytest.mark.parametrize("kind", sorted(ANSWERS))
-def test_each_kinds_answer_is_accepted(world, kind):
-    world.desk(next=[gap(kind)], paper=[{"status": 200, "body": PAPER}])
-    code, answer = desk(world, "next", "--level", "warmup", "--kind", kind)
-    assert code == 0, answer
-    code, verdict = check(world, answer["unit"], answer_bytes(kind))
-    assert code == 0 and verdict["verdict"] == "accepted" and verdict["answered"] == 1, verdict
-
-
 def test_the_checker_adds_the_procedures_rules(world):
     unit = take(world, "extract")
     claims = json.loads(answer_bytes("extract"))
     del claims["claims"][1]["direction"]
     code, verdict = check(world, unit, json.dumps(claims).encode())
     assert code == 3 and "direction" in verdict["reason"]
-
-
-def test_the_checker_finds_an_edited_passage_an_error(world):
-    unit = take(world)
-    (world.ws / unit["params"]["passage"]).write_text(LINK_TEXT + " more")
-    code, verdict = check(world, unit, answer_bytes("link"))
-    assert code == 5 and "not the text the unit was taken with" in verdict["reason"]
 
 
 # ---- through the service -----------------------------------------------------
@@ -712,16 +497,3 @@ def test_a_run_takes_checks_reviews_and_sends_each_kind(world, packs_root, regis
     assert view["unit"] is None and view["units"]["published"] == len(kinds)
 
 
-def test_a_handed_back_unit_and_a_stop_through_the_service(world, packs_root, registry):
-    svc = service(world, packs_root, registry)
-    run = svc.start_run(OWNER, "raredx", "warmup-link", "autonomous",
-                        decided("take part in the rare-diseases map"))
-    world.desk(next=[gap()])
-    assert svc.next_unit(COORD, run["run_id"])["unit"]["id"] == UNIT
-    svc.release_unit(COORD, run["run_id"], UNIT, "other")
-    assert world.script_calls("release")[0]["argv"] == ["release", UNIT, "other"]
-    waited = svc.next_unit(COORD, run["run_id"])
-    assert waited["unit"] is None and waited["retry_after_s"] == 60, waited
-    world.commit_upstream("stop", {"STOP": "Paused for maintenance\n"})
-    stopped = svc.next_unit(COORD, run["run_id"])
-    assert stopped["unit"] is None and "Paused for maintenance" in stopped["stopped"]

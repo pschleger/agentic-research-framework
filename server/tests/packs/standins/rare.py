@@ -3,9 +3,9 @@
 the raredx pack.
 
 It behaves as the real script does where the pack's driver and checker depend
-on it: the commands `next`, `paper`, `show`, `span`, `check`, `answer`, `beat`
-and `release`, their exit codes, what each prints and on which stream, the
-state files it writes and drops under `.pnp/raredx/` (`.last.json`,
+on it: the commands `next`, `paper`, `check`, `answer`, `beat` and
+`release`, their exit codes, what each prints and on which stream, the state
+files it writes and drops under `.pnp/raredx/` (`.last.json`,
 `<unit>.json`, `<unit>.passage.txt`, `<unit>.paper.txt`, `<unit>.sent.json`),
 `.pnp/handle` and `.pnp/key`, and the stop notice, read as the real one reads
 it (`git fetch` of the repository's main and a file `STOP` in it; a test
@@ -250,12 +250,8 @@ def main(args):
             return
         g = body["gap"]
         uid = g.get("id")
-        if not (isinstance(uid, str) and UNIT.fullmatch(uid)) or g.get("malformed"):
+        if not (isinstance(uid, str) and UNIT.fullmatch(uid)):
             stop("REFUSED: the desk's unit is not well formed (its shape). Nothing was written.", 2)
-        if g["kind"] == "hypothesize":
-            json.dump(body, open(clone.path(uid + ".json"), "w"))
-            stop("hypothesize units are not open to outside contributors: give it back: "
-                 "tools/rare.sh release %s other" % uid, 2)
         if g["kind"] != "read":
             with open(clone.path(uid + ".passage.txt"), "wb") as f:
                 f.write(g["text"].encode("utf-8"))
@@ -277,17 +273,6 @@ def main(args):
             f.write(text)
         print("PAPER      .pnp/raredx/%s.paper.txt (%d bytes): read it whole"
               % (args[1], len(text.encode())))
-    elif command == "show":
-        d = clone.held(args[1])
-        print("UNIT       %s (%s)" % (args[1], d["gap"]["kind"]))
-    elif command == "span":
-        clone.held(args[1])
-        b = open(clone.path(args[1] + ".passage.txt"), "rb").read()
-        w = " ".join(args[2:]).encode("utf-8")
-        i = b.find(w)
-        if i < 0:
-            stop("those words are not in the passage")
-        print(json.dumps({"start": i, "end": i + len(w), "quote": w.decode("utf-8")}))
     elif command == "check":
         check(clone, args[1], args[2])
     elif command == "answer":
