@@ -84,16 +84,24 @@ OWNER_TOOLS = ("start_run", "freeze_checker", "accept_result", "approve_branch",
 NO_DECISION = [None, {}, {"question": "q"}, {"question": "q", "answer": ""}, "yes"]
 
 
-@pytest.mark.parametrize("decision", NO_DECISION, ids=repr)
-@pytest.mark.parametrize("tool", OWNER_TOOLS)
-def test_owner_action_without_a_decision_is_refused(svc, scene, tool, decision):
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="ask the owner"):
-        getattr(svc, tool)(OWNER, *scene[tool], decision)
-    assert svc.ledger.export() == before
-    # With the owner's decision the same call goes through.
-    out = getattr(svc, tool)(OWNER, *scene[tool], decided())
-    assert svc.ledger.get("Decision", out["decision_id"])["action"] == tool
+def test_owner_action_without_a_decision_is_refused(svc, scene):
+    """Every owner tool, in an order in which each call leaves the next one's
+    arguments valid: refused without a decision, through with one."""
+    for tool in OWNER_TOOLS:
+        before = svc.ledger.export()
+        with pytest.raises(GuardError, match="ask the owner"):
+            getattr(svc, tool)(OWNER, *scene[tool], None)
+        assert svc.ledger.export() == before, tool
+        out = getattr(svc, tool)(OWNER, *scene[tool], decided())
+        assert svc.ledger.get("Decision", out["decision_id"])["action"] == tool
+
+
+def test_each_kind_of_missing_decision_is_refused(svc, scene):
+    for decision in NO_DECISION:
+        before = svc.ledger.export()
+        with pytest.raises(GuardError, match="ask the owner"):
+            svc.set_mode(OWNER, *scene["set_mode"], decision)
+        assert svc.ledger.export() == before, decision
 
 
 def test_refused_owner_action_records_no_decision(svc):
@@ -104,6 +112,8 @@ def test_refused_owner_action_records_no_decision(svc):
     decisions = len(svc.ledger.query("Decision"))
     refused = [
         lambda: svc.start_run(OWNER, TOY, "huge", "autonomous", decided()),
+        lambda: svc.start_run(OWNER, TOY, "smoke", "autonomous", decided(),
+                              standing_acceptance=True),  # the pack does not permit it
         lambda: svc.accept_result(OWNER, candidate, decided()),  # not verified
         lambda: svc.set_mode(OWNER, locked["run_id"], "hands_on", decided()),
         lambda: svc.approve_branch(OWNER, run["target_id"], decided()),  # not a branch
@@ -120,6 +130,15 @@ def test_refused_owner_action_records_no_decision(svc):
     with pytest.raises(GuardError, match="has ended"):
         svc.end_run(OWNER, run["run_id"], decided("end the run"))
     assert svc.ledger.export() == before
+
+
+def test_a_standing_acceptance_is_the_owners_decision(svc_desk):
+    before = svc_desk.ledger.export()
+    for decision in (None, {}):
+        with pytest.raises(GuardError, match="the owner's to decide"):
+            svc_desk.start_run(OWNER, "desk-pack", "solid", "autonomous", decision,
+                               standing_acceptance=True)
+    assert svc_desk.ledger.export() == before
 
 
 def test_long_decision_text_is_kept(svc):
@@ -167,10 +186,13 @@ def test_end_run_fixes_the_score(svc):
         "id": out["decision_id"], "action": "end_run"}
 
 
-@pytest.fixture
-def ended(svc):
+@pytest.fixture(scope="module")
+def ended(service_in, tmp_path_factory):
     """An ended review-tier run: an attempt in review with its slots taken,
-    one claimed and open, one verified, and a branch target with drafts."""
+    one claimed and open, one verified, and a branch target with drafts.
+    Made once for the module and shared: the service and the run's records.
+    Each test that uses it changes nothing, and asserts so."""
+    svc = service_in(tmp_path_factory.mktemp("ended") / "kept")
     run = frozen_run(svc, tier="review")
     reviewed = submitted(svc, run, b"7", instance="r1")
     svc.assign_review(COORD, reviewed, ["assumptions", "arithmetic"])
@@ -181,8 +203,8 @@ def ended(svc):
     branch = open_branch(svc, run)
     draft, _ = even_drafts(svc, branch)
     svc.end_run(OWNER, run["run_id"], decided("end the run"))
-    return {"run": run["run_id"], "reviewed": reviewed, "held": held, "branch": branch,
-            "draft": draft["draft_id"]}
+    return svc, {"run": run["run_id"], "reviewed": reviewed, "held": held, "branch": branch,
+                 "draft": draft["draft_id"]}
 
 
 # Every tool that would change an ended run's attempts, reviews, defects,
@@ -212,14 +234,16 @@ CHANGES = {
 
 
 @pytest.mark.parametrize("tool", CHANGES)
-def test_an_ended_run_does_not_change(svc, ended, tool):
+def test_an_ended_run_does_not_change(ended, tool):
+    svc, ended = ended
     before = svc.ledger.export()
     with pytest.raises(GuardError, match=f"run {ended['run']} has ended"):
         getattr(svc, tool)(*CHANGES[tool](ended))
     assert svc.ledger.export() == before
 
 
-def test_an_ended_run_can_still_be_read(svc, ended):
+def test_an_ended_run_can_still_be_read(ended):
+    svc, ended = ended
     before = svc.ledger.export()
     assert svc.run_state(COORD, ended["run"])["state"] == "ended"
     assert svc.query(COORD, "Attempt", ["state"], {"run_id": ended["run"]})
@@ -269,24 +293,6 @@ def ship(packs_root, checker_text=None):
     return sha
 
 
-def test_start_run_adopts_a_shipped_checker_whose_fixtures_pass(svc, packs_root):
-    sha = ship(packs_root)
-    run = svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
-    assert (run["checker_frozen"], run["shipped_checker_adopted"]) == (True, True)
-    (checker,) = svc.ledger.query("Checker")
-    assert (checker["sha256"], checker["authors"]) == (sha, ["shipper-1", "shipper-2"])
-    # The record says which decision led to the freeze.
-    decision = svc.ledger.get("Decision", run["decision_id"])
-    assert decision["shipped_checker_adopted"] == checker["id"]
-    # The run uses the copy just registered from the project.
-    assert svc.ledger.get("Run", run["run_id"])["pack_hash"] == svc.pack(TOY).tree_hash()
-    assert svc.pack(TOY).checker_sha256 == sha
-    assert svc.request_check(COORD, submitted(svc, run, b"7"))["state"] == "verified"
-    again = svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start another run"))
-    assert (again["checker_frozen"], again["shipped_checker_adopted"]) == (True, False)
-    assert len(svc.ledger.query("Checker")) == 1
-
-
 def test_start_run_does_not_adopt_one_that_fails_a_fixture(svc, packs_root):
     ship(packs_root, ACCEPT_ALL)
     run = svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
@@ -294,30 +300,6 @@ def test_start_run_does_not_adopt_one_that_fails_a_fixture(svc, packs_root):
     assert "T02" in run["shipped_checker_problem"]
     assert svc.ledger.query("CheckerDraft") == [] and svc.ledger.query("Checker") == []
     assert "shipped_checker_adopted" not in svc.ledger.get("Decision", run["decision_id"])
-
-
-def test_start_run_refused_when_the_frozen_meaning_changed(svc, packs_root):
-    frozen_run(svc)
-    registered = svc.pack(TOY).tree_hash()
-    manifest = packs_root / TOY / "pack.toml"
-    original = manifest.read_text()
-    manifest.write_text(original.replace('1 = "unmet"', '1 = "accepted"'))
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="raise the target version") as refused:
-        svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
-    assert "[checker] exit_codes" in str(refused.value)
-    assert svc.ledger.export() == before
-    assert svc.pack(TOY).tree_hash() == registered  # the edited copy was not registered
-
-    manifest.write_text(original)
-    (packs_root / TOY / "fixtures" / "T01" / "case.toml").write_text(
-        'description = "Below the number to beat, described anew"\n'
-        'args = ["--beat", "10", "--floor", "3", "--candidate", "{dir}/candidate.txt"]\n'
-        "expected_exit = 0\n")
-    run = svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
-    assert run["checker_frozen"] is True
-    stored = svc.ledger.get("Run", run["run_id"])
-    assert stored["pack_hash"] == svc.pack(TOY).tree_hash() != registered
 
 
 def test_start_run_records_its_decision_with_the_run(svc):

@@ -12,15 +12,17 @@ import functools
 import hashlib
 import inspect
 import json
+import logging
 import math
 import shutil
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from . import figures, removal
+from . import command, figures, publish, removal, units
 from .holdings import artifact_hashes
 from . import version as arf_version
 from .ledger.interface import KINDS, MODES, Actor, GuardError
@@ -33,6 +35,8 @@ from .selftest import run_fixtures
 from .verifier import CheckerTampered, CheckOutcome, run_check, run_reproduce
 
 SERVICE = Actor("ledger-service", "service")
+
+log = logging.getLogger(__name__)
 
 # What a referee may query. Reviews, defects and review slots would reveal a
 # peer's verdict or identity.
@@ -60,12 +64,14 @@ CHANGES: dict[str, str] = {}
 CONCERNS = {"run_id": "Run", "attempt_id": "Attempt", "target_id": "Target"}
 
 
-def tool(*roles: str, changes: str | None = None) -> Callable:
+def tool(*roles: str, changes: str | None = None, waits: bool = False) -> Callable:
     """Mark a method as a tool for `roles`. The call is refused for any other
     role, and runs under the service lock so guards and writes are atomic.
     `changes` names the argument (`run_id`, `attempt_id` or `target_id`) of
     a tool that changes a run's record: the call is refused once that run
-    has ended."""
+    has ended. A tool that `waits` on a program outside the service runs
+    without the lock once these checks are made, and takes the lock itself
+    around what it reads and writes, so other calls go on while it waits."""
     def decorate(method: Callable) -> Callable:
         ENTITLED[method.__name__] = roles
         if changes is not None:
@@ -87,7 +93,9 @@ def tool(*roles: str, changes: str | None = None) -> Callable:
                     run = self._run_concerned(changes, named.get(changes))
                     if run is not None:
                         _still_open(run)
-                return method(self, actor, *args, **kwargs)
+                if not waits:
+                    return method(self, actor, *args, **kwargs)
+            return method(self, actor, *args, **kwargs)
         return guarded
     return decorate
 
@@ -95,6 +103,14 @@ def tool(*roles: str, changes: str | None = None) -> Callable:
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise GuardError(message)
+
+
+def _unmet(outcome: command.Outcome) -> str | None:
+    """Why a precondition's outcome does not meet it (it must exit 0 with one
+    JSON object); None when it does."""
+    if outcome.exit != 0 or outcome.problem:
+        return outcome.problem or f"it exited {outcome.exit}"
+    return None
 
 
 def ask_the_owner(action: str) -> str:
@@ -128,6 +144,33 @@ def _still_open(run: dict[str, Any]) -> None:
              "belongs to a new run")
 
 
+@dataclass(frozen=True)
+class _Check:
+    """A check about to run outside the lock: what it is (`check`, for
+    request_check, or `self_check`, by the worker `by`), what it is about (the
+    attempt, its run, state, revision and candidate, the target and its
+    frozen checker), and what running it needs."""
+    kind: str
+    by: str | None
+    attempt_id: str
+    run_id: str
+    state: str
+    revision: int
+    candidate_sha256: str | None
+    candidate: bytes
+    target_id: str
+    checker_id: str | None
+    checker_hash: str | None
+    pack: Pack
+    checker: dict[str, Any]
+    path: Path
+    params: dict[str, Any]
+    heldout: Path | None
+    workspace: Path | None
+    timeout: float
+    instance: str
+
+
 class LedgerService:
     """`packs` is the service's PackRegistry. `project_dir` is the directory a
     relative branch definition path is taken from."""
@@ -141,6 +184,21 @@ class LedgerService:
         self.check_timeout = 600.0
         self._lock = threading.RLock()
         self._closed = False
+        # The runs whose source or publish step is running a command, and what
+        # it is doing (see arf.units): one command at a time runs for a run.
+        # The runs a check is running for, and the attempt it checks (see
+        # `_claim_check`): one check at a time runs in the service, beside a
+        # beat but beside no other command of its run's source or publish
+        # step. `_source_free` is notified each time a command or a check ends.
+        self._unit_calls: dict[str, str] = {}
+        self._checking: dict[str, str] = {}
+        self._source_free = threading.Condition(self._lock)
+        # When this service last beat each held unit (by record ID), the
+        # lease's end the unit's last beat gave, and how many of its beats in
+        # a row failed, with why the last did. None of it is recorded.
+        self._beaten: dict[str, float] = {}
+        self._lease_ends: dict[str, str] = {}
+        self._beat_failures: dict[str, tuple[int, str]] = {}
 
     # ---- closing ------------------------------------------------------
     @contextlib.contextmanager
@@ -148,6 +206,13 @@ class LedgerService:
         """Hold the service: no call runs on it until the block ends, and a
         call under way ends first. Not a tool."""
         with self._lock:
+            yield
+
+    @contextlib.contextmanager
+    def _serving(self) -> Iterator[None]:
+        """Hold the lock, for a service that is not closed."""
+        with self._lock:
+            self._still_serving()
             yield
 
     def close(self) -> None:
@@ -159,6 +224,49 @@ class LedgerService:
 
     def _still_serving(self) -> None:
         _require(not self._closed, CLOSED)
+
+    def _forget(self, unit_record_id: str) -> None:
+        """Drop what this service keeps in memory of a unit that has settled."""
+        self._beaten.pop(unit_record_id, None)
+        self._lease_ends.pop(unit_record_id, None)
+        self._beat_failures.pop(unit_record_id, None)
+
+    def _source_done(self, run_id: str) -> None:
+        """Mark the command a run's source or publish step was running as
+        ended, and wake any call waiting to run one."""
+        with self._lock:
+            self._unit_calls.pop(run_id, None)
+            self._source_free.notify_all()
+
+    def _claim_check(self, run_id: str, attempt_id: str) -> None:
+        """Hold the service's check for a check of `attempt_id` in run
+        `run_id`, once no other check runs and no command of the run's source
+        but a beat, and no publish step of the run, is running. Refused at once
+        while a check of the same attempt runs. Call under the lock, which
+        waiting lets go of."""
+        while True:
+            _require(self._checking.get(run_id) != attempt_id,
+                     f"a check of attempt {attempt_id} is running; its answer says how the "
+                     "attempt stands")
+            if not self._checking and self._unit_calls.get(run_id) in (None, units.KEEPING):
+                break
+            self._source_free.wait(1.0)
+            self._still_serving()
+        self._checking[run_id] = attempt_id
+
+    def _check_done(self, run_id: str) -> None:
+        """Let go of the check `_claim_check` held, and wake any call waiting
+        for it."""
+        with self._lock:
+            self._checking.pop(run_id, None)
+            self._source_free.notify_all()
+
+    def _still_open_for(self, argument: str, entity_id: Any) -> None:
+        """Refuse, as the tool decorator does, a change to a run that has
+        ended, for a tool that took the lock itself (`waits`)."""
+        run = self._run_concerned(argument, entity_id)
+        if run is not None:
+            _still_open(run)
 
     # ---- lookups ------------------------------------------------------
     def pack(self, name: str) -> Pack:
@@ -261,18 +369,51 @@ class LedgerService:
         open_runs = [r for r in runs if r["state"] == "open"]
         return (open_runs or runs or [{"id": None}])[-1]["id"]
 
-    @tool("human_owner")
+    @tool("human_owner", waits=True)
     def start_run(self, actor: Actor, pack: str, tier: str, mode: str, decision: dict,
-                  budget: dict | None = None, mode_locked: bool = False) -> dict:
+                  budget: dict | None = None, mode_locked: bool = False,
+                  standing_acceptance: bool = False) -> dict:
         """Start a run on the pack as it now is in the project. Its current copy
         is registered and the run checks against that copy. A checker the pack
-        ships is adopted when its fixtures pass."""
+        ships is adopted when its fixtures pass. With `standing_acceptance`,
+        for a pack that permits it, the owner's decision to start the run also
+        accepts each result the service's check verifies on the run's scoring
+        target: the Run and the Decision carry `standing_acceptance: true`.
+        The pack's precondition runs outside the lock; nothing is recorded
+        when it is not met, or when the pack changed while it ran."""
         _decision_given("start_run", decision)
+        _require(type(standing_acceptance) is bool, "standing_acceptance is true or false")
+        with self._serving():
+            checked = self._startable(pack, tier, mode, standing_acceptance)
+            before = checked.tree_hash()
+        precondition = self._precondition(checked)
+        with self._serving():
+            p = self._startable(pack, tier, mode, standing_acceptance)
+            _require(p.tree_hash() == before,
+                     f"pack {pack} changed while its precondition ran; nothing was recorded. "
+                     "Start the run again")
+            return self._start(actor, p, tier, mode, decision, budget, mode_locked,
+                               standing_acceptance, precondition)
+
+    def _startable(self, pack: str, tier: str, mode: str, standing_acceptance: bool) -> Pack:
+        """The project's copy of the pack, once a run of it may start at the
+        tier and mode. Call under the lock."""
         p = self._project_pack(pack)
+        _require(not standing_acceptance or p.standing_acceptance,
+                 f"pack {pack} does not permit a standing acceptance ([acceptance] standing = "
+                 "true); the owner accepts each result of its runs")
         _require(tier in p.tiers(), f"pack {pack} has no tier {tier!r}")
         _require(mode in MODES, f"unknown mode {mode!r}; one of {', '.join(MODES)}")
         changed = self._frozen_meaning_changes(p)
         _require(changed is None, str(changed))
+        return p
+
+    def _start(self, actor: Actor, p: Pack, tier: str, mode: str, decision: dict,
+               budget: dict | None, mode_locked: bool, standing_acceptance: bool,
+               precondition: dict | None) -> dict:
+        """Register the pack's copy and record the run and the decision. Call
+        under the lock."""
+        standing = {"standing_acceptance": True} if standing_acceptance else {}
         p = self._register(p)
         target = self._scoring_target(p, actor)
         adopted, problem = self._adopt_shipped(p, target, actor)
@@ -283,7 +424,9 @@ class LedgerService:
             "required_reviews": p.required_reviews_for(tier), "pack": p.name,
             "pack_hash": p.tree_hash(), "tier": tier, "mode": mode, "state": "open",
             "mode_locked": bool(mode_locked), "budget": budget,
-            "mode_history": [{"mode": mode, "by": actor.id}]}, actor)
+            "mode_history": [{"mode": mode, "by": actor.id}],
+            **({} if precondition is None else {"precondition": precondition}),
+            **standing}, actor)
         out = {"run_id": run_id, "target_id": target["id"],
                "checker_frozen": bool(target["checker_hash"]),
                "shipped_checker_adopted": adopted is not None}
@@ -292,8 +435,83 @@ class LedgerService:
         # The record names the checker this decision froze, when it froze one.
         froze = {"shipped_checker_adopted": adopted} if adopted is not None else {}
         out["decision_id"] = self._record_decision(actor, "start_run", decision, run_id, run_id,
-                                                   **froze)
-        return out
+                                                   **froze, **standing)
+        return {**out, **standing}
+
+    def workspace_of(self, pack: Pack) -> Path | None:
+        """The directory of the pack's workspace under the project directory,
+        or None for a pack without one. A path that resolves outside the
+        project directory, through a symbolic link, is refused."""
+        if pack.workspace is None:
+            return None
+        _require(self.project_dir is not None,
+                 f"pack {pack.name} has a workspace, which needs a project directory")
+        project = Path(self.project_dir).resolve()
+        path = (project / pack.workspace.path).resolve()
+        _require(path.is_relative_to(project),
+                 f"the workspace of pack {pack.name}, {project / pack.workspace.path}, "
+                 f"resolves to {path}, which is outside the project directory {project}")
+        return path
+
+    def _precondition(self, pack: Pack) -> dict | None:
+        """Run the pack's precondition and return its answer; None for a pack
+        without one. A precondition that does not exit 0 with one JSON object
+        refuses with its output."""
+        outcome = self._run_precondition(pack)
+        if outcome is None:
+            return None
+        why = _unmet(outcome)
+        if why is not None:
+            raise GuardError(f"the precondition of pack {pack.name} is not met ({why}); "
+                             f"its output: {outcome.output}")
+        return outcome.answer
+
+    def _run_precondition(self, pack: Pack) -> command.Outcome | None:
+        """Run the pack's precondition, in a directory of its own, with
+        `{workspace}` filled and the environment names of the pack's [source]
+        table; None for a pack without one. Call outside the lock."""
+        if pack.precondition is None:
+            return None
+        workspace = self.workspace_of(pack)
+        values = {} if workspace is None else {"workspace": workspace}
+        with tempfile.TemporaryDirectory(prefix="arf-precondition-") as tmp:
+            return command.run(pack.fill_command(pack.precondition, **values),
+                               Path(tmp).resolve(), pack.source_env)
+
+    @tool("coordinator", waits=True)
+    def check_setup(self, actor: Actor, pack: str, tier: str | None = None) -> dict:
+        """What the pack's precondition reports now, run as `start_run` runs
+        it (outside the lock), so that the owner's start decision can rest on
+        it; nothing is recorded. `ok` is whether it is met (exit 0 with one
+        JSON object), `answer` the object it printed (None when it printed
+        none), `output` what it wrote. A pack without a precondition answers
+        `ok: true, answer: None`. `tier`, when given, must be one of the
+        pack's."""
+        with self._serving():
+            p = self._project_pack(pack)
+            _require(tier is None or tier in p.tiers(), f"pack {pack} has no tier {tier!r}")
+        outcome = self._run_precondition(p)
+        if outcome is None:
+            return {"pack": p.name, "ok": True, "answer": None, "output": ""}
+        return {"pack": p.name, "ok": _unmet(outcome) is None, "answer": outcome.answer,
+                "output": outcome.output}
+
+    def _workspace_revision(self, pack: Pack, workspace: Path) -> str | None:
+        """The stripped output of the workspace's revision command, None when
+        the pack names none or it gives nothing."""
+        if pack.workspace.revision is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="arf-revision-") as tmp:
+            outcome = command.run(pack.fill_command(pack.workspace.revision,
+                                                    workspace=workspace),
+                                  Path(tmp).resolve(), pack.check_env)
+        return outcome.stdout.strip() or None if outcome.exit == 0 else None
+
+    def _check_limit(self, pack: Pack) -> float:
+        """The time a check may take: the limit the pack's [checker] table
+        sets, and otherwise the service's."""
+        return pack.check_timeout if "timeout_s" in pack.manifest["checker"] \
+            else self.check_timeout
 
     def _project_pack(self, name: str) -> Pack:
         """The pack as it now is in the project: the registry's source for it."""
@@ -456,9 +674,25 @@ class LedgerService:
     @tool("human_owner", changes="run_id")
     def end_run(self, actor: Actor, run_id: str, decision: dict) -> dict:
         """End a run. Its best verified score per instance, and the pack's
-        aggregate over them, are fixed from this point."""
+        aggregate over them, are fixed from this point. Refused while a
+        command of the run's source, its publish step or a check of it is
+        running, and while the run holds a unit: it is handed back first, or,
+        when it has an accepted result, published (publish_again) or handed
+        back, which gives its publication up."""
         _decision_given("end_run", decision)
         run = self._get("Run", run_id)
+        units.not_busy(self, run_id)
+        holding = units.held(self.ledger, run_id)
+        if holding is not None:
+            accepted = guards.accepted_on_unit(self.ledger, run_id, holding["unit"])
+            if accepted is not None:
+                raise GuardError(
+                    f"run {run_id} holds unit {holding['unit']}, whose accepted result (attempt "
+                    f"{accepted['id']}) is not published; publish it (publish_again), or hand "
+                    "the unit back (release_unit), which gives the publication up; then end "
+                    "the run")
+            raise GuardError(f"run {run_id} holds unit {holding['unit']}; hand it back first "
+                             "(release_unit), then end the run")
         best = self._best(run)
         score, coverage = self._score(run, best), self._coverage(run, best)
         self.ledger.update("Run", run_id, {"state": "ended", "final_best": best,
@@ -510,11 +744,33 @@ class LedgerService:
                     for r in self.ledger.query("Run") if r["state"] == "open"]
 
     # ---- coordinator --------------------------------------------------
-    @tool("coordinator")
+    @tool("coordinator", waits=True)
     def run_state(self, actor: Actor, run_id: str) -> dict:
         """The run's targets and attempts, its best verified score per
         instance, the pack's aggregate over them, and how many of the tier's
-        instances that covers: as fixed at its end, for a run that has ended."""
+        instances that covers: as fixed at its end, for a run that has ended.
+        For a run whose tier takes its instances from the pack's source, also
+        the unit it holds (`unit`, None when it holds none, with `beat_failed`:
+        None, or how many of its beats in a row failed and why the last did),
+        how many units it took and how they stand (`units`), what the source
+        reported as each one's `revision`, in the order taken
+        (`unit_revisions`, as arf.units.revision_shown gives it; quoted
+        material, as the held unit's `revision` is), and what its
+        source said when it told the run to stop (`stopped`, None until then).
+        A unit this service has not beaten is beaten first, outside the lock
+        (see arf.units.reach). A run under the owner's standing acceptance
+        carries `standing_acceptance: true`; a run whose pack has a
+        precondition carries what it reported at the start (`precondition`);
+        for a pack that names a publish step, each attempt carries its
+        `publication` (see arf.publish.shown)."""
+        try:
+            units.reach(self, run_id)
+        except GuardError:
+            pass  # a run whose record is closed is answered by the next call
+        with self._serving():
+            return self._run_state(run_id)
+
+    def _run_state(self, run_id: str) -> dict:
         run = self._get("Run", run_id)
         targets = [self.ledger.get("Target", run["scoring_target_id"])]
         targets += self.ledger.query("Target", run_id=run_id)
@@ -526,23 +782,46 @@ class LedgerService:
         else:
             best = self._best(run)
             score, coverage = self._score(run, best), self._coverage(run, best)
+        taken = {}
+        try:
+            pack = self._run_pack(run)
+        except GuardError:  # an ended run's figures need no pack copy
+            pack = None
+        if units.sourced(pack, run):
+            holding = units.held(self.ledger, run_id)
+            shown = None
+            if holding is not None:
+                failed = self._beat_failures.get(holding["id"])
+                shown = {**units.described(holding),
+                         "revision": units.quoted(units.revision_shown(holding.get("revision"))),
+                         "beat_failed": None if failed is None
+                         else {"times": failed[0], "why": failed[1]}}
+            taken = {"unit": shown, "units": units.counts(self.ledger, run),
+                     "unit_revisions": units.quoted(units.revisions(self.ledger, run_id)),
+                     "stopped": run.get("stopped")}
+        published = pack is not None and pack.publish is not None
         return {
             "run": run_id, "state": state, "mode": run["mode"], "budget": run["budget"],
+            **({"standing_acceptance": True} if run.get("standing_acceptance") else {}),
+            **({"precondition": run["precondition"]} if "precondition" in run else {}),
             "targets": [{"id": t["id"], "role": t["role"], "version": t["version"],
                          "state": t["state"], "statement": t["statement"],
                          "checker_frozen": bool(t["checker_hash"])} for t in targets],
             "attempts": [{"id": a["id"], "instance": a["instance"], "route": a["route"],
-                          "state": a["state"], "revision": a["revision"]} for a in attempts],
+                          "state": a["state"], "revision": a["revision"],
+                          **({"publication": publish.shown(a.get("publication"))}
+                             if published else {})} for a in attempts],
             "best": best,
             "score": score,
             **coverage,
+            **taken,
         }
 
     def _score(self, run: dict[str, Any], best: dict[str, dict]) -> float | None:
         return figures.score(self._run_pack(run), best)
 
     def _coverage(self, run: dict[str, Any], best: dict[str, dict]) -> dict[str, int]:
-        return figures.coverage(self._run_pack(run), run, best)
+        return figures.coverage(self.ledger, self._run_pack(run), run, best)
 
     def _best(self, run: dict[str, Any]) -> dict[str, dict]:
         return figures.best(self.ledger, run, self._run_pack(run))
@@ -576,8 +855,10 @@ class LedgerService:
                      timebox_minutes: float | None = None) -> str:
         run = self._get("Run", run_id)
         pack = self._run_pack(run)
-        _require(instance in {i.id for i in pack.instances(run["tier"])},
+        _require(instance in {i.id for i in units.instances(self.ledger, pack, run)},
                  f"instance {instance!r} is not in tier {run['tier']} of pack {pack.name}")
+        if units.sourced(pack, run):
+            self._unit_takes_an_attempt(run_id, instance)
         target = self._get("Target", target_id or run["scoring_target_id"])
         _require(target["id"] == run["scoring_target_id"] or target.get("run_id") == run_id,
                  f"target {target['id']} does not belong to run {run_id}")
@@ -594,6 +875,57 @@ class LedgerService:
                            if timebox_minutes is not None else None)}, actor)
         self.log_message(run_id, actor.id, attempt_id, brief.encode("utf-8"))
         return attempt_id
+
+    def _unit_takes_an_attempt(self, run_id: str, unit_id: str) -> None:
+        """Refuse an attempt on a unit the run no longer holds, or is handing
+        back, or that has an accepted result, or on which another attempt is
+        at work: one attempt at a time works a unit."""
+        unit = units.unit_of(self.ledger, run_id, unit_id)
+        _require(unit["state"] == "held",
+                 f"unit {unit_id} is {unit['state']}{self._settled_why(unit)}; an attempt is "
+                 "opened only on the unit the run holds")
+        _require(self._unit_calls.get(run_id) != units.HANDING_BACK,
+                 f"unit {unit_id} is being handed back; an attempt is opened only on the unit "
+                 "the run holds")
+        self._no_accepted_result(run_id, unit_id)
+        self._one_at_work(run_id, unit_id)
+
+    def _no_accepted_result(self, run_id: str, unit_id: str) -> None:
+        """Refuse further work on a unit that has an accepted result: a unit
+        takes one, which is published, or published again with
+        publish_again."""
+        accepted = guards.accepted_on_unit(self.ledger, run_id, unit_id)
+        if accepted is not None:
+            raise GuardError(f"attempt {accepted['id']} on unit {unit_id} is accepted; a unit "
+                             "takes one accepted result and no further attempt. Its publication "
+                             "is run again with publish_again")
+
+    def _one_at_work(self, run_id: str, unit_id: str, attempt_id: str | None = None) -> None:
+        """Refuse a step that sets an attempt (other than `attempt_id`) to
+        work on a unit while another attempt is at work on it."""
+        busy = units.at_work(self.ledger, run_id, unit_id)
+        if busy is not None and busy["id"] != attempt_id:
+            raise GuardError(f"attempt {busy['id']} on unit {unit_id} is {busy['state']}; one "
+                             "attempt at a time works a unit")
+
+    @staticmethod
+    def _settled_why(unit: dict[str, Any]) -> str:
+        """Why a unit was withdrawn or lapsed, as a refusal gives it: the
+        source's reason as quoted material, or the service's own; empty for a
+        unit in another state."""
+        if unit["state"] not in ("withdrawn", "lapsed"):
+            return ""
+        if unit.get("reason_from") == "service":
+            return f" (the service's reason: {unit['reason']})"
+        return f" (the source's reason, {units.quoted_in(unit['reason'])})"
+
+    def _not_withdrawn(self, att: dict[str, Any]) -> None:
+        """Refuse work on an attempt whose unit is withdrawn."""
+        found = self.ledger.query("Unit", run_id=att["run_id"], unit=att["instance"])
+        if found and found[0]["state"] == "withdrawn":
+            raise GuardError(f"unit {att['instance']} is withdrawn{self._settled_why(found[0])}; "
+                             f"attempt {att['id']} on it takes no further work: no candidate, "
+                             "no check and no revision")
 
     @tool("coordinator", changes="run_id")
     def open_branch_target(self, actor: Actor, run_id: str, statement: str, relation: str,
@@ -701,9 +1033,14 @@ class LedgerService:
     def assign_revision(self, actor: Actor, attempt_id: str) -> None:
         """Free an attempt for a new worker to revise. An attempt in review or
         verified is reopened first, which needs a reproduced defect or a
-        failed check."""
+        failed check. Refused on an attempt whose unit is withdrawn, and on
+        one it would reopen on a unit that has an accepted result."""
         att = self._get("Attempt", attempt_id)
+        self._not_withdrawn(att)
         if att["state"] in ("in_review", "verified"):
+            if self.ledger.query("Unit", run_id=att["run_id"], unit=att["instance"]):
+                self._no_accepted_result(att["run_id"], att["instance"])
+                self._one_at_work(att["run_id"], att["instance"], attempt_id)
             self.ledger.transition(attempt_id, "open", {}, SERVICE)
         self.ledger.release_attempt(attempt_id, actor)
 
@@ -711,6 +1048,25 @@ class LedgerService:
     def usage(self, actor: Actor, run_id: str) -> dict:
         self._get("Run", run_id)
         return figures.usage(self.ledger, run_id)
+
+    @tool("coordinator", changes="run_id", waits=True)
+    def next_unit(self, actor: Actor, run_id: str) -> dict:
+        """Take the next unit for a run whose tier takes its instances from
+        the pack's source, and record it as an instance of the run (see
+        arf.units.take). The source is asked without holding the service."""
+        with self._serving():
+            run = self._get("Run", run_id)
+        return units.take(self, run)
+
+    @tool("coordinator", changes="run_id", waits=True)
+    def release_unit(self, actor: Actor, run_id: str, unit: str, reason: str) -> dict:
+        """Hand the run's held unit `unit` back to the source with one of the
+        pack's reasons, and record it (see arf.units.hand_back)."""
+        with self._serving():
+            run = self._get("Run", run_id)
+            units.sourced_pack(self, run)
+            record = units.unit_of(self.ledger, run_id, unit)
+        return units.hand_back(self, record, reason)
 
     # ---- worker -------------------------------------------------------
     @tool("worker", changes="attempt_id")
@@ -721,13 +1077,37 @@ class LedgerService:
             att = self.ledger.get("Attempt", attempt_id)
         run = self.ledger.get("Run", att["run_id"])
         pack = self._run_pack(run)
-        inst = pack.instance(att["instance"])
+        inst = units.instance(self.ledger, pack, run, att["instance"])
         starting = self._in_project(run["pack"], pack, inst.starting) if inst.starting else None
-        return {"attempt_id": attempt_id, "instance": att["instance"], "params": inst.params,
-                "starting": str(starting) if starting else None,
-                "route": att["route"], "brief": att.get("brief", ""), "claim": att["claim"],
-                "revision": att["revision"], "timebox_minutes": att.get("timebox_minutes"),
-                "expires_at": att.get("expires_at")}
+        brief = {"attempt_id": attempt_id, "instance": att["instance"], "params": inst.params,
+                 "starting": str(starting) if starting else None,
+                 "route": att["route"], "brief": att.get("brief", ""), "claim": att["claim"],
+                 "revision": att["revision"], "timebox_minutes": att.get("timebox_minutes"),
+                 "expires_at": att.get("expires_at")}
+        if units.sourced(pack, run):
+            unit = units.unit_of(self.ledger, run["id"], att["instance"])
+            brief["source_text"] = units.quoted(unit["text"])
+        return brief
+
+    def beat_due(self) -> None:
+        """Beat every unit an open run holds whose beat is due (see
+        arf.units.due), each outside the lock, and apply what its source says
+        (arf.units.beat). A project without a held unit costs one query; a
+        closed service does nothing. A unit whose beat could not be applied is
+        logged, and the others are beaten. Not a tool: the session's timer
+        calls it."""
+        with self._lock:
+            if self._closed:
+                return
+            holding = units.due(self)
+        for unit in holding:
+            try:
+                units.beat(self, unit)
+            except Exception:
+                if self._closed:
+                    return
+                log.exception("the beat of unit %s of run %s could not be applied",
+                              unit["unit"], unit["run_id"])
 
     def expire_due(self) -> list[str]:
         """Expire every open attempt whose time has passed; return their IDs.
@@ -746,6 +1126,7 @@ class LedgerService:
     def submit_candidate(self, actor: Actor, attempt_id: str, data: bytes, claim: str,
                          replay_command: str, notes: str = "") -> dict:
         att = self._held_attempt(actor, attempt_id)
+        self._not_withdrawn(att)
         _require(att["state"] == "open",
                  f"attempt {attempt_id} is {att['state']}; only an open attempt takes a candidate")
         _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
@@ -778,14 +1159,34 @@ class LedgerService:
         return self.ledger.transition(
             attempt_id, "closed", {"blocker": blocker, "blocker_artifact": digest}, actor)
 
-    @tool("worker", changes="attempt_id")
+    @tool("worker", changes="attempt_id", waits=True)
     def self_check(self, actor: Actor, attempt_id: str, data: bytes) -> dict:
-        att = self._held_attempt(actor, attempt_id)
-        _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
-        outcome, _, _ = self._run_checker(att, bytes(data))
-        candidate_sha = self.ledger.put_artifact(bytes(data))
-        digest = self._store_output(att, outcome, "self_check_output",
-                                    candidate_sha256=candidate_sha)
+        """Run the frozen checker on `data` for the worker's own attempt and
+        store its output; nothing is verified by it. Refused on an attempt
+        whose unit is withdrawn. The checker runs outside the lock, as
+        `request_check` runs it, and its output is stored only when what the
+        check was about still stands."""
+        with self._serving():
+            att = self._held_attempt(actor, attempt_id)
+            _require(isinstance(data, (bytes, bytearray)), "the candidate must be bytes")
+            self._claim_check(att["run_id"], attempt_id)
+            try:
+                self._still_open_for("attempt_id", attempt_id)
+                att = self._held_attempt(actor, attempt_id)
+                self._not_withdrawn(att)
+                check = self._check_to_run(att, bytes(data), "self_check", actor.id)
+            except BaseException:
+                self._check_done(att["run_id"])
+                raise
+        try:
+            outcome = self._execute_check(check)
+            with self._serving():
+                att = self._check_stands(check)
+                candidate_sha = self.ledger.put_artifact(check.candidate)
+                digest = self._store_output(att, outcome, "self_check_output",
+                                            candidate_sha256=candidate_sha)
+        finally:
+            self._check_done(check.run_id)
         return {"verdict": outcome.verdict, "score": outcome.score,
                 "summary": outcome.summary, "candidate_sha256": candidate_sha,
                 "output_sha256": digest}
@@ -901,14 +1302,36 @@ class LedgerService:
                        for s in att["review_slots"]]
             self.ledger.update("Attempt", attempt_id, {"review_slots": updated}, SERVICE)
         candidate = self._candidate(att)
-        inst = self._run_pack(self.ledger.get("Run", att["run_id"])).instance(att["instance"])
+        run = self.ledger.get("Run", att["run_id"])
+        inst = units.instance(self.ledger, self._run_pack(run), run, att["instance"])
         return {"attempt_id": attempt_id, "revision": att["revision"],
                 "candidate_sha256": candidate["sha256"], "assigned_check": mine["check"],
                 "claim": att["claim"], "instance": att["instance"], "params": inst.params}
 
-    @tool("referee", changes="attempt_id")
+    @tool("referee", changes="attempt_id", waits=True)
     def submit_review(self, actor: Actor, attempt_id: str, result: str,
                       evidence: bytes | None = None) -> str:
+        """Record a referee's review and return its ID: the referee learns
+        nothing of the attempt's outcome from its own call. A review that
+        completes the binding rule verifies the attempt, which is then
+        settled outside the lock (see `_settle`); the coordinator sees the
+        attempt's state and `publication` in `run_state`, and a reason the
+        settling gave for not accepting or not publishing it
+        (`not_accepted`, `not_published`) is written to the service's log
+        only."""
+        with self._serving():
+            self._still_open_for("attempt_id", attempt_id)
+            review_id, state = self._submit_review(actor, attempt_id, result, evidence)
+        if state == "verified":
+            settled = self._settle(attempt_id)
+            for key in ("not_accepted", "not_published"):
+                if key in settled:
+                    log.info("attempt %s, verified by a review, %s: %s", attempt_id, key,
+                             settled[key])
+        return review_id
+
+    def _submit_review(self, actor: Actor, attempt_id: str, result: str,
+                       evidence: bytes | None) -> tuple[str, str]:
         att = self._get("Attempt", attempt_id)
         slot = self._my_slot(actor, att)
         _require(result in ("pass", "fail"), "a review's result is pass or fail")
@@ -925,8 +1348,8 @@ class LedgerService:
                 "kind": "review_evidence", "sha256": fields["evidence_artifact"]}, actor)
         review_id = self.ledger.create("Review", fields, actor)
         if att["state"] == "in_review":
-            self._try_verify(attempt_id)
-        return review_id
+            return review_id, self._try_verify(attempt_id)[0]
+        return review_id, att["state"]
 
     @tool("referee", changes="attempt_id")
     def file_defect(self, actor: Actor, attempt_id: str, root_cause: str,
@@ -942,7 +1365,7 @@ class LedgerService:
                    if target["checker_hash"] else None)
         outcome = run_reproduce(pack, self.ledger.get_artifact(candidate["sha256"]),
                                 bytes(minimal_trace), timeout=self.check_timeout,
-                                checker_path=checker)
+                                checker_path=checker, workspace=self.workspace_of(pack))
 
         def keep(data: bytes, kind: str, by: Actor) -> str:
             digest = self.ledger.put_artifact(data)
@@ -993,18 +1416,88 @@ class LedgerService:
             return {}
         return {"heldout_hash": tree_hash(self._heldout(pack))}
 
-    def _run_checker(self, att: dict[str, Any],
-                     candidate: bytes) -> tuple[CheckOutcome, Pack, dict[str, Any]]:
-        """The outcome of the frozen checker on `candidate`, with the pack as
-        the check saw it and the Checker record."""
+    def _check_to_run(self, att: dict[str, Any], candidate: bytes, kind: str,
+                      by: str | None = None) -> "_Check":
+        """What a check of `candidate` for the attempt needs, read under the
+        lock: the pack as the check sees it, the frozen Checker record and
+        its file, the instance's parameters, the held-out directory and the
+        workspace; and what the check is about, which `_check_stands`
+        confirms before its result is recorded."""
         pack, checker, path = self._frozen_checker(att)
+        target = self.ledger.get("Target", att["target_id"])
+        found = self._candidate(att)
+        return _Check(
+            kind=kind, by=by, attempt_id=att["id"], run_id=att["run_id"], state=att["state"],
+            revision=att["revision"], candidate_sha256=found["sha256"] if found else None,
+            candidate=candidate, target_id=target["id"], checker_id=target["checker_id"],
+            checker_hash=target["checker_hash"], pack=pack, checker=checker, path=path,
+            params=self._instance_params(att), heldout=self._heldout(pack),
+            workspace=self.workspace_of(pack), timeout=self._check_limit(pack),
+            instance=att["instance"])
+
+    @staticmethod
+    def _execute_check(check: "_Check") -> CheckOutcome:
+        """The outcome of the frozen checker on the check's candidate. Call
+        outside the lock."""
         try:
-            outcome = run_check(pack, att["instance"], candidate, checker["sha256"],
-                                timeout=self.check_timeout, checker_path=path,
-                                command=checker["command"], heldout=self._heldout(pack))
+            return run_check(check.pack, check.instance, check.candidate,
+                             check.checker["sha256"], timeout=check.timeout,
+                             checker_path=check.path, command=check.checker["command"],
+                             heldout=check.heldout, workspace=check.workspace,
+                             params=check.params)
         except CheckerTampered as exc:
             raise GuardError(str(exc)) from exc
-        return outcome, pack, checker
+
+    def _check_stands(self, check: "_Check") -> dict[str, Any]:
+        """The attempt, once what the check was about still stands: its run
+        open, the attempt at the revision and in the state it was checked in
+        (and, for a self-check, still the worker's), with the candidate it was
+        checked with, its target's frozen checker the one that ran, and its
+        unit, if any, not withdrawn. Otherwise GuardError, saying that
+        nothing of the check was recorded. Call under the lock."""
+        att = self._get("Attempt", check.attempt_id)
+        run = self.ledger.get("Run", check.run_id)
+        target = self.ledger.get("Target", check.target_id)
+        found = self._candidate(att)
+        why = None
+        if run["state"] != "open":
+            why = f"run {run['id']} has ended"
+        elif check.kind == "check" and (att["state"], att["revision"]) != (check.state,
+                                                                           check.revision):
+            why = (f"attempt {att['id']} is {att['state']} at revision {att['revision']}, not "
+                   f"{check.state} at revision {check.revision} as when its check started")
+        elif check.kind == "self_check" and (att["claimed_by"], att["revision"]) != (
+                check.by, check.revision):
+            why = (f"attempt {att['id']} is no longer {check.by}'s at revision "
+                   f"{check.revision}")
+        elif check.kind == "check" and (found or {}).get("sha256") != check.candidate_sha256:
+            why = f"attempt {att['id']}'s candidate is not the one checked"
+        elif (target["checker_id"], target["checker_hash"]) != (check.checker_id,
+                                                                check.checker_hash):
+            why = f"the checker frozen for target {target['id']} is not the one that ran"
+        else:
+            unit = self.ledger.query("Unit", run_id=att["run_id"], unit=att["instance"])
+            if unit and unit[0]["state"] == "withdrawn":
+                why = (f"unit {att['instance']} is withdrawn{self._settled_why(unit[0])}, so "
+                       f"attempt {att['id']} on it takes no further work")
+        _require(why is None, f"the check of attempt {att['id']} ran, but what it was about "
+                              f"changed while it ran: {why}. Its result is not recorded, and "
+                              "nothing of the check was")
+        return att
+
+    def _workspace_record(self, check: "_Check") -> dict[str, Any]:
+        """`workspace_rev`, for a pack with a workspace: what its revision
+        command reports just after the check ran (None when it names none or
+        reports nothing). Call outside the lock."""
+        if check.workspace is None:
+            return {}
+        return {"workspace_rev": self._workspace_revision(check.pack, check.workspace)}
+
+    def _instance_params(self, att: dict[str, Any]) -> dict[str, Any]:
+        """The parameters of the instance an attempt works on: the run's
+        unit's, or the pack's instance's."""
+        run = self.ledger.get("Run", att["run_id"])
+        return units.instance(self.ledger, self._run_pack(run), run, att["instance"]).params
 
     def _store_output(self, att: dict[str, Any], outcome: CheckOutcome, kind: str,
                       **fields: Any) -> str:
@@ -1023,25 +1516,70 @@ class LedgerService:
         except GuardError as exc:
             return self.ledger.get("Attempt", attempt_id)["state"], str(exc)
 
-    @tool("coordinator", changes="attempt_id")
+    @tool("coordinator", changes="attempt_id", waits=True)
     def request_check(self, actor: Actor, attempt_id: str) -> dict:
+        """Run the frozen checker on the attempt's candidate and record its
+        verdict. What the check needs is read under the lock; the checker,
+        and then the workspace's revision command, run outside it, so that
+        other calls, and a held unit's beat, go on meanwhile; the verdict is
+        recorded under the lock once `_check_stands` finds that what the check
+        was about still stands, and otherwise the call is refused and nothing
+        of the check is recorded. One check at a time runs, and none while a
+        command of the run's source other than a beat, or its publish step,
+        runs (see `_claim_check`). A result it verifies is then settled
+        outside the lock (see `_settle`): the answer's `state` is the
+        attempt's state after that, and it carries the `publication` when one
+        was made."""
+        with self._serving():
+            run_id = self._get("Attempt", attempt_id)["run_id"]
+            self._claim_check(run_id, attempt_id)
+            try:
+                self._still_open_for("attempt_id", attempt_id)
+                check = self._check_requested(attempt_id)
+            except BaseException:
+                self._check_done(run_id)
+                raise
+        try:
+            outcome = self._execute_check(check)
+            workspace = self._workspace_record(check)
+            with self._serving():
+                result = self._record_check(check, outcome, workspace)
+        finally:
+            self._check_done(run_id)
+        if result["state"] == "verified":
+            result.update(self._settle(attempt_id))
+        return result
+
+    def _check_requested(self, attempt_id: str) -> "_Check":
+        """The check `request_check` runs, once the attempt may be checked.
+        Call under the lock."""
         att = self._get("Attempt", attempt_id)
+        self._not_withdrawn(att)
         _require(att["state"] in ("candidate", "in_review"),
                  f"attempt {attempt_id} is {att['state']}; a check needs a candidate "
                  "or an attempt in review")
         run = self.ledger.get("Run", att["run_id"])
-        target = self.ledger.get("Target", att["target_id"])
         _require(att["state"] == "in_review" or run["required_reviews"] == 0,
                  "this run requires reviews; call assign_review before request_check")
         candidate = self._candidate(att)
-        outcome, checked, checker = self._run_checker(
-            att, self.ledger.get_artifact(candidate["sha256"]))
+        return self._check_to_run(att, self.ledger.get_artifact(candidate["sha256"]), "check")
+
+    def _record_check(self, check: "_Check", outcome: CheckOutcome,
+                      workspace: dict[str, Any]) -> dict:
+        """Record what a check of `request_check` found, once what it was about
+        still stands (see `_check_stands`). Call under the lock."""
+        att = self._check_stands(check)
+        attempt_id = att["id"]
+        run = self.ledger.get("Run", att["run_id"])
+        target = self.ledger.get("Target", att["target_id"])
+        candidate = self._candidate(att)
+        checked, checker = check.pack, check.checker
 
         if att["state"] == "candidate":
             self.ledger.transition(attempt_id, "in_review", {}, SERVICE)
         output_sha = self._store_output(att, outcome, "check_output")
         pack = self._run_pack(run)
-        params = pack.instance(att["instance"]).params
+        params = check.params
         checkrun_id = self.ledger.create("CheckRun", {
             "attempt_id": attempt_id, "attempt_revision": att["revision"],
             "candidate_sha256": candidate["sha256"], "target_version": att["target_version"],
@@ -1059,8 +1597,8 @@ class LedgerService:
             "pack": run["pack"], "pack_hash": run["pack_hash"],
             "definition_hash": target.get("definition_hash"),
             "exit_codes": dict(checked.exit_codes), "score_field": checked.score_field,
-            "timeout_s": self.check_timeout, "timed_out": outcome.timed_out,
-            **self._heldout_hash(checked, checker["command"])}, SERVICE)
+            "timeout_s": self._check_limit(checked), "timed_out": outcome.timed_out,
+            **self._heldout_hash(checked, checker["command"]), **workspace}, SERVICE)
 
         result = {"verdict": outcome.verdict, "score": outcome.score, "state": None,
                   "checkrun_id": checkrun_id, "summary": outcome.summary,
@@ -1080,14 +1618,59 @@ class LedgerService:
         self.ledger.release_attempt(attempt_id, SERVICE)
         return result
 
-    @tool("human_owner", changes="attempt_id")
+    @tool("human_owner", changes="attempt_id", waits=True)
     def accept_result(self, actor: Actor, attempt_id: str, decision: dict) -> dict:
-        _decision_given("accept_result", decision)
-        att = self._get("Attempt", attempt_id)
-        state = self.ledger.transition(attempt_id, "accepted", {}, actor)
-        return {"attempt_id": attempt_id, "state": state,
-                "decision_id": self._record_decision(actor, "accept_result", decision,
-                                                     att["run_id"], attempt_id)}
+        """Accept a verified result by the owner's decision; under a standing
+        acceptance too, for a result the service did not accept. For a pack
+        that names a publish step, the result is then published outside the
+        lock (see `_settle`), and the answer carries the `publication`, or
+        `not_published` with the reason the result is not published (a
+        branch target's, or one whose unit is neither held nor lapsed)."""
+        with self._serving():
+            self._still_open_for("attempt_id", attempt_id)
+            _decision_given("accept_result", decision)
+            att = self._get("Attempt", attempt_id)
+            state = self.ledger.transition(attempt_id, "accepted", {}, actor)
+            out = {"attempt_id": attempt_id, "state": state,
+                   "decision_id": self._record_decision(actor, "accept_result", decision,
+                                                        att["run_id"], attempt_id)}
+        return {**out, **self._settle(attempt_id)}
+
+    def _settle(self, attempt_id: str) -> dict:
+        """Accept a verified result under its run's standing acceptance, and
+        publish an accepted one when its pack names a publish step, outside
+        the lock (see arf.publish.settle). Return the attempt's `state` and
+        its `publication`, when it was published; nothing for a run whose
+        pack has neither. It never raises: the call's own work is recorded
+        by then, so a failure is answered as a `publication` with
+        `recorded: false` (see arf.publish.unrecorded)."""
+        try:
+            return publish.settle(self, attempt_id)
+        except Exception as exc:
+            log.exception("attempt %s could not be settled", attempt_id)
+            out = {"publication": publish.unrecorded(exc)}
+            with self._lock:
+                if not self._closed:
+                    try:
+                        out["state"] = self.ledger.get("Attempt", attempt_id)["state"]
+                    except Exception:
+                        pass
+            return out
+
+    def _standing_decision(self, run_id: str) -> str | None:
+        """The ID of the owner's decision that started the run with a
+        standing acceptance; None for a run without one. Call under the lock."""
+        found = [d for d in self.ledger.query("Decision", run_id=run_id, action="start_run")
+                 if d.get("standing_acceptance") is True]
+        return found[0]["id"] if found else None
+
+    @tool("coordinator", changes="attempt_id", waits=True)
+    def publish_again(self, actor: Actor, attempt_id: str) -> dict:
+        """Run the pack's publish step again for an accepted result whose
+        publication holds no reference, or that has none (see
+        arf.publish.run)."""
+        return {"attempt_id": attempt_id,
+                "publication": publish.shown(publish.run(self, attempt_id))}
 
     @tool("coordinator", "human_owner", "worker", "referee")
     def open_output(self, actor: Actor, sha256: str) -> bytes:
@@ -1225,7 +1808,8 @@ class LedgerService:
     def _records_of(self, run: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         """The records of a run, by kind: the run, its targets (the scoring
         target among them), their checker drafts and checkers, its attempts
-        with their artifacts, checks, reviews and defects, and its messages."""
+        with their artifacts, checks, reviews and defects, its messages and
+        the units it took."""
         targets = [self.ledger.get("Target", run["scoring_target_id"])]
         targets += self.ledger.query("Target", run_id=run["id"])
         target_ids = {t["id"] for t in targets}
@@ -1233,7 +1817,8 @@ class LedgerService:
         attempt_ids = {a["id"] for a in attempts}
         records: dict[str, list[dict[str, Any]]] = {
             "Run": [run], "Target": targets, "Attempt": attempts,
-            "Message": self.ledger.query("Message", run_id=run["id"])}
+            "Message": self.ledger.query("Message", run_id=run["id"]),
+            "Unit": self.ledger.query("Unit", run_id=run["id"])}
         for kind in ("CheckerDraft", "Checker"):
             records[kind] = [r for r in self.ledger.query(kind) if r["target_id"] in target_ids]
         for kind in ("Artifact", "CheckRun", "Review", "Defect"):

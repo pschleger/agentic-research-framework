@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable
 
-from arf import figures, holdings
+from arf import figures, holdings, units
 from arf.pack import Pack
 from arf.ui import case, views
 from arf.ui.record import Record
@@ -18,7 +18,10 @@ DEAD_ENDS = ("refuted", "closed", "expired")
 def statistics(record: Record, pack_of: Callable[[dict], Pack | None],
                include_hidden: bool = False) -> dict:
     """What the project's cases add up to, per pack and in all. Hidden cases
-    are left out unless `include_hidden`; `hidden` counts them either way."""
+    are left out unless `include_hidden`; `hidden` counts them either way.
+    Where every case counted takes its instances from its pack's source,
+    `units` gives the units verified of the units taken (see `_units`); it is
+    None otherwise."""
     ledger = record.ledger
     runs = ledger.query("Run")
     hidden = sum(1 for r in runs if r.get("hidden") is True)
@@ -49,7 +52,8 @@ def statistics(record: Record, pack_of: Callable[[dict], Pack | None],
         packs = [pack_of(r) for r in mine]
         cases = [(p, r, views.best_of(ledger, r, p)) for r, p in zip(mine, packs)
                  if p is not None]
-        reach = (figures.joined_coverage(cases) if len(cases) == len(mine)
+        whole = len(cases) == len(mine)
+        reach = (figures.joined_coverage(ledger, cases) if whole
                  else {"covered": None, "instances": None})
         attempts = [a for r in mine for a in ledger.query("Attempt", run_id=r["id"])]
         attempt_ids = {a["id"] for a in attempts}
@@ -77,9 +81,26 @@ def statistics(record: Record, pack_of: Callable[[dict], Pack | None],
             "accepted": sum(1 for a in attempts if a["state"] == "accepted"),
             "dead_ends": sum(1 for a in attempts if a["state"] in DEAD_ENDS),
             "defects": sum(1 for d in defects if d["attempt_id"] in attempt_ids),
-            "tokens": tokens, "agent_time_s": wall, "first_at": first, "last_at": last})
+            "tokens": tokens, "agent_time_s": wall, "first_at": first, "last_at": last,
+            "units": _units(ledger, cases) if whole else None})
     return {"packs": rows, "total": _total(rows),
             "roles": [roles[role] for role in sorted(roles)], "hidden": hidden}
+
+
+def _units(ledger, cases: list[tuple]) -> dict | None:
+    """The units several runs took, each unit counted once, and those with a
+    verified or accepted result in any of them (see
+    arf.units.verified_of_taken); None unless every run takes its instances
+    from its pack's source. `cases` are `(pack, run, best)`."""
+    if not cases or not all(units.sourced(pack, run) for pack, run, _ in cases):
+        return None
+    taken: set[str] = set()
+    verified: set[str] = set()
+    for _, run, _ in cases:
+        mine, done = units.verified_of_taken(ledger, run)
+        taken |= mine
+        verified |= done
+    return {"verified": len(verified), "taken": len(taken)}
 
 
 def _total(rows: list[dict]) -> dict:
@@ -90,6 +111,7 @@ def _total(rows: list[dict]) -> dict:
     def recorded(field: str) -> int | float | None:
         values = [row[field] for row in rows if row[field] is not None]
         return sum(values) if values else None
+    counted = [row["units"] for row in rows]
     firsts = [row["first_at"] for row in rows if row["first_at"]]
     lasts = [row["last_at"] for row in rows if row["last_at"]]
     return {"pack": None, "cases": summed("cases"), "running": summed("running"),
@@ -98,7 +120,10 @@ def _total(rows: list[dict]) -> dict:
             "defects": summed("defects"), "tokens": recorded("tokens"),
             "agent_time_s": recorded("agent_time_s"),
             "first_at": min(firsts) if firsts else None,
-            "last_at": max(lasts) if lasts else None}
+            "last_at": max(lasts) if lasts else None,
+            "units": ({"verified": sum(u["verified"] for u in counted),
+                       "taken": sum(u["taken"] for u in counted)}
+                      if counted and None not in counted else None)}
 
 
 def instance(record: Record, project) -> dict:

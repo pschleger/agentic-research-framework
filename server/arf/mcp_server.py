@@ -39,6 +39,13 @@ completes it.
 While the project has `.arf/`, the process marks it as served, so that the
 plugin's hooks write to its inbox, and the last server to leave the project
 empties the inbox (see arf.inbox).
+
+While a session lives, a timer asks the service open at the time, every
+BEAT_EVERY_S seconds, to beat the units whose beat is due (see
+arf.units): the leases of the units runs hold are kept alive between calls.
+The timer never opens the project's record; once the record is opened again
+(after a pack's removal) it beats on the service opened then. It stops when
+the session closes.
 """
 from __future__ import annotations
 
@@ -76,6 +83,11 @@ ACTOR = {"type": "object",
 # The tools whose call attaches the session to the run it names, even when
 # it is attached to another.
 ATTACHING = ("start_run", "run_state")
+
+# How often, in seconds, the session's timer asks for the beats that are due.
+BEAT_EVERY_S = 30.0
+# How long closing waits for a beat under way to answer.
+BEAT_JOIN_S = 5.0
 
 NOT_STAMPED = ("the call reached the ledger without the stamp that names its caller. The arf "
                "plugin's PreToolUse hook writes it into every ledger call, so in this session "
@@ -123,13 +135,32 @@ class Session:
     """The project's ledger for one server process, opened on first use,
     and the run each Claude Code session it serves is attached to."""
 
-    def __init__(self, project: Project) -> None:
+    def __init__(self, project: Project, beat_every: float = BEAT_EVERY_S) -> None:
         self.project = project
         self.attached: dict[str, str] = {}
         self._opening = threading.Lock()
         # The mark that this process serves the project, held from now when
         # the project has `.arf/`, or else from when the record is created.
         self._served = inbox.announce(project.arf)
+        self._closing = threading.Event()
+        self._beating = threading.Thread(target=self._beat, args=(beat_every,),
+                                         name="arf-beat", daemon=True)
+        self._beating.start()
+
+    def _beat(self, every: float) -> None:
+        """Every `every` seconds until the session closes, ask the service
+        open at the time for the beats that are due. A project whose record
+        is closed is left closed."""
+        while not self._closing.wait(every):
+            service = self.project.service
+            if service is None:
+                continue
+            try:
+                service.beat_due()
+            except GuardError:
+                pass  # the service closed under the beat; the next one finds the open one
+            except Exception:
+                log.exception("the beat of the units the project's runs hold failed")
 
     def _attach(self, session_id: str, run_id: str) -> None:
         self.attached[session_id] = run_id
@@ -143,7 +174,7 @@ class Session:
         with self._opening:
             service = self.project.open()
             if getattr(service.ledger, "halted", None):
-                self.project.close()
+                self._close_project()
                 service = self.project.open()
             if self._served is None:
                 self._served = inbox.announce(self.project.arf)
@@ -186,7 +217,7 @@ class Session:
                 if not (prepared and self.project.service is None and os.path.lexists(journal)):
                     raise
                 if _stopped(exc):
-                    self.project.close()
+                    self._close_project()
                 raise StoreUnavailable(
                     f"the removal of pack {prepared[-1].pack} stopped part way: {exc}. Nothing "
                     f"is lost: its journal ({journal}) holds the removal, and the next call "
@@ -228,7 +259,7 @@ class Session:
             if not _stopped(exc):
                 raise
             with self._opening:
-                self.project.close()
+                self._close_project()
             raise StoreStopped(
                 f"the ledger's store stopped answering during this call ({exc}), so this step "
                 "may or may not have been recorded. The ledger is closed, and the next call "
@@ -239,13 +270,26 @@ class Session:
                          else args["run_id"])
         return result
 
+    def _close_project(self) -> None:
+        """Close the project, closing its service first: a call or a beat
+        still under way on it then changes nothing once the project's lock is
+        let go. Call holding `_opening`."""
+        service = self.project.service
+        if service is not None:
+            service.close()
+        self.project.close()
+
     def close(self) -> None:
-        """Record what the inbox still holds, close the project, and stop
-        marking it as served; the last server to leave empties the inbox."""
+        """Stop the timer, record what the inbox still holds, close the
+        project, and stop marking it as served; the last server to leave
+        empties the inbox."""
+        self._closing.set()
+        if self._beating is not threading.current_thread():
+            self._beating.join(BEAT_JOIN_S)
         with self._opening:
             if self.project.service is not None:
                 inbox.drain(self.project, self.project.service, self.attached)
-            self.project.close()
+            self._close_project()
             if self._served is not None:
                 served, self._served = self._served, None
                 inbox.leave(self.project.arf, served)

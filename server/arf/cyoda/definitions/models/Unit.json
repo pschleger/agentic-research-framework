@@ -1,0 +1,33 @@
+[
+  {
+    "ledger_id": "unit-000001",
+    "kind": "Unit",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "{\"id\": \"unit-000001\"}",
+    "chunks": [],
+    "chunk_count": 0,
+    "length": 21,
+    "sha256": "1a0909e5e1ded5ab7d58447d9da1f0c7be78acf320ce0b2bd056e5f0b2034749"
+  },
+  {
+    "ledger_id": "unit-000001",
+    "kind": "Unit",
+    "seq": 1,
+    "actor": {
+      "id": "worker-1",
+      "role": "worker"
+    },
+    "record": "",
+    "chunks": [
+      "00000000-0000-1000-8000-000000000001",
+      "00000000-0000-1000-8000-000000000002"
+    ],
+    "chunk_count": 2,
+    "length": 4294967296,
+    "sha256": "1a0909e5e1ded5ab7d58447d9da1f0c7be78acf320ce0b2bd056e5f0b2034749"
+  }
+]

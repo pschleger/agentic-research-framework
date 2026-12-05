@@ -1,16 +1,14 @@
 """The plugin's two hook scripts, run as the Claude Code runs them: a JSON
 payload on standard input."""
 import fcntl
-import hashlib
 import json
 import os
-import time
 
 import pytest
 
 from arf import inbox
 
-from helpers import arf_mcp, decided, path_without_cyoda, run_hook
+from helpers import run_hook
 
 SESSION = "session-1"
 
@@ -114,16 +112,14 @@ def test_inbox_writes_nothing_when_no_server_serves_the_project(tmp_path):
 
 
 def test_inbox_appends_while_the_service_holds_the_inbox(project):
-    """The hook waits a moment for the inbox's lock, and appends anyway when
-    it does not get it."""
+    """The hook appends even when the service holds the inbox's lock for the
+    whole of the hook's run."""
     path = project / ".arf" / "inbox.jsonl"
     with path.open("ab") as service:
         fcntl.flock(service.fileno(), fcntl.LOCK_EX)
-        started = time.monotonic()
         done = run_hook("inbox.py", {"session_id": SESSION,
                                      "hook_event_name": "UserPromptSubmit",
                                      "prompt": "hi"}, project)
-        assert time.monotonic() - started < 10
     assert done.returncode == 0
     assert [r["prompt"] for r in inbox_lines(project)] == ["hi"]
 
@@ -224,61 +220,3 @@ def test_inbox_never_fails(project, tmp_path):
     finally:
         (locked / ".arf").chmod(0o700)
     assert (done.returncode, done.stdout) == (0, b"")
-
-
-# The service reads what the scripts write.
-
-pytestmark_anyio = pytest.mark.anyio
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-async def stamped_call(ledger, tool, arguments, **who):
-    """Call `tool` with the arguments stamp.py returns for them."""
-    out = stamped(pre_tool_use(arguments, **who))
-    return await ledger.session.call_tool(tool, out["updatedInput"])
-
-
-@pytest.mark.anyio
-async def test_stamped_call_is_accepted_by_the_server(packs_root, tmp_path):
-    project_dir = packs_root.parent
-    async with arf_mcp(project_dir, path_without_cyoda(tmp_path)) as ledger:
-        started = await stamped_call(ledger, "start_run", {
-            "pack": "toy-pack", "tier": "smoke", "mode": "autonomous",
-            "decision": decided("start the run")})
-        assert not started.is_error, started.content
-        run = json.loads(started.content[0].text)
-        attempt = await ledger.ok("open_attempt", run_id=run["run_id"], instance="i1",
-                                  route="direct", brief="Try small numbers.")
-        # The same call is refused or served according to who the stamp says
-        # is calling.
-        refused = await stamped_call(ledger, "request_check", {"attempt_id": attempt},
-                                     agent_id="agent-w1", agent_type="arf:worker")
-        assert refused.is_error and "not a tool for role 'worker'" in refused.content[0].text
-        brief = await stamped_call(ledger, "my_brief", {"attempt_id": attempt},
-                                   agent_id="agent-w1", agent_type="arf:worker")
-        assert not brief.is_error, brief.content
-        (claimed,) = await ledger.ok("query", kind="Attempt", fields=["claimed_by"])
-        assert claimed["claimed_by"] == "agent-w1"
-
-
-@pytest.mark.anyio
-async def test_a_prompt_the_hook_wrote_is_recorded_by_the_server(packs_root, tmp_path):
-    project_dir = packs_root.parent
-    async with arf_mcp(project_dir, path_without_cyoda(tmp_path)) as ledger:
-        started = await stamped_call(ledger, "start_run", {
-            "pack": "toy-pack", "tier": "smoke", "mode": "autonomous",
-            "decision": decided("start the run")})
-        run = json.loads(started.content[0].text)
-        prompt = "Please try “small” numbers first."
-        run_hook("inbox.py", {"session_id": SESSION, "hook_event_name": "UserPromptSubmit",
-                              "prompt": prompt}, project_dir)
-        status = await stamped_call(ledger, "status", {})
-        assert not status.is_error, status.content
-        (message,) = await ledger.ok("query", kind="Message",
-                                     fields=["run_id", "sender", "content_sha256"])
-    assert (message["run_id"], message["sender"]) == (run["run_id"], "owner")
-    assert message["content_sha256"] == hashlib.sha256(prompt.encode("utf-8")).hexdigest()

@@ -8,7 +8,8 @@ Replay verifies that the log is whole (its hash chain, and the count in
 CheckRun again: the candidate and the checker come from `artifacts/`, the pack
 copy from `packs/`, and each is used only once its hash matches the one
 recorded. Held-out data is not part of an export; a reviewer who has it names
-its directory, which is used once its tree hash matches. The check runs as
+its directory, which is used once its tree hash matches. A check that used a workspace is run only
+when the reviewer names a directory to serve as it. The check runs as
 the service runs it (`arf.verifier.execute_check`), and its verdict and score
 are compared with the recorded ones.
 
@@ -35,7 +36,7 @@ from typing import Any
 
 from .ledger import ChainError, GuardError
 from .ledger.eventstore import EventLedger
-from .pack import CHECK_BUILTINS, fill, placeholders, tree_hash
+from .pack import CHECK_BUILTINS, PackError, fill, load_pack, placeholders, tree_hash
 from .verifier import CheckOutcome, execute_check
 
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -140,26 +141,31 @@ def pack_copy_name(name: str, digest: str) -> str:
 
 
 def check_command(checkrun: dict[str, Any], candidate: Any, checker: Any, pack: Any,
-                  heldout: Any = None) -> list[str]:
+                  heldout: Any = None, workspace: Any = None) -> list[str]:
     """The argv of a recorded check: its command template filled from its
     recorded parameters, with `candidate`, `checker`, `pack` and, for a check
-    that reads held-out data, `heldout` naming the files it runs on."""
+    that reads held-out data or a workspace, `heldout` and `workspace` naming
+    the files it runs on."""
     values = {**checkrun["params"], "candidate": candidate, "checker": checker, "pack": pack}
     if heldout is not None:
         values["heldout"] = heldout
+    if workspace is not None:
+        values["workspace"] = workspace
     return fill(checkrun["command_template"], values)
 
 
-def replay(export_dir: Path, heldout: Path | None = None) -> list[Replayed]:
+def replay(export_dir: Path, heldout: Path | None = None,
+           workspace: Path | None = None) -> list[Replayed]:
     """Run every CheckRun of the exported run again. `heldout` is the
-    held-out data directory, for checks that read it. Raise ChainError for
+    held-out data directory, for checks that read it, and `workspace` the
+    directory that serves as the workspace of checks that used one. Raise ChainError for
     an altered event log and ExportRefused for an export that cannot be
     replayed as a whole, in both cases before anything runs."""
-    return _replay(Path(export_dir), heldout)[1]
+    return _replay(Path(export_dir), heldout, workspace)[1]
 
 
-def _replay(export_dir: Path,
-            heldout: Path | None) -> tuple[dict[str, Any], list[Replayed]]:
+def _replay(export_dir: Path, heldout: Path | None,
+            workspace: Path | None = None) -> tuple[dict[str, Any], list[Replayed]]:
     """The run the export names and the checks run again."""
     loaded = load_export(export_dir)
     ledger, run = loaded.ledger, loaded.run
@@ -183,7 +189,7 @@ def _replay(export_dir: Path,
                             checkrun.get("score"), outcome_now.score if outcome_now else None,
                             times[checkrun["id"]])
         try:
-            results.append(_replay_check(export_dir, checkrun, heldout, result))
+            results.append(_replay_check(export_dir, checkrun, heldout, workspace, result))
         except Exception as exc:  # one check's failure is that check's result
             results.append(result("could_not_run", f"this check could not be run again: "
                                                    f"{type(exc).__name__}: {exc}"))
@@ -272,13 +278,24 @@ def _seconds(value: float) -> str:
     return f"{round(value, 1):g}s"
 
 
+def _workspace(workspace: Path | None) -> Path:
+    """The reviewer's workspace directory."""
+    if workspace is None:
+        raise _CannotRun("not replayed: needs a workspace; run again with --workspace DIR "
+                         "pointing at one")
+    workspace = Path(workspace).resolve()
+    if not workspace.is_dir():
+        raise _CannotRun(f"the workspace {workspace} does not exist")
+    return workspace
+
+
 def _replay_check(export_dir: Path, checkrun: dict[str, Any], heldout: Path | None,
-                  result) -> Replayed:
+                  workspace: Path | None, result) -> Replayed:
     template, params = checkrun["command_template"], dict(checkrun["params"])
     timeout = checkrun["timeout_s"]
     with tempfile.TemporaryDirectory(prefix="arf-replay-") as tmp:
         work = Path(tmp).resolve()
-        pack, heldout_dir = work / "pack", None
+        pack, heldout_dir, workspace_dir, env_names = work / "pack", None, None, ()
         try:
             candidate = _artifact(export_dir, checkrun["candidate_sha256"], "candidate")
             checker = _artifact(export_dir, checkrun["checker_hash"], "checker")
@@ -303,7 +320,16 @@ def _replay_check(export_dir: Path, checkrun: dict[str, Any], heldout: Path | No
                 if tree_hash(export_dir / where) != definition:
                     raise _CannotRun(f"the branch definition in the export, {where}, does not "
                                      "match the hash recorded for it")
+            try:
+                env_names = load_pack(pack).check_env
+            except PackError as exc:
+                raise _CannotRun(f"the pack copy in the export, {pack_copy_name(name, digest)}, "
+                                 f"cannot be loaded, so the environment its check names is "
+                                 f"unknown: {exc}") from exc
             unfilled = placeholders(template) - CHECK_BUILTINS - set(params)
+            if "workspace" in unfilled or "workspace_rev" in checkrun:
+                workspace_dir = _workspace(workspace)
+                unfilled.discard("workspace")
             if "heldout" in unfilled:
                 heldout_dir = _heldout(heldout, checkrun["heldout_hash"])
                 unfilled.discard("heldout")
@@ -316,8 +342,10 @@ def _replay_check(export_dir: Path, checkrun: dict[str, Any], heldout: Path | No
         checker_file.write_bytes(checker)
         checker_file.chmod(0o755)
         now = execute_check(
-            lambda path: check_command(checkrun, path, checker_file, pack, heldout_dir),
-            candidate, checkrun["exit_codes"], checkrun["score_field"], timeout)
+            lambda path: check_command(checkrun, path, checker_file, pack, heldout_dir,
+                                         workspace_dir),
+            candidate, checkrun["exit_codes"], checkrun["score_field"], timeout,
+            env_names=env_names)
     return _compared(checkrun, now, timeout, result)
 
 
@@ -389,11 +417,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("export", metavar="DIR", help="the export directory")
     parser.add_argument("--heldout", metavar="PATH", type=Path,
                         help="the pack's held-out data directory, for checks that read it")
+    parser.add_argument("--workspace", metavar="PATH", type=Path,
+                        help="a directory to serve as the workspace of checks that used one")
     parser.add_argument("--json", action="store_true",
                         help="print the results as a JSON list")
     args = parser.parse_args(argv)
     try:
-        run, results = _replay(Path(args.export), args.heldout)
+        run, results = _replay(Path(args.export), args.heldout, args.workspace)
     except ChainError as exc:
         print(f"arf-replay: the event log in {args.export} has been altered, so nothing was "
               f"run: {exc}", file=sys.stderr)

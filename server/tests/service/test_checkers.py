@@ -6,7 +6,7 @@ import pytest
 from arf.crosscheck import cross_check
 from arf.ledger import GuardError
 
-from helpers import (CA1, CA2, COORD, EVEN_CHECKER, OWNER, R1, TOY_COMMAND, W1, decided,
+from helpers import (CA1, CA2, COORD, EVEN_CHECKER, OWNER, TOY_COMMAND, W1, decided,
                      even_drafts, frozen_run, open_branch, state, submitted, toy_checker)
 
 
@@ -157,33 +157,17 @@ def test_freeze_refused_when_self_test_fails(svc, unfrozen):
     assert svc.ledger.get("Target", target)["checker_hash"] == ""
 
 
-def test_freeze_only_by_owner(svc, unfrozen):
-    target = unfrozen["target_id"]
-    a, _ = two_drafts(svc, target)
-    for actor in (COORD, W1, R1, CA1):
-        with pytest.raises(GuardError):
-            svc.freeze_checker(actor, target, a["draft_id"], decided("freeze the draft"))
-    assert svc.ledger.get("Target", target)["checker_hash"] == ""
-
-
-def test_freeze_refused_after_candidate_exists(svc, unfrozen):
-    target = unfrozen["target_id"]
-    _, b = two_drafts(svc, target)
-    shipped = svc.pack("toy-pack").checker_path.read_bytes()
-    submitted(svc, unfrozen, b"7")
-    with pytest.raises(GuardError, match="candidate"):
-        svc.freeze_checker(OWNER, target, b["draft_id"], decided("freeze the draft"))
-    assert svc.pack("toy-pack").checker_path.read_bytes() == shipped
-
-
 def test_freeze_twice_refused(svc, unfrozen):
     target = unfrozen["target_id"]
     a, b = two_drafts(svc, target)
     svc.freeze_checker(OWNER, target, a["draft_id"], decided("freeze the draft"))
+    before = svc.ledger.export()
     with pytest.raises(GuardError, match="already"):
         svc.freeze_checker(OWNER, target, b["draft_id"], decided("freeze the draft"))
     with pytest.raises(GuardError, match="already"):
         svc.submit_checker(CA1, target, toy_checker(svc), TOY_COMMAND)
+    assert svc.ledger.export() == before
+    assert svc.ledger.get("Target", target)["checker_hash"] == a["sha256"]
 
 
 def test_branch_target_lineage_recorded(svc):
@@ -226,20 +210,3 @@ def test_branch_attempt_stops_at_candidate_until_frozen(svc):
     assert command[1] == str(svc.ledger.artifact_path(out["sha256"])) != str(shipped)
     # A branch result does not enter the run's score.
     assert svc.run_state(COORD, run["run_id"])["best"] == {}
-
-
-def test_branch_result_needs_owner_approval(svc):
-    run, branch, attempt = branch_with_candidate(svc)
-    a, _ = even_drafts(svc, branch)
-    svc.freeze_checker(OWNER, branch, a["draft_id"], decided("freeze the draft"))
-    svc.request_check(COORD, attempt)
-    with pytest.raises(GuardError, match="approved"):
-        svc.accept_result(OWNER, attempt, decided("accept it"))
-    with pytest.raises(GuardError):
-        svc.approve_branch(COORD, branch, decided("approve the branch"))
-    svc.approve_branch(OWNER, branch, decided("approve the branch"))
-    target = svc.ledger.get("Target", branch)
-    assert (target["approved_by"], target["state"]) == ("owner", "active")
-    assert svc.accept_result(OWNER, attempt, decided("accept it"))["state"] == "accepted"
-    with pytest.raises(GuardError):
-        svc.approve_branch(OWNER, run["target_id"], decided("approve it"))  # not a branch

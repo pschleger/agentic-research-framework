@@ -5,7 +5,7 @@
 // is opened, the older events loaded) is kept here across renders.
 
 import { DASH, add, el, figure, icon, number, rescroll, scrollsOf, seconds, since, strip, tag, tokens,
-         duration } from "./dom.js";
+         duration, unitsVerified } from "./dom.js";
 import { result } from "./case-result.js";
 import { evidence } from "./case-evidence.js";
 import { path } from "./case-path.js";
@@ -145,6 +145,7 @@ export function render(root, c, project, arrived) {
   const page = el("div", { class: "case" },
     el("a", { class: "crumb", href: "/" }, icon("arrow-left"), "Cases"),
     head(c),
+    c.summary.stopped ? stoppedLine(c.summary.stopped) : null,  // when the source gave a reason
     c.summary.hidden ? hiddenLine(c.summary.id) : null,
     c.summary.pack_missing ? el("p", { class: "lede" }, MISSING_PACK) : null,
     tabs(c));
@@ -180,16 +181,31 @@ function head(c) {
     el("div", { class: "case-id" },
       el("h1", {}, s.pack),
       el("p", { class: "sub" }, el("span", { class: "mono" }, s.id),
-         ` · tier ${s.tier} · ${s.mode} mode · ${reviews}`),
+         ` · tier ${s.tier} · ${s.mode} mode · ${reviews}`,
+         // A run whose verified results are accepted without a further question:
+         // the owner's decision that says so, by its ID.
+         s.standing_acceptance
+           ? [" · standing acceptance ",
+              el("span", { class: "mono" }, s.standing_acceptance)]
+           : null),
       el("div", { class: "tags" }, tag(ended ? "ended" : "running"),
+         s.stopped !== null ? tag("stopped") : null,
          s.hidden ? hiddenTag() : null, s.ready.length ? tag("ready") : null),
       strip(s.attempt_states, true)),
     el("div", { class: "figs" },
       figure(number(s.score), (ended ? "final score" : "score so far") + named, "#result"),
-      figure(s.covered === null || s.instances === null ? DASH : `${s.covered} / ${s.instances}`,
-             "instances covered", "#result"),
+      s.units
+        ? figure(unitsVerified(s.units), "units verified", "#result")
+        : figure(s.covered === null || s.instances === null ? DASH : `${s.covered} / ${s.instances}`,
+                 "instances covered", "#result"),
       figure(span, ended ? "from start to end" : "since the start", "#cost"),
       figure(tokens(s.tokens), "tokens", "#cost")));
+}
+
+// What a stopped case's page says under its header, whose tags mark it Stopped:
+// what its source said when it told the run to take no more units.
+function stoppedLine(reason) {
+  return el("p", { class: "lede written" }, "Its source told the run to take no more units: ", reason);
 }
 
 // What a hidden case's page says under its header: the way to show it again.

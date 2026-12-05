@@ -128,7 +128,6 @@ R2 = Actor("referee-2", "referee")
 R3 = Actor("referee-3", "referee")
 CA1 = Actor("author-1", "checker_author")
 CA2 = Actor("author-2", "checker_author")
-EVERYONE = (OWNER, COORD, W1, R1, CA1)
 
 TOY = "toy-pack"
 
@@ -147,6 +146,141 @@ def freeze_toy(svc, target_id, pack=TOY):
         draft = svc.ledger.create("CheckerDraft", {"target_id": target_id, "sha256": sha,
                                                    "command": p.command}, author)
     return svc.ledger.freeze_checker(target_id, draft, OWNER)
+
+
+DESK_FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "desk-pack"
+
+
+def install_desk(packs_root):
+    """Put the desk pack into the project's packs, with a tier of instances of
+    its own (`plain`, instance `p1`) and a revision command that reads the file
+    `REVISION` of the workspace, and make the workspace directory the pack names,
+    holding `REVISION`. Return the workspace."""
+    pack = packs_root / "desk-pack"
+    shutil.copytree(DESK_FIXTURE, pack)
+    manifest = (pack / "pack.toml").read_text()
+    manifest = manifest.replace('["git", "-C", "{workspace}", "rev-parse", "HEAD"]',
+                                '["cat", "{workspace}/REVISION"]')
+    manifest += '\n[tiers.plain]\ninstances = [{ id = "p1", params = { n = 10 } }]\n'
+    (pack / "pack.toml").write_text(manifest)
+    workspace = packs_root.parent / "workspace" / "desk"
+    workspace.mkdir(parents=True)
+    (workspace / "REVISION").write_text("r-1\n")
+    return workspace
+
+
+def desk_run(svc, tier="plain"):
+    """A run on the desk pack with its checker frozen."""
+    return frozen_run(svc, tier=tier, pack="desk-pack")
+
+
+def desk_workspace(svc):
+    """The desk pack's workspace in the service's project."""
+    return pathlib.Path(svc.project_dir) / "workspace" / "desk"
+
+
+def desk_says(svc, **answers):
+    """Script the desk pack's stand-in source: for each subcommand, the
+    answers its next calls give, in order (see the fixture's desk.py)."""
+    (desk_workspace(svc) / "script.json").write_text(json.dumps(answers))
+
+
+def desk_calls(svc):
+    """The calls the stand-in source has had, oldest first."""
+    log = desk_workspace(svc) / "calls.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def desk_env(svc, command):
+    """The names of the environment variables the stand-in source's last
+    `command` ran with."""
+    return json.loads((desk_workspace(svc) / f"env-{command}.json").read_text())
+
+
+def desk_beats(svc):
+    """The beats the stand-in source has had, oldest first."""
+    return [call for call in desk_calls(svc) if call["command"] == "beat"]
+
+
+def waited(condition, seconds=10.0):
+    """Whether `condition()` holds within `seconds`, asked every 10 ms."""
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def unit(unit_id="u-1", n="10", text=None, lease=True, revision=None, **more):
+    """An answer of the stand-in source's `next` that hands out a unit. `lease`
+    is True for a lease that ends in 2030, False for none, or the lease itself."""
+    if lease is True:
+        lease = {"id": f"lease-{unit_id}", "expires_at": "2030-01-01T00:00:00Z"}
+    return {"print": {"unit": {
+        "id": unit_id, "params": {"n": n} if n is not None else {},
+        "text": {"title": f"Unit {unit_id}"} if text is None else text,
+        "lease": lease or None,
+        "revision": revision, **more}}}
+
+
+def take(svc, run, unit_id="u-1", n="10", **kwargs):
+    """Take a unit for the run from the stand-in source; return the answer."""
+    desk_says(svc, next=[unit(unit_id, n, **kwargs)])
+    return svc.next_unit(COORD, run["run_id"])
+
+
+def standing_run(svc, tier="solid"):
+    """A run of the desk pack under the owner's standing acceptance, with its
+    checker frozen."""
+    run = svc.start_run(OWNER, "desk-pack", tier, "autonomous", decided("start the run"),
+                        standing_acceptance=True)
+    if not run["checker_frozen"]:
+        freeze_toy(svc, run["target_id"], "desk-pack")
+    return run
+
+
+def candidate(svc, run, unit_id="u-1", data=b"7", **opened):
+    """An attempt on the unit with a candidate submitted."""
+    attempt = svc.open_attempt(COORD, run["run_id"], unit_id, "direct", "Prove it.", **opened)
+    svc.my_brief(W1, attempt)
+    svc.submit_candidate(W1, attempt, data, "the integer", "cat candidate")
+    return attempt
+
+
+def proved(svc, run, unit_id="u-1", data=b"7", **answers):
+    """Take the unit, prove it and request the check; the attempt and the
+    check's answer. `answers` script the stand-in source's other commands
+    (see `desk_says`)."""
+    desk_says(svc, next=[unit(unit_id)], **answers)
+    svc.next_unit(COORD, run["run_id"])
+    attempt = candidate(svc, run, unit_id, data)
+    return attempt, svc.request_check(COORD, attempt)
+
+
+def timing_out(monkeypatch, step, times=None):
+    """Make `command.run` answer, for the pack command whose arguments name
+    `step` (`next`, `beat`, `publish`), as it answers a command that ran past
+    its limit, without running it: for the first `times` such runs, or every
+    one. Other commands run. Return the limits those runs were given."""
+    from arf import command
+    real = command.run
+    limits = []
+
+    def run(argv, cwd, env_names=(), timeout=120):
+        if step not in argv or (times is not None and len(limits) >= times):
+            return real(argv, cwd, env_names, timeout)
+        limits.append(timeout)
+        return command.Outcome(None, None, "", f"{argv[0]!r} timed out after {timeout:g}s")
+    monkeypatch.setattr(command, "run", run)
+    return limits
+
+
+def publishes(svc):
+    """The publish steps the stand-in source has run, oldest first."""
+    return [call for call in desk_calls(svc) if call["command"] == "publish"]
 
 
 def reregister(svc, packs_root, pack=TOY):

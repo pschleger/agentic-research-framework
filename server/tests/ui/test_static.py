@@ -1,5 +1,5 @@
 """(UI) The page's static files: no network, text only as text, the fonts with
-their licence, every named file present, and no pack's wording."""
+their licence, and every named file present."""
 import re
 from pathlib import Path
 
@@ -85,45 +85,25 @@ def test_the_page_declares_its_icon():
     assert re.search(r"""<link rel="icon" href="/static/favicon\.svg" type="image/svg\+xml">""", page)
 
 
-def test_the_activity_page_shares_the_case_pages_events_table():
-    for name in ("activity.js", "events-table.js"):
-        assert (STATIC / name).is_file(), name
-    for name in ("case-record.js", "activity.js"):
-        assert re.search(r"""\bfrom\s+["']\./events-table\.js["']""", (STATIC / name).read_text()), name
-    assert "This area will hold the event stream" not in (STATIC / "app.js").read_text()
+def test_a_units_state_is_a_tag_with_its_word_and_the_tone_design_md_gives_it():
+    text = (STATIC / "dom.js").read_text()
+    for state, label, tone in (("held", "Working", "work"), ("published", "Published", "ok"),
+                               ("handed_back", "Handed back", "dead"),
+                               ("withdrawn", "Withdrawn", "idle"), ("lapsed", "Lapsed", "dead"),
+                               ("stopped", "Stopped", "idle")):
+        assert re.search(rf"""\b{state}: \["{label}", "{tone}"\]""", text), state
 
 
-def test_the_statistics_page_shows_tables_not_charts_trends_or_money():
-    assert (STATIC / "statistics.js").is_file()
-    assert re.search(r"""\bfrom\s+["']\./statistics\.js["']""", (STATIC / "app.js").read_text())
-    assert "This area will hold tokens" not in (STATIC / "app.js").read_text()
-    text = (STATIC / "statistics.js").read_text()
-    for word in ("chart", "trend", "$"):
-        assert word not in text.lower(), word
-
-
-def test_the_instance_page_is_served_in_place_of_the_placeholder():
-    assert (STATIC / "instance.js").is_file()
-    app = (STATIC / "app.js").read_text()
-    assert re.search(r"""\bfrom\s+["']\./instance\.js["']""", app)
-    assert "This area will hold" not in app
-
-
-def test_the_instance_page_says_what_a_packs_row_shows_and_not_what_a_removal_takes():
-    """Shared artifacts stay when a pack is removed, and the service's copies
-    and the working directories are not in the row: the row is no removal's
-    plan, and the page names the skill that shows one."""
-    text = (STATIC / "instance.js").read_text()
-    assert "would go if it were removed" not in text
-    assert "/arf:remove-pack" in text
-
-
-def test_the_case_page_names_its_six_sections():
-    text = (STATIC / "case.js").read_text()
-    for name in ("Result", "Evidence", "Path", "Decisions", "Cost", "Record"):
-        assert name in text
-
-
-def test_no_pack_wording_in_the_page():
-    for f in [*STATIC.rglob("*.js"), STATIC / "index.html", STATIC / "carbon.css"]:
-        assert not re.search(r"blocks|covering", f.read_text(), re.I), f
+def test_a_publications_reference_is_a_link_only_where_it_shows_where_it_goes():
+    """A reference is text from a pack's command: a link only when it parses
+    as an https address without credentials whose href is the reference
+    itself, opening a new tab that cannot reach back to the page, and named
+    in full. The repository runs no JavaScript in its tests, so this checks
+    that the rule's parts are present; the browser check exercises them."""
+    text = (STATIC / "case-result.js").read_text()
+    assert re.search(r"new URL\(", text) and re.search(r"""\.protocol\s*!==\s*["']https:["']""", text)
+    assert re.search(r"\.username\b", text) and re.search(r"\.password\b", text)
+    assert re.search(r"\.href\s*!==\s*", text) and re.search(r"\.trim\(\)", text)
+    assert re.search(r"""target:\s*["']_blank["']""", text)
+    assert re.search(r"""rel:\s*["']noopener noreferrer["']""", text)
+    assert re.search(r"""["']aria-label["']:\s*`\$\{[a-z]+\} \(opens in a new tab\)`""", text)

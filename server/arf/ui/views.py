@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from arf import figures
+from arf import figures, units
 from arf.ledger.interface import ATTEMPT_STATES
 from arf.pack import Pack
 from arf.ui.record import Record
@@ -76,7 +76,13 @@ def run_moment(event: dict) -> str | None:
 
 
 def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
-    """One case as the overview shows it."""
+    """One case as the overview shows it. For a run whose tier takes its
+    instances from the pack's source, `units` gives how many units it took
+    and how they stand (see arf.units.counts) and `stopped` what its source
+    said when it told the run to take no more units (None until then); both
+    are None for any other run. `standing_acceptance` is the ID of the
+    owner's decision that started the run with a standing acceptance, None
+    for a run without one."""
     ledger = record.ledger
     ended = run["state"] == "ended"
     created = ended_at = None
@@ -95,17 +101,21 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
         score, covered, instances = run["final_score"], run["covered"], run["instances"]
     elif pack:
         score = figures.score(pack, best)
-        reach = figures.coverage(pack, run, best)
+        reach = figures.coverage(ledger, pack, run, best)
         covered, instances = reach["covered"], reach["instances"]
     else:
         score = covered = instances = None
     tokens = figures.total_tokens(figures.usage(ledger, run["id"]))
+    sourced = units.sourced(pack, run)
     return {
         "id": run["id"], "pack": run["pack"], "tier": run["tier"], "mode": run["mode"],
         "state": run["state"], "started_at": created, "ended_at": ended_at,
         "score": score, "score_name": pack.per_instance if pack else None,
         "better": pack.better if pack else None,
         "covered": covered, "instances": instances,
+        "units": units.counts(ledger, run) if sourced else None,
+        "stopped": run.get("stopped") if sourced else None,
+        "standing_acceptance": _standing_decision(ledger, run),
         "tokens": tokens,
         "agents_at_work": 0 if ended else _agents_at_work(ledger, attempts),
         "attempts_by_state": {s: n for s, n in counts.items() if n},
@@ -116,6 +126,16 @@ def case_summary(record: Record, run: dict, pack: Pack | None) -> dict:
         "pack_missing": pack is None,
         "hidden": run.get("hidden") is True,  # a record without the field is not hidden
     }
+
+
+def _standing_decision(ledger, run: dict) -> str | None:
+    """The ID of the start decision that carries the run's standing
+    acceptance; None for a run without one."""
+    if run.get("standing_acceptance") is not True:
+        return None
+    found = [d["id"] for d in ledger.query("Decision", run_id=run["id"], action="start_run")
+             if d.get("standing_acceptance") is True]
+    return found[0] if found else None
 
 
 def cases(record: Record, pack_of: Callable[[dict], Pack | None]) -> dict:

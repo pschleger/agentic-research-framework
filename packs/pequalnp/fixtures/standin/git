@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Stand-in for git, for the pack's fixtures, which hold no repository (a
+pack cannot carry one). A case's workspace `<case>/ws` has its repository's
+state in `<case>/git.json`: `{"head": <commit>, "files": {<path>: <sha256>},
+"flags": {<path>: <tag>}, "config": [[<scope>, <key>, <value>], ...]}`, the
+files committed at HEAD, the index's tags of those marked otherwise than
+`H`, and the configuration's entries. It answers what the checker asks:
+
+    git -C <ws> rev-parse --show-toplevel
+    git -C <ws> rev-parse HEAD
+    git -C <ws> config --list --show-scope -z
+    git -C <ws> ls-files -v -z
+    git -C <ws> ls-files -s -z
+    git -C <ws> hash-object --no-filters --stdin-paths
+    git -C <ws> diff --cached --no-ext-diff --name-only -z HEAD
+    git -C <ws> status --porcelain=v1 -z --untracked-files=all
+
+as git gives them, with a file's SHA-256 standing for its object ID: the
+configuration; the tag of each committed file; the index's entries, which
+are HEAD's (so the cached diff is empty); the ID of each file named on
+standard input; and the status, ` M` for a committed file whose bytes differ,
+` D` for one that is gone, `??` for a file that is not committed, except
+files tagged assume-unchanged (lowercase) or skip-worktree (`S`), which git
+does not compare.
+"""
+import hashlib
+import json
+import os
+import sys
+
+
+def main(args):
+    if len(args) < 3 or args[0] != "-C":
+        print("the stand-in git needs -C <workspace>", file=sys.stderr)
+        return 1
+    ws, rest = os.path.realpath(args[1]), args[2:]
+    repo = json.load(open(os.path.join(os.path.dirname(ws), "git.json")))
+    if rest == ["rev-parse", "--show-toplevel"]:
+        print(ws)
+        return 0
+    if rest == ["rev-parse", "HEAD"]:
+        print(repo["head"])
+        return 0
+    flags = repo.get("flags", {})
+    if rest == ["ls-files", "-v", "-z"]:
+        sys.stdout.write("".join("%s %s\0" % (flags.get(p, "H"), p) for p in sorted(repo["files"])))
+        return 0
+    if rest == ["config", "--list", "--show-scope", "-z"]:
+        sys.stdout.write("".join("%s\0%s\n%s\0" % tuple(e) for e in repo.get("config", [])))
+        return 0
+    if rest == ["ls-files", "-s", "-z"]:
+        sys.stdout.write("".join("100644 %s 0\t%s\0" % (digest, path)
+                                 for path, digest in sorted(repo["files"].items())))
+        return 0
+    if rest == ["hash-object", "--no-filters", "--stdin-paths"]:
+        for path in sys.stdin.read().splitlines():
+            print(hashlib.sha256(open(os.path.join(ws, path), "rb").read()).hexdigest())
+        return 0
+    if rest == ["diff", "--cached", "--no-ext-diff", "--name-only", "-z", "HEAD"]:
+        return 0
+    if rest == ["status", "--porcelain=v1", "-z", "--untracked-files=all"]:
+        seen, out = set(), []
+        for folder, _, names in os.walk(ws):
+            for name in names:
+                full = os.path.join(folder, name)
+                path = os.path.relpath(full, ws).replace(os.sep, "/")
+                seen.add(path)
+                digest = hashlib.sha256(open(full, "rb").read()).hexdigest()
+                if path not in repo["files"]:
+                    out.append("?? " + path)
+                elif flags.get(path, "H").islower() or flags.get(path, "H") == "S":
+                    continue
+                elif repo["files"][path] != digest:
+                    out.append(" M " + path)
+        out += [" D " + path for path in repo["files"] if path not in seen]
+        sys.stdout.write("".join(entry + "\0" for entry in sorted(out)))
+        return 0
+    print("the stand-in git does not know: " + " ".join(rest), file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

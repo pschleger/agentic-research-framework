@@ -75,7 +75,8 @@ function chain(view, e) {
        d.reproduced ? "reproduced" : "not reproduced", " · ", at(d.at)]));
   }
   if (e.acceptance) {
-    links.push(link("ok", "Accepted by the owner",
+    links.push(link("ok", e.acceptance.standing ? "Accepted under the owner's standing decision"
+                                                : "Accepted by the owner",
       [view.ref(e.acceptance.decision_id), " · ", at(e.acceptance.at)]));
   } else if (c.ready.some((r) => r.id === e.attempt_id)) {
     links.push(link("wait", "Ready for your decision", "Decide in the session"));

@@ -34,6 +34,7 @@ CREATE_ROLES: dict[str, set[str]] = {
     "Message": {"service"},
     "Usage": {"service"},
     "Decision": {"human_owner"},
+    "Unit": {"service"},
 }
 
 # (kind, field) -> roles that may change it through update().
@@ -46,9 +47,19 @@ UPDATABLE: dict[tuple[str, str], set[str]] = {
     ("Run", "covered"): {"human_owner"},
     ("Run", "instances"): {"human_owner"},
     ("Run", "hidden"): {"human_owner"},
+    # What a run's source said when it told the run to take no more units.
+    ("Run", "stopped"): {"service"},
     ("Attempt", "review_slots"): {"coordinator", "service"},
     ("Attempt", "claim"): {"worker"},
     ("Attempt", "notes"): {"worker"},
+    # What the pack's publish step did with an accepted result.
+    ("Attempt", "publication"): {"service"},
+    ("Unit", "state"): {"service"},
+    ("Unit", "reason"): {"service"},
+    ("Unit", "settled_at"): {"service"},
+    ("Unit", "release"): {"service"},
+    # Who gave a settled unit's reason: its source, or the service itself.
+    ("Unit", "reason_from"): {"service"},
 }
 
 REVISION_FIXED = {"id", "revision", "state", "author", "claimed_by", "review_slots",
@@ -235,6 +246,10 @@ class EventLedger(abc.ABC):
             if actor.id in guards.attempt_authors(self, att):
                 _refuse("a Defect is never filed by an author of the attempt")
             extra["reproduced"] = False
+        if kind == "Unit":
+            self._stored("Run", fields["run_id"])
+            guards.check_new_unit(self, fields)
+            extra.update(reason=fields.get("reason"), settled_at=fields.get("settled_at"))
         if kind == "CheckerDraft":
             self._stored("Target", fields["target_id"])
             extra["author"] = actor.id
@@ -314,6 +329,8 @@ class EventLedger(abc.ABC):
                 _refuse("this run's mode is locked")
         if kind == "Run" and "state" in changes and changes["state"] not in RUN_STATES:
             raise ValueError(f"unknown run state {changes['state']!r}")
+        if kind == "Unit":
+            guards.check_unit_change(record, changes)
         if kind == "Attempt" and {"claim", "notes"} & set(changes):
             if actor.id != record["claimed_by"]:
                 _refuse("only the worker that holds the attempt changes its claim")

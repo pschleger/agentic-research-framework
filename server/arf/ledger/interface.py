@@ -19,7 +19,7 @@ MODES = ("hands_on", "checkpoint", "autonomous")
 RUN_STATES = ("open", "ended")
 
 KINDS = ("Run", "Target", "Attempt", "Artifact", "CheckRun", "Review", "Defect",
-         "Checker", "CheckerDraft", "Message", "Usage", "Decision")
+         "Checker", "CheckerDraft", "Message", "Usage", "Decision", "Unit")
 
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "Run": ("scoring_target_id", "scoring_target_version", "baseline_rev", "fixture_rev",
@@ -40,7 +40,16 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     # A decision of the owner's: the question put to them, their answer in
     # their own words, and the action taken on it.
     "Decision": ("run_id", "action", "question", "answer"),
+    # A unit of work a run took from its pack's source: the source's ID for
+    # it (`unit`), its parameters, its text for the agents, its lease and the
+    # source's revision, and how it stands.
+    "Unit": ("run_id", "unit", "params", "text", "lease", "revision", "state", "taken_at"),
 }
+
+# A unit is held from when it is taken until it settles in one of the other
+# states. Only a held unit is handed back or kept by a beat; a lapsed unit
+# may still be published.
+UNIT_STATES = ("held", "published", "handed_back", "withdrawn", "lapsed")
 
 ATTEMPT_STATES = ("open", "candidate", "in_review", "verified", "accepted",
                   "refuted", "known", "closed", "expired")

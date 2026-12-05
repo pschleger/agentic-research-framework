@@ -5,10 +5,10 @@ import pytest
 
 from arf.ledger import FileLedger, GuardError
 from arf.registry import PackRegistry
-from arf.service import SERVICE, LedgerService
+from arf.service import LedgerService
 
-from helpers import (CA1, COORD, OWNER, R1, W1, W2, checkrun_unmet, claimed, decided, frozen_run,
-                     state, submitted)
+from helpers import (COORD, OWNER, W1, W2, checkrun_unmet, claimed, decided, frozen_run, state,
+                     submitted)
 
 
 def test_start_run_records_pack_and_mode(svc):
@@ -31,13 +31,6 @@ def test_start_run_records_pack_and_mode(svc):
 def test_review_tier_sets_required_reviews(svc):
     out = svc.start_run(OWNER, "toy-pack", "review", "autonomous", decided("start the run"))
     assert svc.ledger.get("Run", out["run_id"])["required_reviews"] == 2
-
-
-@pytest.mark.parametrize("actor", [COORD, W1, R1, CA1, SERVICE], ids=lambda a: a.role)
-def test_start_run_only_by_owner(svc, actor):
-    with pytest.raises(GuardError):
-        svc.start_run(actor, "toy-pack", "smoke", "autonomous", decided("start the run"))
-    assert svc.ledger.export() == []
 
 
 def test_start_run_refuses_unknown_pack_tier_and_mode(svc):

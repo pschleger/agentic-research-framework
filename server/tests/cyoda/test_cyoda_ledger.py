@@ -332,7 +332,6 @@ def test_large_event_is_held_in_chunks(client, tmp_path):
     assert entity["data"]["chunk_count"] > 1
 
 
-@pytest.mark.slow
 def test_12_mib_claim_round_trips(client, tmp_path):
     led = open_ledger(client, tmp_path)
     claim = "z" * (12 * 1024 * 1024)

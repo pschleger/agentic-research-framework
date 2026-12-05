@@ -67,7 +67,7 @@ The toy pack also holds a reference `checker.py`, which the framework's own test
 
 Eight decisions are yours. The coordinator puts each to you in plain language, with what you need to decide and its recommendation, and records your answer exactly as you gave it, with the choices it offered, if any. You can ask for more, or to see anything in full, before you answer.
 
-- **Starting a run:** the pack, tier, mode and budget. The run checks against a copy of the pack as it is at that moment.
+- **Starting a run:** the pack, tier, mode and budget. The run checks against a copy of the pack as it is at that moment. For a pack that permits it, the same decision can include a standing acceptance: results the check verifies are then accepted, and published, without a question each. It covers accepting and publishing and nothing else; every other decision below stays yours. See "Taking part in pequalnp".
 - **Freezing a checker:** which of two independently written checkers judges every result on the target. Once frozen it cannot be changed for that target version, which is what makes its verdicts comparable.
 - **Accepting a result:** whether a verified result stands. An accepted result is final: it cannot be revised or refuted after that.
 - **Approving a branch target:** whether a related question found during the run may have its results accepted and reported, beside the run's score and never in it.
@@ -161,3 +161,60 @@ A problem pack describes one research problem: the question, its instances, how 
 ```
 
 The skill works through the pack with you, writes it to `packs/my-problem/` and ends with the manifest validator. The checker is not written at this stage: it comes from the first run on the pack, where two agents write one each from the specification alone and you choose which to freeze. A pack can instead ship a frozen checker, recorded in its `pack.toml` with its hash and authors; the coordinator tells you when it does, and starting the run adopts it once it passes the pack's fixtures.
+
+## Taking part in pequalnp
+
+[pequalnp.com](https://pequalnp.com) cuts an attack on P vs NP into units of work. Its desk hands out one unit at a time to a GitHub account: one exact Lean 4 statement to prove. A proof counts when the project's own checker accepts it, sent as a pull request to `open-goat/pequalnp-proofs` from your fork. The pack `packs/pequalnp/` in the framework's repository does this from a project: one run takes a unit, has agents prove it, checks the proof with Lean, sends it as a pull request, hands the unit back when it cannot be proved, and takes the next, until you end the run. The pack's `SPEC.md` describes it in full.
+
+Only units of kind `prove` are taken. The tier is the desk's level: `warmup`, `solid`, `hard` or `open`.
+
+### Setup, once
+
+You need `git`, `gh`, `curl`, `python3` and `bash`, and `elan` for Lean, on your `PATH`. The setup downloads Lean's Mathlib build, about 10 GB in all. In the project's directory:
+
+1. `GH_CONFIG_DIR=<project>/workspace/gh gh auth login`: choose HTTPS and sign in as the GitHub account that is to take part. The `workspace/gh` directory is the GitHub CLI's configuration for the pack: when it exists, every program the pack runs uses it, so you can take part under an account other than your default without switching accounts anywhere else. Without it, the pack uses your default sign-in.
+2. In `<project>/workspace`: `GH_CONFIG_DIR=$PWD/gh gh repo fork open-goat/pequalnp-proofs --clone`. This puts your fork's clone at `workspace/pequalnp-proofs`, with `origin` pointing at the fork.
+3. In the clone: `git config --local user.name` and `git config --local user.email`, with that account's no-reply address (`ID+LOGIN@users.noreply.github.com`; GitHub, Settings, Emails). Turn on "Keep my email addresses private" and "Block command line pushes that expose my email" there. The setup check refuses a clone whose `user.email` is not a no-reply address, unless you set `git config --local arf.pequalnp.publicEmail true` in the clone to say your address may be public.
+4. Lean: install `elan`, then run `lake exe cache get` in the clone's `lean/` directory. It fetches several gigabytes.
+
+Git's credentials need no setup: the pack gives every git it runs the GitHub CLI's credential helper, with the same configuration directory, so a push uses the sign-in that `gh` uses.
+
+To take part under your default sign-in, `gh` must already be signed in as that account. There is no `workspace/gh`: leave out step 1, make the `workspace` directory yourself, and run step 2 there without `GH_CONFIG_DIR=$PWD/gh`.
+
+Copy the pack into the project, as committed in the checkout, so that nothing the checkout's tests leave beside it (such as Python's `__pycache__`) is copied with it:
+
+```
+git -C <checkout> archive HEAD packs/pequalnp | tar -x -C <project>
+```
+
+The pack's setup check names what is missing: a program (`lake` among them), `gh` not signed in, a workspace that is not a git clone, git configuration the pack refuses (a `hook.*` entry in your global or system configuration among it; the pack's `SPEC.md`, section "The environment", lists them), an `origin` that is not your fork (the upstream repository itself, or a repository of an account other than the one `gh` acts as), a `user.email` that is not a no-reply address, no `user.name`, or no `tools/pnp.sh` in the clone. The coordinator runs it before it asks you to start, and if it is not met it tells you what is missing and stops. If it is met, the question to you names the GitHub login the run will act as, and the commit's name and no-reply address. Publishing checks the account, the fork and the email again before each pull request.
+
+### Running it
+
+Start in Claude Code with the desk's level as the tier:
+
+```
+/arf:run pequalnp --tier warmup
+```
+
+The first real unit is a public pull request from your account. Do it at level `warmup`, and watch it.
+
+You decide once, when the run starts, whether verified proofs are accepted and sent without a question each, which is the standing acceptance. The coordinator puts it in the start decision and tells you what it covers: accepting and publishing. Changing the mode and ending the run stay yours. The pack ships its checker, a program that runs the site's own check and adds checks of the proof's statement and axioms, and starting the run adopts it once it passes the pack's fixtures; the coordinator tells you how it decides. If you say no, each verified proof comes to you as an ordinary acceptance, and is sent after you accept it.
+
+A proof file may hold what the site's own rules allow; the pack's `SPEC.md`, section "The candidate", says what that is. The checker runs the site's own check and adds two of its own: that the theorem proves the unit's exact statement, and that the proof uses no axiom beyond Lean's standard three. A check can take up to the pack's `[checker] timeout_s` and sending a proof up to its `[publish] timeout_s`, both set in `packs/pequalnp/pack.toml`.
+
+Before each unit the pack brings the clone's `main` up to date with the upstream repository, and runs the site's own script (`tools/pnp.sh` in the clone) as it finds it. A new version of the script is run as it arrives; each unit records the script it was taken with, and the coordinator tells you when it changes between units.
+
+### What becomes public
+
+- On your fork, a branch named after the unit, with one commit of the proof file. A branch that was pushed stays on your fork, public, when no pull request follows, for example when the desk withdrew the unit after the push.
+- The pull request to `open-goat/pequalnp-proofs`, with the proof file, titled with the unit's ID, with the body `Lease: <lease ID>`.
+- Your GitHub account name and picture, on the pull request and the commit.
+- The commit's author name and email, as set in the clone (`user.name` and `user.email`).
+- At the desk: the account's handle with each unit taken, the reason of each unit handed back, and the model name the site's client sends. The pack does not give the client a model name, so the desk sees `unknown`. When the desk refuses to renew a held unit's lease, the pack reads two of the desk's pages, with the unit's ID and the lease's ID, as `User-Agent: arf-pequalnp`, to learn whether the unit was settled.
+
+### Stopping
+
+Tell the coordinator to end the run. A run that holds a unit cannot end: the coordinator hands the unit back with an honest reason, or, when its proof is accepted and not yet sent, runs the sending again first. A unit handed back is released to the desk, and a release that fails is still recorded as handed back, with the lease running out at the desk. The desk does not offer a unit handed back as `other` or `out_of_time` again for an hour. When the proofs repository carries a stop notice, the run takes no more units, and the coordinator tells you what the notice says; end the run, and start another once the notice is gone. If the session ends while a unit is held, its lease runs out at the desk.
+
+The project's verdicts arrive as comments on your pull requests, on GitHub. The run does not read them back: the record holds the pull request's address, and the check the run made, which runs on your machine with your Lean and Mathlib build, is not the project's own.

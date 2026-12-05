@@ -1,12 +1,16 @@
+import shutil
+
+import pytest
+
 from arf import holdings
 from arf.ledger.interface import KINDS
-from helpers import (COORD, OWNER, TOY, add_pack, decided, even_drafts, frozen_run, open_branch,
-                     review_run, submitted, toy_run)
+from helpers import (COORD, OWNER, TOY, add_pack, decided, desk_run, even_drafts, frozen_run,
+                     open_branch, review_run, submitted, take, toy_run)
 
 OTHER = "other-pack"
 
 
-def two_packs(svc, packs_root):
+def work_on_two_packs(svc, packs_root):
     """Interleaved work on two packs: a finished toy run, an open run on the other pack
     with an attempt and a branch target with drafts, then a second toy run."""
     add_pack(svc, packs_root, OTHER)
@@ -24,18 +28,42 @@ def two_packs(svc, packs_root):
     return other, branch
 
 
+@pytest.fixture(scope="module")
+def two_packs_kept(service_in, tmp_path_factory):
+    """`work_on_two_packs` done once for the module: the directory it is kept
+    in, the service on it, and what the work returned. Shared read-only."""
+    root = tmp_path_factory.mktemp("two-packs") / "kept"
+    svc = service_in(root)
+    return root, svc, work_on_two_packs(svc, root / "project" / "packs")
+
+
+@pytest.fixture
+def two_packs(two_packs_kept):
+    """The shared work on two packs, to read: the service and what the work returned."""
+    _, svc, made = two_packs_kept
+    return svc, made
+
+
+@pytest.fixture
+def two_packs_own(two_packs_kept, service_in, tmp_path):
+    """A private copy of the work on two packs, which the test may change: the
+    service on it and what the work returned."""
+    root, _, made = two_packs_kept
+    shutil.copytree(root, tmp_path / "own")
+    return service_in(tmp_path / "own"), made
+
+
 def ids(rows):
     return sorted(r["id"] for r in rows)
 
 
-def test_pack_names_lists_each_pack_once(svc, packs_root):
+def test_pack_names_lists_each_pack_once(svc, two_packs):
     assert holdings.pack_names(svc.ledger) == []
-    two_packs(svc, packs_root)
-    assert holdings.pack_names(svc.ledger) == [OTHER, TOY]
+    assert holdings.pack_names(two_packs[0].ledger) == [OTHER, TOY]
 
 
-def test_a_packs_records_are_its_runs_targets_and_what_hangs_from_them(svc, packs_root):
-    other, branch = two_packs(svc, packs_root)
+def test_a_packs_records_are_its_runs_targets_and_what_hangs_from_them(two_packs):
+    svc, (other, branch) = two_packs
     ledger = svc.ledger
     mine = holdings.pack_records(ledger, TOY)
     theirs = holdings.pack_records(ledger, OTHER)
@@ -50,13 +78,14 @@ def test_a_packs_records_are_its_runs_targets_and_what_hangs_from_them(svc, pack
     assert all(m["run_id"] in toy_runs for m in mine["Message"] + mine["Usage"])
     assert branch in {t["id"] for t in theirs["Target"]} and theirs["Usage"] and theirs["Message"]
     for kind in KINDS:
-        assert mine[kind] and theirs[kind], kind  # no kind is left empty on either side
+        # No kind is left empty on either side, but units: a toy pack's tiers list instances.
+        assert (mine[kind] and theirs[kind]) or kind == "Unit", kind
         assert not set(ids(mine[kind])) & set(ids(theirs[kind]))
         assert sorted(ids(mine[kind]) + ids(theirs[kind])) == ids(ledger.query(kind)), kind
 
 
-def test_a_decision_without_a_run_follows_its_subject(svc, packs_root):
-    other, _ = two_packs(svc, packs_root)
+def test_a_decision_without_a_run_follows_its_subject(two_packs_own):
+    svc, (other, _) = two_packs_own
     target = other["target_id"]
     made = svc.ledger.create("Decision", {
         "run_id": None, "action": "freeze_checker", "question": "q", "answer": "a",
@@ -69,8 +98,8 @@ def test_a_decision_without_a_run_follows_its_subject(svc, packs_root):
     assert made in theirs and made not in mine and stray not in theirs | mine
 
 
-def test_pack_events_are_the_events_on_those_records(svc, packs_root):
-    two_packs(svc, packs_root)
+def test_pack_events_are_the_events_on_those_records(two_packs):
+    svc, _ = two_packs
     events = svc.ledger.export()
     mine = holdings.pack_events(events, holdings.pack_records(svc.ledger, TOY))
     theirs = holdings.pack_events(events, holdings.pack_records(svc.ledger, OTHER))
@@ -95,8 +124,8 @@ def test_an_unknown_pack_has_no_records(svc):
     assert holdings.pack_events(svc.ledger.export(), records) == []
 
 
-def test_the_partition_gives_each_pack_its_records(svc, packs_root):
-    other, _ = two_packs(svc, packs_root)
+def test_the_partition_gives_each_pack_its_records(two_packs_own):
+    svc, (other, _) = two_packs_own
     svc.ledger.create("Decision", {
         "run_id": None, "action": "freeze_checker", "question": "q", "answer": "a",
         "subject": other["target_id"]}, OWNER)
@@ -130,3 +159,16 @@ def test_paths_are_built_from_valid_names_only(tmp_path):
     for bad in ("..", ".", "a/b", "/etc", "", None):
         refused = holdings.paths(tmp_path, bad, [])
         assert refused == {"source": None, "copies": None, "runs": {}}, bad
+
+
+def test_a_packs_units_belong_to_it(svc_desk):
+    toy_run(svc_desk)
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1")
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "other")
+    take(svc_desk, run, "u-2")
+    mine = holdings.pack_records(svc_desk.ledger, "desk-pack")
+    assert [u["unit"] for u in mine["Unit"]] == ["u-1", "u-2"]
+    assert holdings.pack_records(svc_desk.ledger, TOY)["Unit"] == []
+    events = holdings.pack_events(svc_desk.ledger.export(), mine)
+    assert [e["op"] for e in events if e["kind"] == "Unit"] == ["create", "update", "create"]

@@ -149,8 +149,8 @@ def all_records(led):
     return {kind: led.query(kind) for kind in KINDS}
 
 
-def test_a_removal_event_changes_no_record_and_replays_as_itself(ledgers):
-    led = ledgers.open()
+def test_a_removal_event_changes_no_record_and_replays_as_itself(both_stores):
+    led = both_stores.open()
     populate(led)
     records, events = all_records(led), led.export()
     led.pack_removed("toy", REMOVED, DECISION, 7, {"t1": ["a"]}, OWNER)
@@ -161,7 +161,7 @@ def test_a_removal_event_changes_no_record_and_replays_as_itself(ledgers):
     assert after[-1]["id"] == "toy" and after[-1]["counter"] == 7
     assert after[-1]["removed"] == REMOVED and after[-1]["decision"] == DECISION
     assert after[-1]["counted"] == {"t1": ["a"]}
-    again = ledgers.reopen(led)
+    again = both_stores.reopen(led)
     assert again.export() == after
     assert all_records(again) == records
 
@@ -235,3 +235,90 @@ def test_counted_answers_with_a_copy(ledgers):
     led.pack_removed("one", REMOVED, DECISION, 0, {"t1": ["a"]}, OWNER)
     led.counted("t1").add("zzz")
     assert led.counted("t1") == {"a"}
+
+
+SERVICE = Actor("ledger-service", "service")
+
+
+def unit_fields(run, unit="u-1", **changes):
+    return {"run_id": run, "unit": unit, "params": {"n": "10"}, "text": {"title": "a unit"},
+            "lease": {"id": "l-1", "expires_at": "2027-01-15T09:00:00Z"}, "revision": None,
+            "state": "held", "reason": None, "taken_at": "2027-01-15T08:00:00Z",
+            "settled_at": None, **changes}
+
+
+def test_a_unit_replays_in_both_stores(both_stores):
+    led = both_stores.open()
+    _, run, _ = populate(led)
+    first = led.create("Unit", unit_fields(run), SERVICE)
+    assert first.startswith("unit-")
+    led.update("Unit", first, {"state": "handed_back", "reason": "too_hard",
+                               "settled_at": "2027-01-15T08:30:00Z",
+                               "release": {"released": True, "detail": "ok"}}, SERVICE)
+    second = led.create("Unit", unit_fields(run, "u-2"), SERVICE)
+    assert [u["unit"] for u in led.query("Unit", run_id=run)] == ["u-1", "u-2"]
+    again = both_stores.reopen(led)
+    assert all_records(again) == all_records(led)
+    assert again.export() == led.export()
+    assert again.get("Unit", first)["state"] == "handed_back"
+    assert again.get("Unit", second)["created_by"] == {"id": "ledger-service", "role": "service"}
+
+
+def test_only_the_service_creates_and_changes_a_unit(ledgers):
+    led = ledgers.open()
+    _, run, _ = populate(led)
+    for actor in (OWNER, COORD, WORKER):
+        with pytest.raises(GuardError):
+            led.create("Unit", unit_fields(run), actor)
+    unit = led.create("Unit", unit_fields(run), SERVICE)
+    for actor in (OWNER, COORD, WORKER):
+        with pytest.raises(GuardError):
+            led.update("Unit", unit, {"state": "handed_back"}, actor)
+    with pytest.raises(GuardError):
+        led.update("Unit", unit, {"params": {"n": "1"}}, SERVICE)
+
+
+def test_a_run_holds_one_unit_at_a_time_and_takes_a_unit_once(ledgers):
+    led = ledgers.open()
+    _, run, _ = populate(led)
+    unit = led.create("Unit", unit_fields(run), SERVICE)
+    with pytest.raises(GuardError, match="holds unit u-1"):
+        led.create("Unit", unit_fields(run, "u-2"), SERVICE)
+    led.update("Unit", unit, {"state": "handed_back", "reason": "other"}, SERVICE)
+    with pytest.raises(GuardError, match="already took unit u-1"):
+        led.create("Unit", unit_fields(run), SERVICE)
+    with pytest.raises(GuardError, match="held"):
+        led.create("Unit", unit_fields(run, "u-3", state="published"), SERVICE)
+
+
+def test_a_settled_unit_does_not_change_state_again(ledgers):
+    led = ledgers.open()
+    _, run, _ = populate(led)
+    unit = led.create("Unit", unit_fields(run), SERVICE)
+    with pytest.raises(ValueError, match="unknown unit state"):
+        led.update("Unit", unit, {"state": "gone"}, SERVICE)
+    led.update("Unit", unit, {"state": "handed_back", "reason": "other"}, SERVICE)
+    for state in ("held", "withdrawn", "published", "lapsed"):
+        with pytest.raises(GuardError, match="handed_back"):
+            led.update("Unit", unit, {"state": state}, SERVICE)
+    lapsed = led.create("Unit", unit_fields(run, "u-2"), SERVICE)
+    led.update("Unit", lapsed, {"state": "lapsed"}, SERVICE)
+    # A lapsed unit's verified result is still published.
+    led.update("Unit", lapsed, {"state": "published"}, SERVICE)
+    assert ledgers.reopen(led).get("Unit", lapsed)["state"] == "published"
+
+
+def test_only_the_service_says_a_run_was_told_to_stop_and_it_replays(ledgers):
+    led = ledgers.open()
+    _, run, _ = populate(led)
+    unit = led.create("Unit", unit_fields(run), SERVICE)
+    for actor in (OWNER, COORD, WORKER):
+        with pytest.raises(GuardError, match="Run.stopped"):
+            led.update("Run", run, {"stopped": "closing"}, actor)
+    led.update("Unit", unit, {"state": "withdrawn", "reason": "closing",
+                              "settled_at": "2027-01-15T08:30:00Z"}, SERVICE)
+    led.update("Run", run, {"stopped": "closing"}, SERVICE)
+    again = ledgers.reopen(led)
+    assert again.get("Run", run)["stopped"] == "closing"
+    assert again.get("Unit", unit)["state"] == "withdrawn"
+    assert again.export() == led.export()

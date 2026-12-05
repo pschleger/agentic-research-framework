@@ -1,0 +1,3 @@
+description = "A proof that depends on an axiom of its own"
+args = ["--workspace", "{dir}/ws", "--unit", "L-fixture-1", "--file", "lean/PEqualNP/Outside/L_fixture_1.lean", "--module", "PEqualNP.Outside.L_fixture_1", "--imports", "", "--statement-sha256", "dff069d4b1d141c1ed581f75ca9bc42cd3a3de628ca3312013b480d230c6abd2", "--commit", "1111111111111111111111111111111111111111", "--candidate", "{dir}/ws/lean/PEqualNP/Outside/L_fixture_1.lean", "--tools", "{dir}/../standin"]
+expected_exit = 3

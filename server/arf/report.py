@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import DISTRIBUTION
+from . import DISTRIBUTION, figures, units
 from .ledger import ChainError, guards
 from .pack import PackError, aggregate, load_pack, placeholders
 from .replay import (HASH, Export, ExportRefused, artifact_name, check_command, load_export,
@@ -51,11 +51,12 @@ DECISIONS = "## Decisions"
 MESSAGES = "## Owner messages"
 CHECKERS = "## Checkers"
 ATTEMPTS = "## Attempts"
+UNITS = "## Units"
 VERIFIED = "## Verified"
 BRANCHES = "## Branch targets"
 USAGE = "## Usage"
 REPRODUCE = "## Reproduce"
-GENERATED = (RUN, DECISIONS, MESSAGES, CHECKERS, ATTEMPTS, VERIFIED, BRANCHES, USAGE,
+GENERATED = (RUN, DECISIONS, MESSAGES, CHECKERS, ATTEMPTS, UNITS, VERIFIED, BRANCHES, USAGE,
              REPRODUCE)
 
 VERDICTS = {"rejected_with_counterexample": "rejected with a counterexample"}
@@ -278,6 +279,7 @@ class _Report:
         self.owner_messages = [m for m in self.ledger.query("Message", run_id=run["id"])
                                if m["sender"] == "owner"]
         self.pack, self.pack_problem = self._pack()
+        self.units = self.ledger.query("Unit", run_id=run["id"])
 
     # ---- reading the export ---------------------------------------------
     def _pack(self) -> tuple[Any, str | None]:
@@ -351,6 +353,20 @@ class _Report:
         return next((d for d in self.decisions
                      if d["action"] == action and d.get("subject") == subject), None)
 
+    def _standing_decision(self) -> dict[str, Any] | None:
+        """The owner's decision that started the run with its standing
+        acceptance."""
+        return next((d for d in self.decisions if d["action"] == "start_run"
+                     and d.get("standing_acceptance") is True), None)
+
+    def _standing_acceptance(self, att: dict[str, Any]) -> str | None:
+        """The ID of the standing decision an attempt was accepted under, as
+        its acceptance names it; None for an attempt not accepted so."""
+        for move in self._transitions(att["id"]):
+            if move["to"] == "accepted" and "standing_decision" in (move.get("evidence") or {}):
+                return str(move["evidence"]["standing_decision"])
+        return None
+
     def _checker_of(self, target_id: str) -> dict[str, Any] | None:
         checkers = self.ledger.query("Checker", target_id=target_id)
         return checkers[-1] if checkers else None
@@ -364,8 +380,8 @@ class _Report:
     # ---- the document -----------------------------------------------------
     def text(self) -> str:
         body = [*self._run_section(), *self._decisions(), *self._messages(), *self._checkers(),
-                *self._attempts(), *self._verified(), *self._branch_targets(), *self._usage(),
-                *self._reproduce()]
+                *self._attempts(), *self._units(), *self._verified(), *self._branch_targets(),
+                *self._usage(), *self._reproduce()]
         return "\n".join(body).rstrip("\n") + "\n"
 
     def _run_section(self) -> list[str]:
@@ -380,7 +396,7 @@ class _Report:
         if pack is not None and run["tier"] in pack.tiers():
             instances = ["".join([inst.id, *(f" {k}={json.dumps(v, ensure_ascii=False)}"
                                              for k, v in inst.params.items())])
-                         for inst in pack.instances(run["tier"])]
+                         for inst in units.instances(self.ledger, pack, run)]
             lines.append(f"- instances: {'; '.join(instances)}")
         lines += [f"- target: {target['id']}, version {target['version']}, scoring",
                   f"- statement: {_q(target['statement'])}"]
@@ -407,6 +423,10 @@ class _Report:
         else:
             budget = _q(budget) if budget else ""
         lines.append(f"- budget: {budget or 'none'}")
+        if run.get("standing_acceptance"):
+            standing = self._standing_decision()
+            lines.append("- standing acceptance: yes"
+                         + (f" ({standing['id']})" if standing else ", no decision recorded"))
         started = self._decision_on("start_run", run["id"])
         lines.append(f"- started: {self.created_at[run['id']]}"
                      + (f" ({started['id']})" if started else ""))
@@ -415,6 +435,8 @@ class _Report:
             lines.append(f"- ended: {self.ended_at}" + (f" ({ended['id']})" if ended else ""))
         else:
             lines.append("- ended: open at export")
+        if run.get("stopped") is not None:
+            lines.append(f"- stopped: {_q(run['stopped'])}")
         if self.index.get("exported_at"):
             lines.append(f"- exported: {self.index['exported_at']}")
         return lines + [""]
@@ -646,7 +668,9 @@ class _Report:
             cause = f": {', '.join(defects)}" if defects else ""
         elif to == "accepted":
             decision = self._decision_on("accept_result", att["id"])
-            cause = f": {decision['id']}" if decision else ""
+            standing = evidence.pop("standing_decision", None)
+            cause = (f": {decision['id']}" if decision else
+                     f": standing decision {standing}" if standing is not None else "")
         elif to == "closed":
             blocker = evidence.pop("blocker", None)
             artifact = evidence.pop("blocker_artifact", None)
@@ -691,6 +715,53 @@ class _Report:
                    and e["seq"] > previous and self._defect_attempt(e["id"]) == att["id"]]
         return f": {', '.join(defects)} reproduced" if defects else ""
 
+    # ---- units ------------------------------------------------------------
+    def _units(self) -> list[str]:
+        """The units a run took from its pack's source, in the order taken:
+        how each stands, the reason it settled with and who gave it, the
+        attempts on it and its publication. Nothing for a run that took
+        none."""
+        if not self.units:
+            return []
+        lines = [UNITS, "", "| unit | taken | state | reason | attempts | publication |",
+                 "| --- | --- | --- | --- | --- | --- |"]
+        for unit in self.units:
+            attempts = [a for a in self.attempts if a["instance"] == unit["unit"]]
+            published = [self._published(a["publication"]) for a in attempts
+                         if a.get("publication")]
+            lines.append(f"| {_cell(unit['unit'])} | {unit['taken_at']} | "
+                         f"{_name({}, unit['state'])} | {_cell(self._unit_reason(unit))} | "
+                         f"{', '.join(a['id'] for a in attempts) or 'none'} | "
+                         f"{_cell('; '.join(published) or 'none')} |")
+        return lines + [""]
+
+    @staticmethod
+    def _unit_reason(unit: dict[str, Any]) -> str:
+        """Why a unit settled as it did, and who said so; `none` for a unit
+        held or published."""
+        if unit.get("reason") is None:
+            return "none"
+        if unit["state"] == "handed_back":
+            release = unit.get("release") or {}
+            said = ("the source released it" if release.get("released")
+                    else "the source did not release it")
+            detail = release.get("detail")
+            return (f"{_q(unit['reason'])} by the coordinator; {said}"
+                    + (f", saying {_q(detail)}" if detail else ""))
+        given = "the service" if unit.get("reason_from") == "service" else "the source"
+        return f"{_q(unit['reason'])} by {given}"
+
+    @staticmethod
+    def _published(publication: dict[str, Any]) -> str:
+        """A publication: its reference and time, or why nothing was sent."""
+        at = publication.get("at")
+        if publication.get("reference") is not None:
+            return f"{_q(publication['reference'])} at {at}"
+        if publication.get("settled") is not None:
+            return f"not sent at {at}: {_q(publication['settled'])}"
+        return (f"failed at {at} (exit {publication.get('exit')}): "
+                f"{_q(publication.get('detail', ''))}")
+
     # ---- verified ---------------------------------------------------------
     def _verified_attempts(self) -> list[dict[str, Any]]:
         return [a for a in self.attempts if a["state"] in ("verified", "accepted")]
@@ -707,8 +778,7 @@ class _Report:
         best = guards.best_verified(self.ledger, run, self.pack.better == "lower")
         scores = [held["score"] for held in best.values()]
         score = aggregate(self.pack.aggregate, scores) if scores else None
-        return best, score, {"covered": len(best),
-                             "instances": len(self.pack.instances(run["tier"]))}
+        return best, score, figures.coverage(self.ledger, self.pack, run, best)
 
     def _verified(self) -> list[str]:
         lines = [VERIFIED, ""]
@@ -726,8 +796,10 @@ class _Report:
                                                           attempt_revision=att["revision"])
                        if r["result"] == "pass"]
             decision = self._decision_on("accept_result", att["id"])
+            standing = self._standing_acceptance(att)
             accepted = decision["id"] if decision else (
-                "yes" if att["state"] == "accepted" else "no")
+                f"standing {standing}" if standing is not None
+                else "yes" if att["state"] == "accepted" else "no")
             lines.append(f"| {att['id']} | {_cell(att['instance'])} | "
                          f"{_cell(self._target_words(att['target_id']))} | {att['revision']} | "
                          f"{check['id'] if check else 'none'} | {score} | "
@@ -756,7 +828,7 @@ class _Report:
         if self.pack is None or self.run["tier"] not in self.pack.tiers():
             return []
         uncovered = []
-        for inst in self.pack.instances(self.run["tier"]):
+        for inst in units.instances(self.ledger, self.pack, self.run):
             if inst.id in best:
                 continue
             routes = [f"{a['id']} {_name(STATES, a['state'])}" for a in self.attempts
@@ -848,9 +920,11 @@ class _Report:
         result needs."""
         checker = artifact_name(check["checker_hash"])
         reads_heldout = "heldout" in placeholders(check["command_template"])
+        uses_workspace = "workspace" in placeholders(check["command_template"])
         argv = check_command(check, artifact_name(check["candidate_sha256"]), checker,
                              pack_copy_name(check["pack"], check["pack_hash"]),
-                             "HELDOUT_DIR" if reads_heldout else None)
+                             "HELDOUT_DIR" if reads_heldout else None,
+                             "WORKSPACE_DIR" if uses_workspace else None)
         codes = check.get("exit_codes") or {}
         mapping = ", ".join(f"{code} {_name(VERDICTS, verdict)}"
                             for code, verdict in sorted(codes.items(),
@@ -864,6 +938,10 @@ class _Report:
             facts.append(f"- first: `chmod +x {checker}`")
         if reads_heldout:
             facts.append("- HELDOUT_DIR: the directory of the pack's held-out data")
+        if uses_workspace:
+            revision = check.get("workspace_rev")
+            facts.append("- WORKSPACE_DIR: the pack's workspace, "
+                         + (f"at revision {_q(revision)}" if revision else "revision unknown"))
         if check.get("definition_hash"):
             facts.append(f"- branch definition: "
                          f"{self._link('branches/' + str(check['definition_hash']))}")

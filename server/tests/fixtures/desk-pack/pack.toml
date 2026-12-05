@@ -1,0 +1,72 @@
+# Pack for the server's own tests of units taken from a source. The claim is a text file holding one integer.
+
+[pack]
+name = "desk-pack"
+version = "0.1.0"
+spec = "SPEC.md"
+
+[target]
+version = 1
+statement = "An integer at or above the floor and below the number to beat."
+claim_format = "A text file holding one integer."
+
+[checker]
+command = ["python3", "{checker}", "--n", "{n}", "--candidate", "{candidate}", "--workspace", "{workspace}"]
+path = "checker.py"
+sha256 = ""
+score_field = "score"
+timeout_s = 600
+env = ["HOME"]
+
+[checker.exit_codes]
+0 = "accepted"
+1 = "unmet"
+2 = "rejected_with_counterexample"
+3 = "malformed"
+4 = "alarm"
+
+[self_test]
+fixtures = "fixtures"
+
+[review]
+required = 0
+reproduce = ["python3", "{pack}/reproduce.py", "{candidate}", "{trace}"]
+
+[tiers.solid]
+source = { level = "solid" }
+
+[source]
+next = ["python3", "{pack}/desk.py", "next", "--workspace", "{workspace}", "--level", "{level}"]
+beat = ["python3", "{pack}/desk.py", "beat", "--workspace", "{workspace}", "--unit", "{unit}"]
+release = ["python3", "{pack}/desk.py", "release", "--workspace", "{workspace}", "--unit", "{unit}", "--reason", "{reason}"]
+beat_interval_s = 300
+timeout_s = 120
+id = "^u-[0-9]+$"
+reasons = ["too_hard", "other"]
+
+[source.params]
+n = "^[0-9]+$"
+
+[acceptance]
+standing = true
+
+[publish]
+command = ["python3", "{pack}/desk.py", "publish", "--workspace", "{workspace}", "--unit", "{unit}", "--candidate", "{candidate}"]
+timeout_s = 600
+
+[workspace]
+path = "workspace/desk"
+revision = ["git", "-C", "{workspace}", "rev-parse", "HEAD"]
+
+[precondition]
+command = ["python3", "{pack}/desk.py", "precondition", "--workspace", "{workspace}"]
+
+[score]
+per_instance = "the integer"
+aggregate = "sum"
+better = "lower"
+
+[access]
+agents_read = ["SPEC.md", "fixtures", "checker.py"]
+agents_run = ["checker.py"]
+withheld = []

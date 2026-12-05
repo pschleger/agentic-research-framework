@@ -2,14 +2,14 @@
 
 The checker runs as an argv list, never through a shell, in a fresh temporary
 directory holding only the candidate, with a timeout and an environment of
-`PATH` (the service's own) and `TMPDIR` (the working directory).
-`execute_check` is that run; `arf-replay` runs recorded checks through it too.
+`PATH` (the service's own) and `TMPDIR` (the working directory), and the
+variables the pack names. The program and its children are killed together
+when the time limit passes. `execute_check` is that run; `arf-replay` runs recorded checks through it too.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import platform
 import subprocess
 import sys
@@ -17,19 +17,15 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, Iterable, Mapping
 
+from .command import program_environment, run_group
 from .pack import Pack, verdict_for
 
 
 # The most characters of a long output's beginning, and of its end, that
 # its summary shows.
 SUMMARY_PART = 2_000
-
-
-def program_environment(workdir: Path) -> dict[str, str]:
-    """The whole environment of a program the service runs in `workdir`."""
-    return {"PATH": os.environ.get("PATH", os.defpath), "TMPDIR": str(workdir)}
 
 
 class CheckerTampered(Exception):
@@ -90,11 +86,17 @@ def _as_bytes(stream: bytes | None) -> bytes:
 
 
 def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str,
-              timeout: float = 600.0, checker_path: Path | None = None,
-              command: list[str] | None = None, heldout: Path | None = None) -> CheckOutcome:
-    """Run the frozen checker on `candidate` for one instance. `checker_path`
-    and `command` name a checker held outside the pack directory. `heldout`
-    is the held-out directory that fills `{heldout}`."""
+              timeout: float | None = None, checker_path: Path | None = None,
+              command: list[str] | None = None, heldout: Path | None = None,
+              workspace: Path | None = None,
+              params: Mapping[str, object] | None = None) -> CheckOutcome:
+    """Run the frozen checker on `candidate` for one instance, under the pack's
+    time limit unless `timeout` is given and with the environment variables the
+    pack names. `checker_path` and `command` name a checker held outside the
+    pack directory. `heldout` is the held-out directory that fills `{heldout}`
+    and `workspace` the workspace directory that fills `{workspace}`. `params`
+    are the instance's parameters when the pack does not list it (see
+    `Pack.check_argv`)."""
     checker = checker_path or pack.checker_path
     try:
         actual = hashlib.sha256(checker.read_bytes()).hexdigest()
@@ -105,17 +107,20 @@ def run_check(pack: Pack, instance_id: str, candidate: bytes, frozen_sha256: str
                               f"not the frozen hash {frozen_sha256}")
     return execute_check(
         lambda candidate_path: pack.check_argv(instance_id, candidate_path, command=command,
-                                               checker=checker, heldout=heldout),
-        candidate, pack.exit_codes, pack.score_field, timeout,
-        environment_digest(pack, frozen_sha256))
+                                               checker=checker, heldout=heldout,
+                                               workspace=workspace, params=params),
+        candidate, pack.exit_codes, pack.score_field,
+        pack.check_timeout if timeout is None else timeout,
+        environment_digest(pack, frozen_sha256), env_names=pack.check_env)
 
 
 def execute_check(argv_for: Callable[[Path], list[str]], candidate: bytes,
                   exit_codes: Mapping[str, str], score_field: str | None, timeout: float,
-                  digest: str = "") -> CheckOutcome:
+                  digest: str = "", env_names: Iterable[str] = ()) -> CheckOutcome:
     """Run a check: `candidate` is written into a fresh temporary directory,
-    `argv_for` gives the argv for that candidate file, and the exit code is
-    mapped through `exit_codes`. The stored output is standard output
+    `argv_for` gives the argv for that candidate file, the environment holds
+    the variables in `env_names` besides `PATH` and `TMPDIR`, and the exit
+    code is mapped through `exit_codes`. The stored output is standard output
     followed by standard error; the verdict's JSON and the summary are read
     from standard output alone."""
     with tempfile.TemporaryDirectory(prefix="arf-check-") as tmp:
@@ -125,9 +130,7 @@ def execute_check(argv_for: Callable[[Path], list[str]], candidate: bytes,
         argv = argv_for(candidate_path)
         started = time.monotonic()
         try:
-            proc = subprocess.run(argv, cwd=workdir, env=program_environment(workdir),
-                                  capture_output=True, stdin=subprocess.DEVNULL,
-                                  timeout=timeout)
+            proc = run_group(argv, workdir, program_environment(workdir, env_names), timeout)
         except subprocess.TimeoutExpired as exc:
             output = (_as_bytes(exc.stdout) + _as_bytes(exc.stderr)
                       + f"\nchecker timed out after {timeout:g}s\n".encode())
@@ -164,25 +167,27 @@ def json_object(data: bytes) -> dict | None:
 
 
 def run_reproduce(pack: Pack, candidate: bytes, trace: bytes, timeout: float = 600.0,
-                  checker_path: Path | None = None) -> tuple[bool, bytes] | None:
+                  checker_path: Path | None = None,
+                  workspace: Path | None = None) -> tuple[bool, bytes] | None:
     """Run the pack's declared reproduce command on a candidate and a referee's
     trace, in a clean directory. Return whether the defect reproduced (a
     non-zero exit) and the complete output, or None when the pack declares no
     reproduce command. The trace is data: it is written to a file and never
     becomes part of the command. `checker_path` names a checker held outside
-    the pack, for a command that uses `{checker}`."""
+    the pack, for a command that uses `{checker}`; `workspace` is the directory
+    that fills `{workspace}`. The environment is that of a check."""
     with tempfile.TemporaryDirectory(prefix="arf-reproduce-") as tmp:
         workdir = Path(tmp).resolve()
         candidate_path, trace_path = workdir / "candidate", workdir / "trace"
-        argv = pack.reproduce_argv(candidate_path, trace_path, checker=checker_path)
+        argv = pack.reproduce_argv(candidate_path, trace_path, checker=checker_path,
+                                   workspace=workspace)
         if argv is None:
             return None
         candidate_path.write_bytes(candidate)
         trace_path.write_bytes(trace)
         try:
-            proc = subprocess.run(argv, cwd=workdir, env=program_environment(workdir),
-                                  capture_output=True, stdin=subprocess.DEVNULL,
-                                  timeout=timeout)
+            proc = run_group(argv, workdir, program_environment(workdir, pack.check_env),
+                             timeout)
         except subprocess.TimeoutExpired as exc:
             return False, (_as_bytes(exc.stdout) + _as_bytes(exc.stderr)
                            + f"\nreproduce command timed out after {timeout:g}s\n".encode())

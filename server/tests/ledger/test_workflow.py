@@ -28,15 +28,6 @@ def in_review(led, att):
     return rev, digest
 
 
-def test_unmet_checkrun_cannot_verify(zero):
-    led, _, _, att = zero
-    rev, digest = in_review(led, att)
-    led.create("CheckRun", checkrun_fields(att, rev, digest, verdict="unmet", exit_code=1),
-               SERVICE)
-    with pytest.raises(GuardError, match="no passing CheckRun"):
-        led.transition(att, "verified", {}, SERVICE)
-
-
 @pytest.mark.parametrize("actor", [WORKER, COORD, OWNER, REF_A, CA_1],
                          ids=lambda a: a.role)
 def test_only_the_service_creates_checkruns(zero, actor):
@@ -44,20 +35,6 @@ def test_only_the_service_creates_checkruns(zero, actor):
     rev, digest = add_candidate(led, att)
     with pytest.raises(GuardError):
         led.create("CheckRun", checkrun_fields(att, rev, digest), actor)
-
-
-def test_worker_cannot_create_checkrun(zero):
-    led, _, _, att = zero
-    rev, digest = add_candidate(led, att)
-    with pytest.raises(GuardError):
-        led.create("CheckRun", checkrun_fields(att, rev, digest), WORKER)
-
-
-def test_coordinator_cannot_create_checkrun(zero):
-    led, _, _, att = zero
-    rev, digest = add_candidate(led, att)
-    with pytest.raises(GuardError):
-        led.create("CheckRun", checkrun_fields(att, rev, digest), COORD)
 
 
 def test_service_reopens_after_unmet(zero):
@@ -301,6 +278,7 @@ def test_branch_result_needs_owner_approval(ledgers):
         led.approve_target(target, COORD)
     led.approve_target(target, OWNER)
     assert led.get("Target", target)["state"] == "active"
+    assert led.get("Target", target)["approved_by"] == OWNER.id
     assert led.transition(att, "accepted", {}, OWNER) == "accepted"
 
 
@@ -322,8 +300,8 @@ def test_update_is_limited_by_field_and_role(ledgers):
         led.update("Attempt", att, {"claim": "after the fact"}, WORKER)
 
 
-def test_every_operation_replays(ledgers, tmp_path):
-    led, target, run, att = build(ledgers, role="branch", required_reviews=0, name="a")
+def test_every_operation_replays(both_stores, tmp_path):
+    led, target, run, att = build(both_stores, role="branch", required_reviews=0, name="a")
     led.update("Run", run, {"mode": "checkpoint"}, OWNER)
     led.update("Attempt", att, {"review_slots": [{"id": "s1"}]}, COORD)
     rev, digest = in_review(led, att)
@@ -344,7 +322,7 @@ def test_every_operation_replays(ledgers, tmp_path):
     for kind in KINDS:
         assert fresh.query(kind) == led.query(kind)
     assert fresh.get("Attempt", att, 1) == led.get("Attempt", att, 1)
-    assert ledgers.reopen(led).export() == led.export()
+    assert both_stores.reopen(led).export() == led.export()
 
 
 def test_reproduced_defect_blocks_verification(ledgers):

@@ -1,0 +1,3 @@
+description = "At the number to beat"
+args = ["--n", "10", "--candidate", "{dir}/candidate.txt"]
+expected_exit = 1

@@ -39,6 +39,8 @@ def test_edited_event_fails_replay(tmp_path):
 
 def test_removed_event_fails_replay(tmp_path):
     events = three_targets(tmp_path / "l").export()
+    with pytest.raises(ChainError):
+        FileLedger(tmp_path / "reordered").replay([events[0], events[2], events[1]])
     del events[1]
     with pytest.raises(ChainError):
         FileLedger(tmp_path / "audit").replay(events)

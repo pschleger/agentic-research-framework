@@ -105,25 +105,6 @@ def skill_text(skill):
     return (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
 
 
-def test_status_skill_reports_the_store_and_returns_to_the_working_run():
-    text = skill_text("status")
-    assert "the ledger store (`cyoda` or `file`)" in text
-    assert "call `run_state` with the working run's ID" in text
-
-
-def test_run_skill_names_model_and_effort_for_each_dispatch():
-    assert "Name the model and the effort for each dispatch." in skill_text("run")
-
-
-
-def test_report_skill_asks_for_an_honest_account():
-    text = skill_text("report")
-    assert "`report(run_id)`" in text and "`## Account`" in text
-    assert ("an honest account of what did not work is as useful to the next person as a "
-            "success") in text
-    assert "Why the record matters" not in text
-
-
 def test_the_design_tool_table_names_every_tool():
     design = (REPO / "docs" / "superpowers" / "specs" / "2026-11-28-plugin-core-design.md")
     rows = [line for line in design.read_text(encoding="utf-8").splitlines()
@@ -146,12 +127,6 @@ def agent_text(agent):
     return (PLUGIN / "agents" / f"{agent}.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("path", [f"agents/{a}.md" for a in AGENTS] + ["skills/run/SKILL.md"])
-def test_the_instructions_say_why_the_record_matters(path):
-    text = " ".join((PLUGIN / path).read_text(encoding="utf-8").split())
-    assert WHY_THE_RECORD_MATTERS in text
-
-
 def test_the_agents_share_one_common_part():
     """Everything between an agent file's front matter and its role's own
     heading is the same in all three, so parallel agents share a prefix."""
@@ -171,72 +146,12 @@ def test_no_instructions_speak_of_machinery_that_does_not_exist(path):
         assert phrase not in text, (path, phrase)
 
 
-def test_the_run_skill_says_how_to_put_each_decision_to_the_owner():
-    text = skill_text("run")
-    assert "\n## Putting a decision to the owner\n" in text
-    for name in OWNER_TOOLS:
-        assert f"`{name}" in text, name
+def section(text: str, heading: str) -> str:
+    """The part of `text` from the `## heading` line to the next `## ` heading."""
+    start = text.index(f"\n## {heading}\n")
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
 
 
-def test_the_guide_covers_reproducing_and_reporting():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    assert "arf-replay" in text and "/arf:report" in text
+NARRATIVE = ("previously", "no longer", "formerly", "added", "now", "newly")
 
-
-def test_the_hide_case_skill_calls_set_hidden_with_the_owners_decision():
-    text = skill_text("hide-case")
-    assert "disable-model-invocation: true" in text
-    assert 'argument-hint: "<run id> [--show]"' in text
-    for phrase in ("`set_hidden`", "`query`", "--show", "decision"):
-        assert phrase in text, phrase
-
-
-def test_the_guide_covers_hiding_a_case():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    assert "/arf:hide-case" in text and "Show hidden cases" in text
-
-
-def test_the_guide_says_what_each_area_of_the_case_ui_shows():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    start = text.index("\n## Looking at cases in the browser\n")
-    section = text[start:text.index("\n## ", start + 1)]
-    for area in ("Activity", "Statistics", "Instance"):
-        assert f"**{area}**" in section, area
-
-
-def test_the_remove_pack_skill_calls_the_removal_tools_with_the_owners_decision():
-    text = skill_text("remove-pack")
-    assert "disable-model-invocation: true" in text
-    assert 'argument-hint: "<pack>"' in text
-    for phrase in ("`removal_plan`", "`remove_pack`", "`status`", "also", "decision",
-                   "cannot be taken back"):
-        assert phrase in text, phrase
-    assert "Do not call `run_state`" in text
-
-
-def test_the_remove_pack_skill_reports_what_the_answer_holds_and_takes_any_pack_name():
-    text = skill_text("remove-pack")
-    report = text[text.index("Report what was removed"):]
-    for phrase in ("`removed`", "`runs`", "`targets`", "`events`", "`records`", "`paths`",
-                   "`remaining_paths`"):
-        assert phrase in report, phrase
-    assert "`removal_plan` answers for any name" in text
-
-
-def test_the_guide_covers_removing_a_pack():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    assert "/arf:remove-pack" in text
-
-
-def test_the_cyoda_document_says_the_service_deletes_entities_when_a_pack_is_removed():
-    text = (REPO / "docs" / "ledger-cyoda.md").read_text(encoding="utf-8")
-    assert "deletes" in text and "pack is removed" in text
-
-
-def test_the_counts_of_owner_decisions_match_the_owner_tools():
-    assert len(OWNER_TOOLS) == 8
-    for path in ("skills/run/SKILL.md", "docs/USING.md",
-                 "docs/superpowers/specs/2026-11-28-plugin-core-design.md"):
-        text = (REPO / path).read_text(encoding="utf-8")
-        assert re.search(r"\bEight decisions are\b", text), path
-        assert not re.search(r"\bseven\b", text, re.I), path

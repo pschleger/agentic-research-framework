@@ -70,8 +70,17 @@ export function icon(name) {
 
 // ---- states ------------------------------------------------------------------
 
-// Each state's word and tone. Tones follow Carbon's tag colours.
+// Each state's word and tone. Tones follow Carbon's tag colours. A unit's
+// states take the tones of the attempt states they stand nearest: held is at
+// work, published is done, handed back and lapsed end as closed and expired
+// do, and withdrawn, the source's own doing, is neutral.
 const STATES = {
+  held: ["Working", "work"],
+  published: ["Published", "ok"],
+  handed_back: ["Handed back", "dead"],
+  withdrawn: ["Withdrawn", "idle"],
+  lapsed: ["Lapsed", "dead"],
+  stopped: ["Stopped", "idle"],
   accepted: ["Accepted", "ok"],
   verified: ["Verified", "ok"],
   in_review: ["In review", "work"],
@@ -146,6 +155,13 @@ function present(counts) {
 
 function swatch(state) {
   return STRIP_ORDER.includes(state) ? `s-${state}` : "s-other";
+}
+
+// The units verified of the units taken, for a run (or the runs) that take
+// their units from a pack's source: `units` as the server gives it. It
+// stands where the instances covered stand for a run whose tier lists them.
+export function unitsVerified(units) {
+  return `${number(units.verified)} / ${number(units.taken)}`;
 }
 
 // A figure: a large value over its label. A missing value shows a dash. With

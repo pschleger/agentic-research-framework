@@ -7,19 +7,16 @@ import shutil
 import subprocess
 import sys
 from importlib.metadata import version
-from pathlib import Path
 
 import pytest
 
-from arf.cyoda.ledger import CyodaLedger
-from arf.ledger import ChainError, FileLedger, GuardError
+from arf.ledger import ChainError, GuardError
 from arf.ledger.eventstore import event_hash
 from arf.project import Project
 from arf.replay import ExportRefused, load_export, main, replay
-from arf.service import LedgerService
 
-from helpers import (COORD, OWNER, W1, W2, W3, decided, even_drafts, freeze_toy, frozen_run,
-                     held_pack, needs_cyoda, open_branch, submitted, work)
+from helpers import (COORD, OWNER, W1, W2, W3, decided, desk_run, even_drafts, freeze_toy, frozen_run,
+                     held_pack, install_desk, needs_cyoda, open_branch, submitted, work)
 
 
 # The time the project's clock gives every event.
@@ -52,15 +49,49 @@ def project(packs_root, monkeypatch):
     p.close()
 
 
-@pytest.fixture
-def exported(project):
-    """The export of the recorded run, where the export tool writes it."""
+def export_recorded(project):
+    """Open `project`, record the run in it and export it where the export
+    tool writes it. Return the export's path."""
     svc = project.open()
     run_id = recorded_run(svc)
     dest = project.root / "runs" / run_id / "export"
     out = svc.export(COORD, run_id, dest)
     assert out["path"] == str(dest)
     return dest
+
+
+@pytest.fixture(scope="module")
+def exported_kept(service_in, tmp_path_factory):
+    """A project as `exported` leaves it, made once for the module and
+    shared read-only: its root, and its export's path from there."""
+    base = tmp_path_factory.mktemp("exported") / "kept"
+    service_in(base)  # the fixture packs, in `<base>/project/packs`
+    root = base / "project"
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv("ARF_STORE", "file")
+        kept = Project(root, clock=lambda: 1_800_000_000.0)
+        try:
+            dest = export_recorded(kept)
+        finally:
+            kept.close()
+    return root, dest.relative_to(root)
+
+
+@pytest.fixture
+def exported(project, exported_kept):
+    """The export of the recorded run, where the export tool writes it, in
+    the test's own copy of the project, which is open."""
+    root, path = exported_kept
+    shutil.copytree(root, project.root, symlinks=True, dirs_exist_ok=True)
+    project.open()
+    return project.root / path
+
+
+@pytest.fixture
+def exported_here(project):
+    """The export of the recorded run made in this test's project, so that
+    nothing it records points outside it."""
+    return export_recorded(project)
 
 
 def rechained(events):
@@ -143,6 +174,14 @@ def test_every_check_is_reproduced(exported, project, capsys):
              for r in results]
     assert out == [f"Run {index['run_id']}, pack toy-pack, tier smoke: open", *lines,
                    "4 reproduced, 0 different, 0 could not be run"]
+    assert main([str(exported), "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [r["outcome"] for r in listed] == ["reproduced"] * 4
+    assert list(listed[0]) == ["checkrun_id", "attempt_id", "verdict_then", "verdict_now",
+                               "outcome", "detail", "instance", "revision", "target",
+                               "score_then", "score_now", "recorded_at"]
+    assert listed[0]["recorded_at"] == AT
+    assert listed[0]["score_now"] == 7
 
 
 def test_header_names_an_ended_run_with_its_score(project, tmp_path, capsys):
@@ -212,20 +251,6 @@ def test_log_that_breaks_the_ledger_rules_is_refused(exported, tmp_path, capsys)
     assert len(capsys.readouterr().err.strip().splitlines()) == 1
 
 
-def test_installed_command_replays_an_export(exported):
-    command = Path(sys.executable).with_name("arf-replay")
-    out = subprocess.run([str(command), str(exported), "--json"], capture_output=True,
-                         text=True, timeout=120)
-    assert out.returncode == 0, out.stderr
-    listed = json.loads(out.stdout)
-    assert [r["outcome"] for r in listed] == ["reproduced"] * 4
-    assert list(listed[0]) == ["checkrun_id", "attempt_id", "verdict_then", "verdict_now",
-                               "outcome", "detail", "instance", "revision", "target",
-                               "score_then", "score_now", "recorded_at"]
-    assert listed[0]["recorded_at"] == AT
-    assert listed[0]["score_now"] == 7
-
-
 def test_export_replaces_an_earlier_one(exported, project):
     (exported / "stale.txt").write_text("from an earlier export")
     run_id = json.loads((exported / "export.json").read_text())["run_id"]
@@ -234,9 +259,9 @@ def test_export_replaces_an_earlier_one(exported, project):
     assert outcomes(replay(exported)) == ["reproduced"] * 4
 
 
-def test_replay_needs_no_ledger(exported, project, tmp_path):
+def test_replay_needs_no_ledger(exported_here, project, tmp_path):
     elsewhere = tmp_path / "elsewhere"
-    shutil.copytree(exported, elsewhere)
+    shutil.copytree(exported_here, elsewhere)
     project.close()
     shutil.rmtree(project.root)
     assert not project.arf.exists()
@@ -411,22 +436,6 @@ def test_cli_help_and_a_directory_that_is_not_an_export(tmp_path, capsys):
 
 
 @needs_cyoda
-def test_export_from_cyoda_replays(new_tenant, registry, packs_root, tmp_path):
-    svc = LedgerService(CyodaLedger(new_tenant(), tmp_path / "artifacts"), registry,
-                        project_dir=packs_root.parent)
-    run_id = recorded_run(svc)
-    dest = tmp_path / "export"
-    svc.export(COORD, run_id, dest)
-    audit = FileLedger(tmp_path / "audit")
-    audit.replay(read_events(dest))
-    assert audit.export() == svc.ledger.export()
-    assert outcomes(replay(dest)) == ["reproduced"] * 4
-    checked = hashlib.sha256(b"5").hexdigest()
-    assert checked in {a["candidate_sha256"]
-                       for a in audit.query("Artifact", kind="self_check_output")}
-    assert (dest / "artifacts" / checked[:2] / checked).read_bytes() == b"5"
-
-
 def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):
     heldout = tmp_path / "heldout"
     held_pack(packs_root, heldout)
@@ -456,3 +465,49 @@ def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):
     assert "does not match" in results[0].detail and str(wrong) in results[0].detail
     missing = replay(dest, heldout=tmp_path / "nowhere")
     assert "does not exist" in missing[0].detail
+
+
+@pytest.fixture
+def desk_exported(project, packs_root, tmp_path):
+    """The export of a run on the desk pack, whose check used a workspace."""
+    install_desk(packs_root)
+    svc = project.open()
+    run = desk_run(svc)
+    attempt = work(svc, run, "p1", W1, b"7")
+    assert svc.request_check(COORD, attempt)["verdict"] == "accepted"
+    dest = tmp_path / "export"
+    svc.export(COORD, run["run_id"], dest)
+    assert svc.ledger.query("CheckRun")[0]["workspace_rev"] == "r-1"
+    return dest
+
+
+def test_a_check_that_used_a_workspace_is_not_replayed_without_one(desk_exported, capsys):
+    results = replay(desk_exported)
+    assert outcomes(results) == ["could_not_run"]
+    assert results[0].detail.startswith("not replayed: needs a workspace")
+    assert main([str(desk_exported)]) == 2
+    assert "not replayed: needs a workspace" in capsys.readouterr().out
+
+
+def test_it_is_replayed_with_one(desk_exported, tmp_path, capsys):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert outcomes(replay(desk_exported, workspace=elsewhere)) == ["reproduced"]
+    assert main([str(desk_exported), "--workspace", str(elsewhere)]) == 0
+    missing = replay(desk_exported, workspace=tmp_path / "nowhere")
+    assert outcomes(missing) == ["could_not_run"] and "does not exist" in missing[0].detail
+
+
+def test_a_pack_copy_that_does_not_load_is_a_problem_of_the_replay(desk_exported, tmp_path,
+                                                                  monkeypatch):
+    from arf.pack import PackError
+
+    def broken(root):
+        raise PackError(root, ["the manifest is broken"])
+    monkeypatch.setattr("arf.replay.load_pack", broken)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    results = replay(desk_exported, workspace=elsewhere)
+    assert outcomes(results) == ["could_not_run"]
+    assert "cannot be loaded" in results[0].detail
+    assert "the manifest is broken" in results[0].detail

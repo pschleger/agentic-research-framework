@@ -1,0 +1,3 @@
+description = "Not an integer"
+args = ["--n", "10", "--candidate", "{dir}/candidate.txt"]
+expected_exit = 3

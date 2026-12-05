@@ -7,7 +7,7 @@ import codecs
 from datetime import datetime
 from typing import Callable
 
-from arf import figures
+from arf import figures, units
 from arf.ledger import guards
 from arf.pack import Pack
 from arf.ui import views
@@ -116,7 +116,7 @@ def case(record: Record, run_id: str, pack: Pack | None, artifact: Artifact) -> 
     facts = _Facts(record, run, attempts, artifact)
     return {
         "summary": {**summary, "required_reviews": run["required_reviews"]},
-        "result": _result(run, pack, attempts, best),
+        "result": _result(ledger, run, pack, attempts, best),
         "evidence": [facts.evidence(a) for a in attempts if a["state"] in ("verified", "accepted")],
         "path": facts.path(),
         "decisions": [{"id": d["id"], "action": d["action"], "question": d["question"],
@@ -132,31 +132,59 @@ def case(record: Record, run_id: str, pack: Pack | None, artifact: Artifact) -> 
     }
 
 
-def _result(run: dict, pack: Pack | None, attempts: list[dict], best: dict) -> dict:
+def _result(ledger, run: dict, pack: Pack | None, attempts: list[dict], best: dict) -> dict:
+    """A row per instance of the run (for a tier that names a source, per unit
+    the run took); without the pack, per instance its attempts name. A unit's
+    row also gives how the unit stands (`unit_state`), why it was handed back,
+    withdrawn or lapsed (`reason`, None otherwise), and the publication of its
+    result (`publication`: its `reference` and `at`, None when no result of it
+    was published)."""
     scoring = [a for a in attempts if a["target_id"] == run["scoring_target_id"]]
     if pack is not None and run["tier"] in pack.tiers():
-        instances = [(i.id, i.params) for i in pack.instances(run["tier"])]
+        instances = [(i.id, i.params) for i in units.instances(ledger, pack, run)]
     else:
         names = dict.fromkeys(a["instance"] for a in attempts)
         instances = [(name, _params(pack, name)) for name in names]
+    taken = ({u["unit"]: u for u in ledger.query("Unit", run_id=run["id"])}
+             if units.sourced(pack, run) else None)
     by_id = {a["id"]: a for a in attempts}
     rows = []
     for instance, params in instances:
         held = best.get(instance)
         holder = by_id.get(held["attempt_id"]) if held else None
+        mine = [att for att in scoring if att["instance"] == instance]
         states: dict[str, int] = {}
-        for att in scoring:
-            if att["instance"] == instance:
-                states[att["state"]] = states.get(att["state"], 0) + 1
-        rows.append({"instance": instance, "params": params,
-                     "score": held["score"] if held else None,
-                     "attempt_id": held["attempt_id"] if held else None,
-                     "state": holder["state"] if holder else None,
-                     "route": holder["route"] if holder else None,
-                     "attempt_states": states})
+        for att in mine:
+            states[att["state"]] = states.get(att["state"], 0) + 1
+        row = {"instance": instance, "params": params,
+               "score": held["score"] if held else None,
+               "attempt_id": held["attempt_id"] if held else None,
+               "state": holder["state"] if holder else None,
+               "route": holder["route"] if holder else None,
+               "attempt_states": states}
+        if taken is not None:
+            row.update(_unit(taken[instance], mine))
+        rows.append(row)
     return {"score_name": pack.per_instance if pack else None,
             "better": pack.better if pack else None,
             "aggregate": pack.aggregate if pack else None, "rows": rows}
+
+
+# The states of a unit that ended without a publication, each with its reason.
+ENDED_UNPUBLISHED = ("handed_back", "withdrawn", "lapsed")
+
+
+def _unit(unit: dict, attempts: list[dict]) -> dict:
+    """How a unit stands, why it ended without a publication, and the
+    publication of its result: the one that holds a reference, else the last
+    the publish step left."""
+    published = [a["publication"] for a in attempts if a.get("publication")]
+    publication = next((p for p in published if p.get("reference")),
+                       published[-1] if published else None)
+    return {"unit_state": unit["state"],
+            "reason": unit.get("reason") if unit["state"] in ENDED_UNPUBLISHED else None,
+            "publication": ({"reference": publication.get("reference"), "at": publication["at"]}
+                            if publication else None)}
 
 
 def _params(pack: Pack | None, instance: str) -> dict:
@@ -243,9 +271,19 @@ class _Facts:
                          "root_cause": d["root_cause"], "stage_caught": d["stage_caught"],
                          "reproduced": d.get("reproduced", False), "at": self.at(d["id"])}
                         for d in ledger.query("Defect", **mine)],
-            "acceptance": ({"decision_id": decision[-1]["id"], "at": self.at(decision[-1]["id"])}
-                           if decision else None),
+            "acceptance": ({"decision_id": decision[-1]["id"], "at": self.at(decision[-1]["id"]),
+                            "standing": False}
+                           if decision else self._standing(att)),
         }
+
+    def _standing(self, att: dict) -> dict | None:
+        """The acceptance of an attempt the service accepted under the owner's
+        standing decision: that decision, and when the attempt was accepted."""
+        for e in self.by_attempt.get(att["id"], []):
+            standing = (e.get("evidence") or {}).get("standing_decision")
+            if e["op"] == "transition" and e["to"] == "accepted" and standing:
+                return {"decision_id": standing, "at": e["at"], "standing": True}
+        return None
 
     def _checker(self, att: dict) -> dict | None:
         checker_id = self.ledger.get("Target", att["target_id"]).get("checker_id")

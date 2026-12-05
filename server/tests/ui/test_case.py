@@ -4,13 +4,24 @@ import copy
 
 import pytest
 
+from arf import units
 from arf.ledger import FileLedger
 from arf.service import LedgerService
-from arf.ui import case
+from arf.ui import areas, case
 from arf.ui.record import Record
-from helpers import (COORD, OWNER, W1, Clock, claimed, decided, even_drafts, frozen_run, open_branch,
-                     review_run, submitted, toy_run)
-from make_demo import hidden_run, verified_run
+from helpers import (COORD, OWNER, W1, Clock, claimed, decided, desk_run, desk_says, even_drafts,
+                     frozen_run,
+                     open_branch, proved, review_run, standing_run, submitted, take, toy_run)
+from make_demo import (HANDED_BACK, LAPSED, PUBLISHED, STOPPED, WITHDRAWN, hidden_run,
+                       verified_run)
+
+
+@pytest.fixture(scope="module")
+def reviewed(service_in, tmp_path_factory):
+    """A review run (`review_run`), made once for the module and shared
+    read-only: the service and the run's ID."""
+    svc = service_in(tmp_path_factory.mktemp("reviewed") / "kept")
+    return svc, review_run(svc)
 
 
 def record_of(svc):
@@ -29,8 +40,8 @@ def attempt_entry(c, attempt_id):
     return next(a for p in c["path"] for a in p["attempts"] if a["id"] == attempt_id)
 
 
-def test_result_has_a_row_for_every_instance_of_the_tier(svc):
-    run_id = review_run(svc)
+def test_result_has_a_row_for_every_instance_of_the_tier(reviewed):
+    svc, run_id = reviewed
     state = svc.run_state(COORD, run_id)
     c, pack = case_of(svc, run_id)
     run = svc.ledger.get("Run", run_id)
@@ -66,16 +77,16 @@ def test_an_instance_nothing_verified_lists_the_states_of_its_attempts(svc):
     assert row["attempt_id"] is None and row["attempt_states"] == {"candidate": 1}
 
 
-def test_parameters_are_the_packs_own(svc):
-    run_id = review_run(svc)
+def test_parameters_are_the_packs_own(reviewed):
+    svc, run_id = reviewed
     c, pack = case_of(svc, run_id)
     for row in c["result"]["rows"]:
         assert row["params"] == pack.instance(row["instance"]).params
     assert c["result"]["rows"][0]["params"]
 
 
-def test_without_the_pack_rows_follow_the_attempts(svc):
-    run_id = review_run(svc)
+def test_without_the_pack_rows_follow_the_attempts(reviewed):
+    svc, run_id = reviewed
     c, _ = case_of(svc, run_id, pack=None)
     assert [r["instance"] for r in c["result"]["rows"]] == ["r1"]
     row = c["result"]["rows"][0]
@@ -91,15 +102,15 @@ def test_an_ended_run_shows_the_best_it_recorded(svc):
     assert c["ready"] == [] and c["summary"]["required_reviews"] == 0
 
 
-def test_summary_is_the_overviews_with_the_reviews_required(svc):
-    run_id = review_run(svc)
+def test_summary_is_the_overviews_with_the_reviews_required(reviewed):
+    svc, run_id = reviewed
     c, _ = case_of(svc, run_id)
     assert c["summary"]["id"] == run_id and c["summary"]["required_reviews"] == 2
     assert c["ready"] == c["summary"]["ready"]
 
 
-def test_evidence_gives_the_chain_behind_a_verified_attempt(svc):
-    run_id = review_run(svc)
+def test_evidence_gives_the_chain_behind_a_verified_attempt(reviewed):
+    svc, run_id = reviewed
     run = svc.ledger.get("Run", run_id)
     c, _ = case_of(svc, run_id)
     (e,) = c["evidence"]
@@ -113,6 +124,7 @@ def test_evidence_gives_the_chain_behind_a_verified_attempt(svc):
     assert e["checker"]["sha256"] and e["checker"]["authors"] == ["author-1", "author-2"]
     assert e["checker"]["frozen_at"] and e["checker"]["id"].startswith("checker-")
     assert e["acceptance"]["decision_id"].startswith("decision-") and e["acceptance"]["at"]
+    assert e["acceptance"]["standing"] is False
     assert e["candidate"] == {"sha256": e["candidate"]["sha256"], "size": 1, "text": "6",
                               "truncated": False}
 
@@ -125,8 +137,8 @@ def test_a_verified_attempt_has_no_acceptance_yet(svc):
     assert e["acceptance"] is None and e["checks"][-1]["verdict"] == "accepted"
 
 
-def test_defects_are_given_on_any_revision(svc):
-    run_id = review_run(svc)
+def test_defects_are_given_on_any_revision(reviewed):
+    svc, run_id = reviewed
     c, _ = case_of(svc, run_id)
     refuted = next(a for p in c["path"] for a in p["attempts"] if a["state"] == "refuted")
     assert refuted["why"].startswith("the integer is the trace")
@@ -215,8 +227,8 @@ def test_an_expired_attempt_says_its_timebox_ran_out(svc):
     assert entry["why"] == "the timebox of 5 minutes ran out"
 
 
-def test_a_refuted_attempt_says_why_and_the_timeline_is_in_order(svc):
-    run_id = review_run(svc)
+def test_a_refuted_attempt_says_why_and_the_timeline_is_in_order(reviewed):
+    svc, run_id = reviewed
     c, _ = case_of(svc, run_id)
     flawed = next(a for p in c["path"] for a in p["attempts"] if a["state"] == "refuted")
     whats = [t["what"] for t in flawed["timeline"]]
@@ -265,8 +277,8 @@ def test_decisions_are_given_as_written(svc):
     assert first["id"].startswith("decision-") and first["at"]
 
 
-def test_a_decision_names_the_event_that_recorded_it(svc):
-    run_id = review_run(svc)
+def test_a_decision_names_the_event_that_recorded_it(reviewed):
+    svc, run_id = reviewed
     c, _ = case_of(svc, run_id)
     events = {e["seq"]: e for e in record_of(svc).events}
     for d in c["decisions"]:
@@ -340,8 +352,8 @@ def test_cost_of_a_run_without_usage_is_empty(svc):
     assert c["cost"]["agent_time_s"] == 0
 
 
-def test_an_unknown_run_is_a_key_error(svc):
-    review_run(svc)
+def test_an_unknown_run_is_a_key_error(reviewed):
+    svc, _ = reviewed
     with pytest.raises(KeyError):
         case.case(record_of(svc), "run-999999", None, svc.ledger.get_artifact)
 
@@ -359,16 +371,16 @@ def test_text_is_given_as_written(svc):
     assert "<b>19</b> & more" in revision["detail"] and "<i>why</i>" in revision["detail"]
 
 
-def test_the_record_section_gives_the_first_page_of_events(svc):
-    run_id = review_run(svc)
+def test_the_record_section_gives_the_first_page_of_events(reviewed):
+    svc, run_id = reviewed
     c, _ = case_of(svc, run_id)
     rec = record_of(svc)
     assert c["record"]["last_seq"] == rec.last_seq and c["record"]["problem"] is None
     assert c["record"]["events"] == case.events(rec, run_id=run_id)
 
 
-def test_a_damaged_log_still_gives_the_case(svc):
-    run_id = review_run(svc)
+def test_a_damaged_log_still_gives_the_case(reviewed):
+    svc, run_id = reviewed
     events = svc.ledger.export()
     events[30] = {**events[30], "at": "tampered"}  # event 32 no longer chains to 33
     rec = Record.from_events(events)
@@ -379,8 +391,8 @@ def test_a_damaged_log_still_gives_the_case(svc):
     assert c["record"]["last_seq"] == rec.last_seq
 
 
-def test_events_are_paged(svc):
-    review_run(svc)
+def test_events_are_paged(reviewed):
+    svc, _ = reviewed
     rec = record_of(svc)
     page = case.events(rec, limit=3)
     assert len(page["events"]) == 3 and page["more"] and page["events"][0]["seq"] == rec.last_seq
@@ -393,8 +405,8 @@ def test_events_are_paged(svc):
                                                     "more": False, "runs": {}}
 
 
-def test_a_page_ends_at_the_oldest_event(svc):
-    review_run(svc)
+def test_a_page_ends_at_the_oldest_event(reviewed):
+    svc, _ = reviewed
     rec = record_of(svc)
     last = case.events(rec, before=4, limit=10)
     assert [e["seq"] for e in last["events"]] == [3, 2, 1] and last["more"] is False
@@ -402,16 +414,16 @@ def test_a_page_ends_at_the_oldest_event(svc):
                                           "more": False, "runs": {}}
 
 
-def test_events_are_never_unbounded(svc):
-    review_run(svc)
+def test_events_are_never_unbounded(reviewed):
+    svc, _ = reviewed
     rec = record_of(svc)
     big = Record(rec.events * 5, rec.ledger, None)  # 5 x the log, to pass 200
     assert len(case.events(big)["events"]) == 200 and case.events(big)["more"] is True
     assert len(case.events(big, after=1)["events"]) == 200
 
 
-def test_an_event_is_given_whole(svc):
-    review_run(svc)
+def test_an_event_is_given_whole(reviewed):
+    svc, _ = reviewed
     rec = record_of(svc)
     page = case.events(rec, limit=rec.last_seq)
     assert page["events"] == list(reversed(rec.events))
@@ -473,8 +485,8 @@ def test_a_branch_target_and_its_records_belong_to_its_run_alone(svc):
                                    for r in case.run_ids(rec.ledger, e)}
 
 
-def test_a_record_the_ledger_does_not_hold_belongs_to_no_run(svc):
-    review_run(svc)
+def test_a_record_the_ledger_does_not_hold_belongs_to_no_run(reviewed):
+    svc, _ = reviewed
     rec = record_of(svc)
     assert case.run_ids(rec.ledger, {"kind": "Attempt", "id": "attempt-999999", "seq": 1}) == set()
 
@@ -502,8 +514,8 @@ def test_an_artifact_head_cuts_between_characters_and_decodes_no_binary():
     assert case.artifact_head(b"abcdef", 3) == {"size": 6, "text": "abc", "truncated": True}
 
 
-def test_the_case_does_not_change_the_record(svc):
-    run_id = review_run(svc)
+def test_the_case_does_not_change_the_record(reviewed):
+    svc, run_id = reviewed
     rec = record_of(svc)
     before = copy.deepcopy(rec.events)
     case.case(rec, run_id, svc._run_pack(rec.ledger.get("Run", run_id)), svc.ledger.get_artifact)
@@ -567,3 +579,105 @@ def test_skip_hidden_with_run_id_of_a_hidden_run_returns_its_events(svc):
     hidden = hidden_run(svc)
     page = case.events(record_of(svc), run_id=hidden, skip_hidden=True)
     assert page["events"] and all(hidden in page["runs"][str(e["seq"])] for e in page["events"])
+
+
+def test_a_sourced_runs_result_rows_are_its_units(svc_desk):
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1", n="8")
+    attempt = svc_desk.open_attempt(COORD, run["run_id"], "u-1", "direct", "Prove it.")
+    svc_desk.my_brief(W1, attempt)
+    svc_desk.submit_candidate(W1, attempt, b"7", "seven", "cat candidate")
+    assert svc_desk.request_check(COORD, attempt)["state"] == "verified"
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "other")
+    take(svc_desk, run, "u-2", n="12")
+    c, _ = case_of(svc_desk, run["run_id"])
+    rows = c["result"]["rows"]
+    assert [(r["instance"], r["params"]) for r in rows] == [("u-1", {"n": "8"}),
+                                                           ("u-2", {"n": "12"})]
+    assert (rows[0]["score"], rows[0]["attempt_id"], rows[0]["state"]) == (7, attempt, "verified")
+    assert rows[1]["score"] is None and rows[1]["attempt_states"] == {}
+    assert (c["summary"]["covered"], c["summary"]["instances"]) == (1, 2)
+    record = record_of(svc_desk)
+    stats = areas.statistics(record, svc_desk._run_pack)
+    (desk,) = [r for r in stats["packs"] if r["pack"] == "desk-pack"]
+    assert (desk["covered"], desk["instances"]) == (1, 2)
+
+
+def demo_case(project, run_id):
+    record = project.record()
+    run = record.ledger.get("Run", run_id)
+    return case.case(record, run_id, project.pack(run), project.artifact), record
+
+
+def test_a_sourced_runs_rows_carry_their_units_state_reason_and_publication(unit_demo):
+    project, runs = unit_demo
+    c, record = demo_case(project, runs["units"])
+    rows = c["result"]["rows"]
+    assert [(r["instance"], r["unit_state"], r["reason"]) for r in rows] == [
+        ("u-1", "published", None), ("u-2", "handed_back", HANDED_BACK),
+        ("u-3", "withdrawn", WITHDRAWN), ("u-4", "lapsed", LAPSED), ("u-5", "held", None)]
+    published = record.ledger.get("Attempt", rows[0]["attempt_id"])["publication"]
+    assert rows[0]["publication"] == {"reference": PUBLISHED, "at": published["at"]}
+    assert rows[0]["state"] == "accepted"
+    assert [r["publication"] for r in rows[1:]] == [None] * 4
+    assert rows[4]["attempt_states"] == {"open": 1}
+
+
+def test_a_sourced_runs_summary_carries_its_unit_counts_and_whether_it_stopped(unit_demo):
+    project, runs = unit_demo
+    c, _ = demo_case(project, runs["units"])
+    assert c["summary"]["units"] == {"taken": 5, "verified": 1, "published": 1,
+                                     "handed_back": 1, "withdrawn": 1, "lapsed": 1}
+    assert c["summary"]["stopped"] is None
+    stopped, _ = demo_case(project, runs["stopped"])
+    assert stopped["summary"]["stopped"] == STOPPED
+    assert stopped["summary"]["units"]["withdrawn"] == stopped["summary"]["units"]["taken"] == 1
+    (row,) = stopped["result"]["rows"]
+    assert (row["unit_state"], row["reason"]) == ("withdrawn", STOPPED)
+
+
+def test_a_runs_summary_names_the_decision_that_carries_its_standing_acceptance(unit_demo):
+    project, runs = unit_demo
+    c, record = demo_case(project, runs["units"])
+    (decision,) = record.ledger.query("Decision", run_id=runs["units"], action="start_run")
+    assert c["summary"]["standing_acceptance"] == decision["id"]
+    listed, _ = demo_case(project, runs["review"])
+    assert listed["summary"]["standing_acceptance"] is None
+
+
+def test_a_listed_runs_rows_and_summary_carry_no_units(unit_demo):
+    project, runs = unit_demo
+    c, _ = demo_case(project, runs["review"])
+    assert c["summary"]["units"] is None and c["summary"]["stopped"] is None
+    for row in c["result"]["rows"]:
+        assert not {"unit_state", "reason", "publication"} & set(row)
+
+
+def test_a_publication_without_a_reference_is_given_without_one(svc_desk):
+    run = standing_run(svc_desk)
+    attempt, checked = proved(svc_desk, run, "u-1", b"7")
+    assert checked["state"] == "accepted"
+    c, _ = case_of(svc_desk, run["run_id"])
+    (row,) = c["result"]["rows"]
+    at = svc_desk.ledger.get("Attempt", attempt)["publication"]["at"]
+    assert (row["unit_state"], row["publication"]) == ("held", {"reference": None, "at": at})
+
+
+def test_a_result_accepted_under_the_standing_decision_names_that_decision(unit_demo):
+    project, runs = unit_demo
+    c, record = demo_case(project, runs["units"])
+    (e,) = c["evidence"]
+    (standing,) = record.ledger.query("Decision", run_id=runs["units"], action="start_run")
+    accepted = next(ev for ev in record.events
+                    if ev["id"] == e["attempt_id"] and ev.get("to") == "accepted")
+    assert e["acceptance"] == {"decision_id": standing["id"], "at": accepted["at"],
+                               "standing": True}
+
+
+def test_a_run_stopped_without_a_reason_is_still_given_as_stopped(svc_desk):
+    run = standing_run(svc_desk)
+    take(svc_desk, run, "u-1")
+    desk_says(svc_desk, beat=[{"print": {"lease": "stop", "reason": ""}}])
+    units.beat(svc_desk, units.held(svc_desk.ledger, run["run_id"]))
+    c, _ = case_of(svc_desk, run["run_id"])
+    assert c["summary"]["stopped"] == ""

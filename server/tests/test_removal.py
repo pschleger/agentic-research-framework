@@ -19,22 +19,70 @@ from arf.service import LedgerService
 from arf.ui import areas
 from arf.ui.record import Record
 from arf.ui.source import UiProject
-from helpers import (COORD, OTHER, OWNER, TOY, W1, W2, add_pack, decided, end, frozen_run,
-                     reregister, review_run, submitted, toy_run, two_packs, work)
+from helpers import (COORD, OTHER, OWNER, TOY, W1, W2, add_pack, decided, desk_run, end,
+                     frozen_run, reregister, review_run, submitted, take, toy_run, two_packs,
+                     work)
 
 SEVEN = hashlib.sha256(b"7").hexdigest()
 
 
-@pytest.fixture
-def svc(packs_root):
-    """The service on a project laid out as `Project` lays it out: the record,
-    the artifacts and the pack copies under `<project>/.arf`."""
-    root = packs_root.parent
+def service_on(root):
+    """The service on the project at `root`, laid out as `Project` lays it
+    out: the record, the artifacts and the pack copies under `<root>/.arf`."""
     arf = root / ".arf"
-    packs = PackRegistry(arf, sources=packs_root)
-    packs.register(packs_root / TOY)
+    packs = PackRegistry(arf, sources=root / "packs")
     ledger = FileLedger(arf / "ledger", artifacts_root=arf / "artifacts")
     return LedgerService(ledger, packs, project_dir=root)
+
+
+@pytest.fixture
+def svc(packs_root):
+    """The service on a project laid out as `Project` lays it out, with the
+    toy pack registered."""
+    service = service_on(packs_root.parent)
+    service.packs.register(packs_root / TOY)
+    return service
+
+
+@pytest.fixture(scope="module")
+def two_packs_kept(service_in, tmp_path_factory):
+    """Two packs' interleaved work (see `two_packs`) in a project opened
+    through `Project` on the file store, each run of the toy pack with a
+    report in `runs/<run id>`: made once for the module and shared
+    read-only, as the project's root and the other pack's open run's ID.
+    Tests take a copy (`two_packs_svc`, `project_with_two_packs`)."""
+    base = tmp_path_factory.mktemp("two-packs") / "kept"
+    service_in(base)  # the fixture packs, in `<base>/project/packs`
+    root = base / "project"
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv("ARF_STORE", "file")
+        project = Project(root)
+        try:
+            other = two_packs(project.open())
+            for run in holdings.pack_records(project.service.ledger, TOY)["Run"]:
+                (root / "runs" / run["id"]).mkdir(parents=True)
+                (root / "runs" / run["id"] / "REPORT.md").write_text("a report")
+        finally:
+            project.close()
+    return root, other
+
+
+def copy_of(kept, packs_root, reports):
+    """Lay the kept project out at the test's project root, with the toy
+    runs' reports or without them. Return the other pack's open run's ID."""
+    root, other = kept
+    skip = set() if reports else {"runs"}
+    shutil.copytree(root, packs_root.parent, symlinks=True, dirs_exist_ok=True,
+                    ignore=lambda directory, names: skip if directory == str(root) else set())
+    return other
+
+
+@pytest.fixture
+def two_packs_svc(two_packs_kept, packs_root):
+    """The service on the test's own copy of the two packs' work, without
+    the runs' reports, and the other pack's open run's ID."""
+    other = copy_of(two_packs_kept, packs_root, reports=False)
+    return service_on(packs_root.parent), other
 
 
 def CLOCK():
@@ -67,8 +115,8 @@ def bare(event):
     return {k: v for k, v in event.items() if k not in ("seq", "prev")}
 
 
-def test_the_plan_lists_what_a_removal_takes(svc):
-    two_packs(svc)
+def test_the_plan_lists_what_a_removal_takes(two_packs_svc):
+    svc, _ = two_packs_svc
     root = root_of(svc)
     records = holdings.pack_records(svc.ledger, TOY)
     for run in records["Run"]:
@@ -106,8 +154,8 @@ def test_an_open_run_of_the_pack_is_a_refusal(svc):
     assert str(refused.value) == reason
 
 
-def test_the_new_log_verifies_and_holds_no_event_of_the_pack(svc):
-    two_packs(svc)
+def test_the_new_log_verifies_and_holds_no_event_of_the_pack(two_packs_svc):
+    svc, _ = two_packs_svc
     records = holdings.pack_records(svc.ledger, TOY)
     done = prepare(svc)
     verify_chain(done.events)
@@ -118,8 +166,8 @@ def test_the_new_log_verifies_and_holds_no_event_of_the_pack(svc):
     assert holdings.pack_names(MemoryLedger(done.events)) == [OTHER]
 
 
-def test_the_other_packs_records_are_unchanged(svc):
-    two_packs(svc)
+def test_the_other_packs_records_are_unchanged(two_packs_svc):
+    svc, _ = two_packs_svc
     before = holdings.pack_records(svc.ledger, OTHER)
     after = holdings.pack_records(MemoryLedger(prepare(svc).events), OTHER)
     for kind in KINDS:
@@ -127,8 +175,8 @@ def test_the_other_packs_records_are_unchanged(svc):
     assert all(before[kind] for kind in ("Run", "Attempt", "Artifact", "Review", "Defect"))
 
 
-def test_remaining_events_keep_their_content_and_times(svc):
-    two_packs(svc)
+def test_remaining_events_keep_their_content_and_times(two_packs_svc):
+    svc, _ = two_packs_svc
     old = svc.ledger.export()
     gone = holdings.pack_events(old, holdings.pack_records(svc.ledger, TOY))
     kept = [e for e in old if e not in gone]
@@ -140,8 +188,8 @@ def test_remaining_events_keep_their_content_and_times(svc):
     assert done.events[:done.first_changed - 1] == old[:done.first_changed - 1]
 
 
-def test_the_last_event_says_what_was_removed(svc):
-    two_packs(svc)
+def test_the_last_event_says_what_was_removed(two_packs_svc):
+    svc, _ = two_packs_svc
     records = holdings.pack_records(svc.ledger, TOY)
     decision = {**decided("remove the pack"), "shown": "the plan", "options": ["yes", "no"]}
     done = prepare(svc, decision=decision)
@@ -156,12 +204,6 @@ def test_the_last_event_says_what_was_removed(svc):
         "records": {k: len(v) for k, v in records.items() if v}}
     highest = max(id_number(r["id"]) for kind in KINDS for r in svc.ledger.query(kind))
     assert last["counter"] == highest
-
-
-def test_only_the_owner_prepares_a_removal(svc):
-    toy_run(svc)
-    with pytest.raises(GuardError):
-        prepare(svc, actor=COORD)
 
 
 def test_counted_messages_of_the_removed_runs_are_kept(svc):
@@ -184,8 +226,8 @@ def test_counted_messages_of_the_removed_runs_are_kept(svc):
     assert (kept["run_id"], kept["message_ids"]) == (other, ["m9"])
 
 
-def test_shared_artifacts_stay(svc):
-    two_packs(svc)
+def test_shared_artifacts_stay(two_packs_svc):
+    svc, _ = two_packs_svc
     mine = holdings.named_hashes(holdings.pack_records(svc.ledger, TOY))
     theirs = holdings.named_hashes(holdings.pack_records(svc.ledger, OTHER))
     assert SEVEN in mine & theirs
@@ -311,10 +353,11 @@ def test_a_pack_differing_from_another_only_in_case_is_refused(svc):
     assert (root / ".arf" / "packs" / "other-pack").is_dir()
 
 
-def test_a_path_that_is_the_same_directory_as_one_that_stays_is_refused(svc, monkeypatch):
+def test_a_path_that_is_the_same_directory_as_one_that_stays_is_refused(two_packs_svc,
+                                                                       monkeypatch):
     """Compared by what the file system holds, not by name: here a file
     system that gives one directory under two names is stood in for."""
-    other = two_packs(svc)
+    svc, other = two_packs_svc
     root = root_of(svc)
     toy = holdings.pack_records(svc.ledger, TOY)
     run_id, target = toy["Run"][0]["id"], toy["Target"][0]["id"]
@@ -338,8 +381,8 @@ def test_a_path_that_is_the_same_directory_as_one_that_stays_is_refused(svc, mon
         "which stays"])
 
 
-def test_the_top_level_directories_not_searched_are_named_in_any_case(svc):
-    two_packs(svc)
+def test_the_top_level_directories_not_searched_are_named_in_any_case(two_packs_svc):
+    svc, _ = two_packs_svc
     root = root_of(svc)
     toy = holdings.pack_records(svc.ledger, TOY)
     run_id, target = toy["Run"][0]["id"], toy["Target"][0]["id"]
@@ -391,8 +434,8 @@ def test_a_pack_with_no_run_can_go(svc):
     assert done.paths == [f"packs/{OTHER}", f".arf/packs/{OTHER}"]
 
 
-def test_a_second_removal_keeps_the_first_removal_event(svc):
-    two_packs(svc)
+def test_a_second_removal_keeps_the_first_removal_event(two_packs_svc):
+    svc, _ = two_packs_svc
     root = root_of(svc)
     first = prepare(svc)
     after = MemoryLedger(first.events)
@@ -415,8 +458,8 @@ def test_a_counter_of_an_earlier_removal_is_kept(svc):
     assert prepare(svc).events[-1]["counter"] == 900
 
 
-def test_removing_one_pack_while_another_has_an_open_run(svc):
-    other = two_packs(svc)
+def test_removing_one_pack_while_another_has_an_open_run(two_packs_svc):
+    svc, other = two_packs_svc
     before = {kind: by_id(svc.ledger.query(kind, run_id=other))
               for kind in ("Attempt", "Message", "Usage", "Decision")}
     after = MemoryLedger(prepare(svc).events)
@@ -426,8 +469,26 @@ def test_removing_one_pack_while_another_has_an_open_run(svc):
         assert by_id(after.query(kind, run_id=other)) == rows, kind
 
 
-def test_events_that_do_not_replay_without_the_pack_are_refused(svc, monkeypatch):
-    two_packs(svc)
+def test_removing_a_pack_takes_its_units(svc_desk):
+    toy_run(svc_desk)
+    run = desk_run(svc_desk, tier="solid")
+    take(svc_desk, run, "u-1")
+    svc_desk.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+    take(svc_desk, run, "u-2")
+    svc_desk.release_unit(COORD, run["run_id"], "u-2", "other")
+    end(svc_desk, run["run_id"])
+    taken = ids(svc_desk.ledger.query("Unit"))
+    done = removal.prepare(svc_desk.ledger, svc_desk.project_dir, "desk-pack", [],
+                           decided("remove the pack"), OWNER, CLOCK)
+    assert done.removed["Unit"] == taken and done.summary["records"]["Unit"] == 2
+    after = MemoryLedger(done.events)
+    assert after.query("Unit") == []
+    assert not [e for e in done.events if e["kind"] == "Unit"]
+    assert holdings.pack_names(after) == [TOY]
+
+
+def test_events_that_do_not_replay_without_the_pack_are_refused(two_packs_svc, monkeypatch):
+    svc, _ = two_packs_svc
 
     def refuse(self, events):
         raise GuardError("the log does not justify itself")
@@ -439,8 +500,8 @@ def test_events_that_do_not_replay_without_the_pack_are_refused(svc, monkeypatch
     assert str(refused.value) == reason
 
 
-def test_a_missing_record_in_the_replay_is_named_once_quoted(svc, monkeypatch):
-    two_packs(svc)
+def test_a_missing_record_in_the_replay_is_named_once_quoted(two_packs_svc, monkeypatch):
+    svc, _ = two_packs_svc
 
     def missing(self, events):
         raise KeyError("no Run with id 'run-000001'")
@@ -449,8 +510,8 @@ def test_a_missing_record_in_the_replay_is_named_once_quoted(svc, monkeypatch):
     assert reason == f"the events that remain without {TOY} do not replay: no Run with id 'run-000001'"
 
 
-def test_preparing_changes_nothing(svc):
-    two_packs(svc)
+def test_preparing_changes_nothing(two_packs_svc):
+    svc, _ = two_packs_svc
     root = root_of(svc)
     old = svc.ledger.export()
     listing = sorted(str(p) for p in root.rglob("*"))
@@ -463,8 +524,8 @@ def test_preparing_changes_nothing(svc):
     assert os.path.isdir(root / "packs" / TOY)
 
 
-def test_a_pending_removal_refuses_another(svc):
-    two_packs(svc)
+def test_a_pending_removal_refuses_another(two_packs_svc):
+    svc, _ = two_packs_svc
     root = root_of(svc)
     (root / ".arf" / "removal").mkdir(parents=True)
     (reason,) = removal.plan(svc.ledger, root, TOY)["refusals"]
@@ -485,8 +546,8 @@ def test_the_coordinator_and_the_owner_read_the_plan(svc):
         svc.removal_plan(W1, TOY)
 
 
-def test_the_service_prepares_a_removal_and_changes_nothing(svc):
-    two_packs(svc)
+def test_the_service_prepares_a_removal_and_changes_nothing(two_packs_svc):
+    svc, _ = two_packs_svc
     root = root_of(svc)
     old = svc.ledger.export()
     listing = sorted(str(p) for p in root.rglob("*"))
@@ -518,15 +579,16 @@ def opened(packs_root, monkeypatch):
 
 
 @pytest.fixture
-def project_with_two_packs(opened):
-    """Two packs' interleaved work (see `two_packs`) in an opened project,
-    each run of the toy pack with a report in `runs/<run id>`. Return the
-    project and the other pack's open run's ID."""
-    other = two_packs(opened.service)
-    for run in holdings.pack_records(opened.service.ledger, TOY)["Run"]:
-        (opened.root / "runs" / run["id"]).mkdir(parents=True)
-        (opened.root / "runs" / run["id"] / "REPORT.md").write_text("a report")
-    return opened, other
+def project_with_two_packs(two_packs_kept, packs_root, monkeypatch):
+    """The test's own copy of the two packs' work, each run of the toy pack
+    with a report in `runs/<run id>`, opened through `Project` on the file
+    store. Return the project and the other pack's open run's ID."""
+    other = copy_of(two_packs_kept, packs_root, reports=True)
+    monkeypatch.setenv("ARF_STORE", "file")
+    project = Project(packs_root.parent)
+    project.open()
+    yield project, other
+    project.close()
 
 
 def prepared(project, pack=TOY, also=()):

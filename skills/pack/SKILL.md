@@ -88,6 +88,35 @@ score_field = "score"
 
 Cover every exit code, the boundaries between outcomes, and malformed input. Include negative controls: candidates that look right but must be rejected, the kind of mistake a careless checker or a hopeful worker would let through. List them in `[self_test] negative_controls`. Work out each expected output by hand or by an independent method, and say how in the case's description or in the specification, because the fixtures are what an implementation is judged by.
 
+## Units from a source, a standing acceptance, publishing and a workspace
+
+A pack whose units of work come from an outside source, rather than from a list, declares it in optional tables. A run on such a pack takes units one at a time (see the run skill). Every command is an argv list, and each element stays one argument whatever a value contains.
+
+A tier then names the source's parameters instead of listing instances: `[tiers.<tier>] source = { level = "warmup" }`. Its values are given to the source's `next` command as placeholders.
+
+```toml
+[source]
+next = ["python3", "{pack}/desk.py", "next", "--workspace", "{workspace}", "--level", "{level}"]
+beat = ["python3", "{pack}/desk.py", "beat", "--workspace", "{workspace}", "--unit", "{unit}"]
+release = ["python3", "{pack}/desk.py", "release", "--workspace", "{workspace}", "--unit", "{unit}", "--reason", "{reason}"]
+beat_interval_s = 300
+timeout_s = 480
+id = "^L-[a-z]+-[0-9]+$"
+reasons = ["missing_lemma", "out_of_time", "other"]
+env = ["HOME"]
+
+[source.params]
+file = "^lean/[A-Za-z0-9_/]+[.]lean$"
+```
+
+- `[source]` holds `next`, `beat` and `release`, the commands the service runs (agents never do). Each prints one JSON object. `next` gives `{"unit": {"id", "params", "text", "lease", "revision"}}`, or `{"unit": null, "retry_after_s": N}` when none is available, or `{"unit": null, "stop": reason}` when the source tells the run to stop for everyone. A unit's `revision` is what the source says about its own version (for example the script it ran); the service keeps it with the unit and shows it as quoted material. `beat` gives `{"lease": "held" | "withdrawn" | "stop" | "not_renewed", "reason": text}`, and may add `expires_at`; `stop` is the source's stop for everyone. `release` gives `{"released": bool, "detail": text}`. `beat_interval_s` (default 300), `timeout_s` (default 120) and `reasons`, the reasons a unit may be handed back with, are optional; the service hands a unit back itself with `other` when the pack lists it, and otherwise with the last reason, so include `other`. `next` may use `{pack}`, `{workspace}` and the keys every sourced tier gives; `beat` adds `{unit}`, `release` adds `{unit}` and `{reason}`.
+- `id` is a pattern a unit's ID must match in full, and `[source.params]` gives one pattern for each parameter a unit carries. A unit whose ID or parameters do not match, or that carries one not declared, is refused, because they reach command lines and paths. The unit's `text` is shown to agents as quoted material.
+- `[acceptance]` with `standing = true` permits the owner to give a standing acceptance when starting a run: the service then accepts each result its check verifies on the scoring target, and publishes it, without a question per result.
+- `[publish]` names the command that publishes an accepted result: `command` with `{pack}`, `{workspace}`, `{unit}` and `{candidate}`, and `timeout_s` (default 600). It prints `{"reference": text or null, "detail": text}`; the publication succeeded when it gives a reference, whatever its exit code, and may add `settled` (exit 0 with no reference) to say that the unit is not open at the source. The command may be run again for a result it already published, so it looks for what it published for the unit first and reports that reference.
+- `env` in `[source]`, `[publish]` and `[checker]` lists the environment variables the commands are given besides `PATH` and `TMPDIR`; nothing else of the service's environment reaches them. `[source] env` also covers the precondition. `[checker] timeout_s` sets a check's time limit (default 600).
+- `[workspace]` names a directory in the project, outside the pack, that the commands use as `{workspace}`: `path`, relative to the project directory, and optionally `revision`, a command that prints its version, recorded with each check. It is not copied into the run's pack copy.
+- `[precondition]` names a `command` that prints one JSON object and exits 0 when the setup holds. It runs when a run starts, and a run does not start when it fails; its answer is recorded with the run. The coordinator can run it without starting anything (`check_setup`), to tell the owner what it reports before the start decision.
+
 ## Score, review and access
 
 - `[score]`: `per_instance` says what the number is, `aggregate` how instances combine (`sum`, `min` or `max`), and `better` which direction wins (`lower` or `higher`).

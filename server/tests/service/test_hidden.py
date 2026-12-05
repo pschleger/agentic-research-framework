@@ -4,11 +4,14 @@ import pytest
 from arf.ledger import GuardError
 from arf.ledger.eventstore import verify_chain
 
-from helpers import COORD, OWNER, decided, frozen_run, toy_run
+from helpers import COORD, OWNER, decided, end, frozen_run, toy_run
 
 
 def ended_run(svc):
-    return toy_run(svc)  # toy_run ends the run
+    """A run with a frozen checker, ended with no attempt."""
+    run_id = frozen_run(svc)["run_id"]
+    end(svc, run_id)
+    return run_id
 
 
 def test_hiding_an_ended_run_sets_the_field_and_records_the_decision(svc):
@@ -80,7 +83,7 @@ def test_hidden_must_be_true_or_false(svc):
 
 
 def test_the_chain_still_verifies_and_the_run_keeps_its_state(svc):
-    run_id = ended_run(svc)
+    run_id = toy_run(svc)  # ended with a final score
     before = svc.ledger.get("Run", run_id)
     svc.set_hidden(OWNER, run_id, True, decided("hide the run"))
     verify_chain(svc.ledger.export())

@@ -81,12 +81,10 @@ def test_expiry_replays(timed, clock, tmp_path):
     assert fresh.export() == timed.ledger.export()
 
 
-
-@pytest.mark.parametrize("bad", ["10", True, 0, -5, float("nan"), float("inf"), [1]],
-                         ids=repr)
-def test_bad_timebox_is_refused(timed, bad):
+def test_bad_timebox_is_refused(timed):
     run = frozen_run(timed)
     before = timed.ledger.export()
-    with pytest.raises(GuardError, match="timebox_minutes"):
-        timed.open_attempt(COORD, run["run_id"], "i1", "direct", "b", timebox_minutes=bad)
-    assert timed.ledger.export() == before
+    for bad in ("10", True, 0, -5, float("nan"), float("inf"), [1]):
+        with pytest.raises(GuardError, match="timebox_minutes"):
+            timed.open_attempt(COORD, run["run_id"], "i1", "direct", "b", timebox_minutes=bad)
+        assert timed.ledger.export() == before, bad

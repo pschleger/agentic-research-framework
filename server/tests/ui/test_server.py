@@ -1,7 +1,6 @@
 """(UI) The HTTP server: its routes, its refusals and the `arf-ui` command."""
 import http.client
 import json
-import os
 import re
 import signal
 import socket
@@ -295,21 +294,14 @@ def test_no_response_holds_the_client_secret(tmp_path):
     assert secret
     project = UiProject(root)
     with running(project) as get:  # closes the project, and with it the instance
+        first = as_json(get("/api/project")[2])
         cases = as_json(get("/api/cases")[2])
         run = (cases["running"] + cases["completed"])[0]["id"]
         bodies = [get(p)[2] for p in ("/api/project", "/api/cases", f"/api/cases/{run}",
                                       "/api/events?after=0", "/api/events", "/", "/nothing")]
+    assert first["instance"] == "running" and first["last_seq"] > 0
     assert as_json(bodies[1])["completed"] or as_json(bodies[1])["running"]
     assert all(secret.encode() not in body for body in bodies)
-
-
-@needs_cyoda
-def test_the_first_answer_about_the_project_says_its_instance_runs(tmp_path):
-    root = tmp_path / "demo"
-    make_demo(root, store="cyoda")
-    with running(UiProject(root)) as get:
-        first = as_json(get("/api/project")[2])
-    assert first["instance"] == "running" and first["last_seq"] > 0
 
 
 def test_a_project_without_a_record_answers(tmp_path):
@@ -402,8 +394,7 @@ def test_a_signal_to_end_closes_the_project(demo, monkeypatch, sig):
     assert signal.getsignal(sig) is before
 
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
-def test_the_command_exits_cleanly_on_a_signal_to_end(demo, sig):
+def test_the_command_exits_cleanly_on_a_signal_to_end(demo):
     root, _ = demo
     command = [sys.executable, "-c", "import sys; from arf.ui.server import main; sys.exit(main())",
                "--project", str(root), "--no-open"]
@@ -416,7 +407,7 @@ def test_the_command_exits_cleanly_on_a_signal_to_end(demo, sig):
         response = conn.getresponse()
         assert response.status == 200 and response.read()
         conn.close()
-        process.send_signal(sig)
+        process.send_signal(signal.SIGTERM)
         out, err = process.communicate(timeout=20)
     finally:
         process.kill()

@@ -59,8 +59,9 @@ def _no_records() -> dict[str, list[dict]]:
 def partition(ledger) -> dict[str, dict[str, list[dict]]]:
     """Every pack's records, by kind, each kind queried once: a pack's runs and
     targets, the attempts of those runs, what hangs from the attempts and the
-    targets, what the runs recorded, and the decisions with no run that are
-    about one of these. A pack with neither run nor target has no entry."""
+    targets, what the runs recorded (messages, usage and the units they took),
+    and the decisions with no run that are about one of these. A pack with
+    neither run nor target has no entry."""
     parts: dict[str, dict[str, list[dict]]] = {}
     of: dict[str, dict[str, str]] = {"Run": {}, "Target": {}, "Attempt": {}}  # id -> pack
 
@@ -81,7 +82,8 @@ def partition(ledger) -> dict[str, dict[str, list[dict]]]:
                                ("Defect", "attempt_id", "Attempt"),
                                ("CheckerDraft", "target_id", "Target"),
                                ("Checker", "target_id", "Target"),
-                               ("Message", "run_id", "Run"), ("Usage", "run_id", "Run")):
+                               ("Message", "run_id", "Run"), ("Usage", "run_id", "Run"),
+                               ("Unit", "run_id", "Run")):
         for record in ledger.query(kind):
             put(kind, record, of[owner].get(record[field]))
     held: dict[str, set[str]] = {}  # record id -> the packs holding it
