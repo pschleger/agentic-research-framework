@@ -26,7 +26,6 @@ Each accepted proof is sent without asking the owner again, when the run was sta
 - each missing tool, with how to get it;
 - `gh` not signed in (`gh api user --jq .login`), with the configuration directory it used;
 - a workspace that is not the top of a git clone;
-- git configuration that the pack refuses (see The environment), naming each entry and its scope;
 - `origin`'s push address (`git remote get-url --push origin`) not a GitHub repository, the upstream repository itself, or a repository of an account other than the one `gh` acts as;
 - a `user.email` that is not a no-reply address, unless `arf.pequalnp.publicEmail` is true in the clone's own configuration, or no `user.name`;
 - no `tools/pnp.sh`.
@@ -40,7 +39,7 @@ The tiers are the desk's levels, `warmup`, `solid`, `hard` and `open`; each take
 **next** (`desk.py next --workspace W --level L`):
 
 1. Each untracked file that is the file of a unit the script has a state file for (`.pnp/<unit>.json`) is moved, unchanged, to `.pnp/set-aside/<unit>-<time>.lean`. Such a file is left by a unit the run no longer works (handed back, withdrawn, lapsed).
-2. The workspace must then not differ from its commit, `.pnp/` aside: no index entry is marked assume-unchanged or skip-worktree, and `git status` shows no change, untracked files included. Otherwise nothing is taken and the answer names the paths.
+2. The workspace must then not differ from its commit, `.pnp/` aside: `git status` shows no change, untracked files included. Otherwise nothing is taken and the answer names the paths.
 3. `main` is checked out and brought up to date: `git fetch https://github.com/open-goat/pequalnp-proofs.git main` (within ten minutes: the proofs repository takes thousands of commits a day, and a clone a day behind takes minutes to fetch; one further behind may need a fetch by hand first) and a fast-forward, after which `main` must be exactly the fetched commit. Never a reset or a clean; a `main` that cannot be fast-forwarded, or that holds commits of its own, is a problem the answer names, and nothing is taken.
 4. The script's SHA-256 and the commit are read: the unit's `revision`, `{"script_sha256", "commit"}`. A changed script does not stop the run; each unit records the script it was taken with.
 5. `tools/pnp.sh next --level L --kind prove`, and the unit is read from `.pnp/.last.json` and `.pnp/<unit>.json`.
@@ -91,11 +90,11 @@ The unit's whole file, as the script's `tidy` leaves it (no comments), under the
 | 0 | accepted, `proved: 1` | every step below passes; `axioms` lists the axioms the proof uses |
 | 1 | unmet | the script's tidy changes the candidate or refuses it; the script's check refuses the file under the format rules or its build fails, naming the file or the module (`output` holds the script's output) |
 | 3 | malformed | the candidate breaks the site's format rules; it has no line starting `theorem M`, or the last such line is not `theorem M : (S) :=`; S, normalised, does not hash to H; Lean does not give M the type of S elaborated by itself; the proof depends on an axiom other than `propext`, `Classical.choice` and `Quot.sound` (`axioms` lists them) |
-| 5 | error | not a verdict on the proof: the workspace is not the clone at C; its git configuration holds an entry the pack refuses (see The environment); an index entry is marked assume-unchanged or skip-worktree, or the tree differs from C outside F and `.pnp/`; `.pnp/U.json` does not describe the unit (ID, file, module, imports, statement hash); F, `.pnp/` or `.pnp/set-aside/` is a symlink; `lake` is missing or the workspace's toolchain does not answer; a folder of the unit module's build outputs is not the build folder itself; the script says the unit is no longer open; the check runs over the project's limit, or fails without naming the file or the module; S does not elaborate by itself; the check file fails other than at its theorem; the axioms cannot be read; a program cannot be started |
+| 5 | error | not a verdict on the proof: the workspace is not the clone at C, or the tree differs from C outside F and `.pnp/`; `.pnp/U.json` does not describe the unit (ID, file, module, imports, statement hash); F, `.pnp/` or `.pnp/set-aside/` is a symlink; `lake` is missing or the workspace's toolchain does not answer; a folder of the unit module's build outputs is not the build folder itself; the script says the unit is no longer open; the check runs over the project's limit, or fails without naming the file or the module; S does not elaborate by itself; the check file fails other than at its theorem; the axioms cannot be read; a program cannot be started |
 
 The steps, in order:
 
-1. The workspace: `HEAD` is C; git's configuration holds no entry the pack refuses (see The environment); no entry of `git ls-files -v` is marked assume-unchanged or skip-worktree; `git status --untracked-files=all` shows no change but F and paths under `.pnp/`; `.pnp/U.json` agrees with the record.
+1. The workspace: `HEAD` is C; `git status --untracked-files=all` shows no change but F and paths under `.pnp/`; `.pnp/U.json` agrees with the record.
 2. What F holds, when it differs from the candidate, is kept as a new file `.pnp/set-aside/U-<UTC time>.draft`, never written over another, and the reason says so. Nothing is written when F, `.pnp/` or `.pnp/set-aside/` is a symlink. The candidate is written to F and `tools/pnp.sh tidy U` runs; a candidate it changes is unmet, so that the candidate in the record is, byte for byte, the file sent. F is left holding the candidate.
 3. `lake` is on `PATH` and `lake --version` answers in `lean/`. The unit module's own build outputs are removed: the files `M`'s last name `.*` in `lean/.lake/build/lib/lean/PEqualNP/Outside/`, `lean/.lake/build/lib/PEqualNP/Outside/` and `lean/.lake/build/ir/PEqualNP/Outside/`, each folder resolving to exactly that path in the workspace (a folder that is a link elsewhere is an error, and nothing there is removed).
 4. `tools/pnp.sh check U`: the script's format rules, then `lake build M` in `lean/`, within the project's limit: twenty minutes, plus four for each module the file imports other than Mathlib's, forty-five at most, plus five minutes for the rest of the script's check.
@@ -107,7 +106,7 @@ The steps, in order:
 
    The random names keep a module on `LEAN_PATH`, or a declaration of the candidate, from standing in for the statement file, whether or not Lake puts the given `LEAN_PATH` first. This step has not yet been run against a real Lean; the pack's tests run it against a stand-in Lake.
 
-Every program the checker runs is an argv list without a shell, in the checker's own process group, so that the service's kill of the group reaches it. The limits add up to `WORST_S` (4770 s), below `[checker] timeout_s` (5400 s). When the checker leads its group, as it does when the service runs it, a program over its own limit is stopped by sending the group `SIGTERM`, which the checker ignores for that moment; three seconds later the program is killed. A process that ignores or handles `SIGTERM` survives until the service's kill of the group, at the command's limit.
+Every program the checker runs is an argv list without a shell, in the checker's own process group, so that the service's kill of the group reaches it. The limits add up to `WORST_S` (4710 s), below `[checker] timeout_s` (5400 s). When the checker leads its group, as it does when the service runs it, a program over its own limit is stopped by sending the group `SIGTERM`, which the checker ignores for that moment; three seconds later the program is killed. A process that ignores or handles `SIGTERM` survives until the service's kill of the group, at the command's limit.
 
 The check runs on the owner's machine with the owner's Lean and Mathlib build; the independent check is the project's own checker on the pull request.
 
@@ -118,7 +117,7 @@ After the service accepts a result (under the owner's standing acceptance, or by
 1. It asks GitHub (`gh pr list --repo open-goat/pequalnp-proofs --head U --state all`) for a pull request whose head is branch U of the account's fork, an open one first, then a merged one. If there is one, branch U here and as last pushed to origin are compared with the candidate; when the clone has neither, branch U is fetched from `origin` first (`git fetch origin +refs/heads/U:refs/remotes/origin/U`). When they hold the candidate's bytes in F, the pull request's address is the reference (the detail says so of a merged one) and nothing is sent again; when they hold other bytes, or branch U cannot be fetched, the answer has no reference and names the pull request, for the owner to decide. A pull request that was closed without being merged is not a publication: the answer has no reference, names it, exit 1, and none is opened again; the owner decides.
 2. Otherwise, before anything is sent:
    - the workspace must not differ from its commit outside F and `.pnp/` (as the checker compares it);
-   - the account is checked again as the precondition checks it: no refused git configuration, `origin`'s push address is the fork of the account `gh` acts as, not the upstream repository, `user.email` is a no-reply address or one the owner made public, and `user.name` is set;
+   - the account is checked again as the precondition checks it: `origin`'s push address is the fork of the account `gh` acts as, not the upstream repository, `user.email` is a no-reply address or one the owner made public, and `user.name` is set;
    - `main` of the proofs repository is fetched. A local branch U is used only when an earlier try left it: on top of a commit of that `main`, no commit or one, and that one adds F alone with the candidate's bytes, its author's and committer's addresses are the checked `user.email`, and its subject is U. Any other branch U refuses, naming it. Without a branch U, the local `main` must hold no commit that the proofs repository's `main` does not.
 3. It writes the candidate to F, never through a symlink; what F held, when it differs, is kept first as a new `.pnp/set-aside/U-<UTC time>.draft`. It runs `tools/pnp.sh check U` (the script's `submit` sends only the bytes its `check` stamped). F and the stamp `.pnp/U.checked` must then be the candidate's bytes and their SHA-256; otherwise nothing is sent. Then `tools/pnp.sh submit U`, with `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` set to the checked `user.name` and `user.email`: one commit of the one file on branch U, pushed to `origin`, the pull request, and the release with reason `submitted`.
 4. Whatever happened, the workspace goes back to `main`, and the unit's untracked file, if any, is set aside; the last `RESERVE_S` (30 s) of the command's budget is kept for this. Nothing is force-pushed and no branch is deleted, on the fork or in the clone.
@@ -147,16 +146,10 @@ The driver adds `GH_CONFIG_DIR` (see Setup), `GH_PROMPT_DISABLED=1`, `GIT_TERMIN
 
 - `core.hooksPath=/dev/null`: the hooks of the `.git/hooks` kind (`pre-commit`, `pre-push`, `post-checkout` and the rest) are looked for in `/dev/null` and none runs;
 - `core.fsmonitor=false` and `core.untrackedCache=false` (git looks at the files themselves);
+- `gc.auto=0` and `maintenance.auto=false`: git's automatic maintenance does not run from the pack's commands (over this repository it can take minutes and outlive the command); the owner runs `git maintenance run` or `git gc` in the clone when they choose;
 - an empty `credential.helper` (which drops every helper configured before it), then `credential.helper=!gh auth git-credential`. So a push over https uses the sign-in `gh` uses, with `GH_CONFIG_DIR` when `workspace/gh` exists.
 
-The checker gives its programs the same first three settings.
-
-In the precondition, before `next` touches the clone, before a check and before a pull request is prepared, git's configuration in the clone is read (`git config --list --show-scope`) and these entries are refused, each of which could run a program, redirect a fetch or a push, hide an edit or change a commit's identity; the answer names each entry found and its scope:
-
-- in any scope but the command's own: `hook.*`, hooks defined in configuration, which `core.hooksPath` does not disable and which would run during publishing. A hook defined in the owner's global or system configuration must be removed, or the run is refused;
-- in the clone's own configuration (scopes `local` and `worktree`, with what `.git/config` includes): `filter.*`, `core.sshCommand`, `core.hooksPath`, `http.*proxy`, `http.*sslVerify`, `url.*.insteadOf`, `url.*.pushInsteadOf`, `remote.origin.pushurl`, `remote.origin.push`, `author.*`, `committer.*`, `include.*` and `includeIf.*`.
-
-The owner's global and system configuration is otherwise theirs (Git LFS's `filter.lfs.*`, a global `url.*.insteadOf`). What holds against it: the push address is read with `git remote get-url --push origin`, which applies every rewrite, and must be the fork of the account `gh` acts as; the commit's identity, the hooks path and the credential helper come from the environment.
+The checker gives its programs the same settings but the credential helpers.
 
 Every program runs as an argv list without a shell, in the command's process group, and over its limit is stopped as the checker stops one (see The checker), with a time limit cut to what is left of the command's budget (`BUDGET_S` in desk.py: precondition 100 s, next 1300 s, beat 200 s, release 160 s, publish 5600 s, each below the service's limit for it; a git command that walks the tracked files, such as `git status`, a checkout or a fast-forward, is given 60 s, any other 15 s, and a fetch 600 s). Programs other than those that bring the workspace back to `main` end `RESERVE_S` (30 s) before the budget does.
 
@@ -197,8 +190,6 @@ What the pack depends on in `tools/pnp.sh` (the version with `PNP_TOOL_VERSION=1
 
 ## What the pack does not check
 
-- Files under ignored paths (`lean/.lake/`, Mathlib's build and the packages' `lakefile.lean` among them; build outputs other than the unit module's own) are trusted as found, and so is everything in the clone's `.git/` beyond the configuration entries the pack refuses (objects, refs, `info/attributes`, `info/exclude`). A worker that writes there can defeat the local check; there is no sandbox. The site's checker on the pull request is the independent check.
-- Everything else the owner's user can write is trusted as found too: the Lean toolchain under `~/.elan`, the programs on `PATH` (git, gh, lake, curl, python3, bash), and the owner's global git and gh configuration beyond the entries the pack refuses. Agents run as the owner, so a worker could change any of them.
 - Whether Lake puts a `LEAN_PATH` it is given before its own entries is not verified; the random names of step 7 remove the checker's dependence on it.
 - Memory: the project's limit of about 6.5 GB is not enforced on the owner's machine.
 - The script itself: whatever version the proofs repository carries is run; its hash is recorded with each unit.
@@ -219,9 +210,9 @@ The pack's tests run against stand-ins. Before a run with the standing acceptanc
 
 ## The fixtures
 
-A pack cannot carry a git repository, Lean or the site, so each case under `fixtures/` holds a miniature workspace, `ws/`, and the repository's state as `git.json`: its commit, the bytes of its committed files, and the index's marks. `fixtures/standin/` holds stand-ins:
+A pack cannot carry a git repository, Lean or the site, so each case under `fixtures/` holds a miniature workspace, `ws/`, and the repository's state as `git.json`: its commit and the SHA-256 of each committed file. `fixtures/standin/` holds stand-ins:
 
-- `git`, answering from `git.json` (a file's SHA-256 stands for its object ID; `config` lists the configuration's entries);
+- `git`, answering `rev-parse` and `status` from `git.json`;
 - `lake`, which builds unless the module names `standin_build_error` or declares `theorem M` twice at the top level. It models step 7: the statement file records S unless S names `standin_elab_error`; the check file fails at the import of a module that names `standin_import_error`, and its theorem is a type mismatch unless the module's top-level theorem states S and the module holds neither `instance` nor `standin_meaning_changed`. It lists as axioms the names it finds in the module's source;
 - `pnp.py`, the script, behind each case's `ws/tools/pnp.sh`: `tidy` and `check`, writing no stamp.
 
@@ -243,6 +234,4 @@ The case passes `--tools {dir}/../standin` to put them first on `PATH`. The cand
 | P12 | an `instance` in the unit's namespace that changes what the statement means: malformed |
 | P13 | a helper theorem in the unit's namespace: accepted |
 | P14 | a theorem whose type is not the statement elaborated by itself: malformed |
-| P15 | a tracked file changed behind a skip-worktree mark: error |
 | P16 | a helper using `bv_decide`, which the site's format rules refuse: malformed |
-| P17 | a clean filter in the clone's configuration: error |

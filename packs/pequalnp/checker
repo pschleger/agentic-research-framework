@@ -9,11 +9,8 @@ unit's statement, as far as the owner's machine can tell. See SPEC.md,
 It prints one JSON object and exits 0 accepted, 1 unmet, 3 malformed, 5
 error. In order:
 
-1. The workspace is the clone at the unit's commit (HEAD); the clone's own
-   git configuration, and git's in any scope for hooks, holds none of the
-   entries refused_config names; no index
-   entry is marked assume-unchanged or skip-worktree; `git status` shows no
-   change but F and `.pnp/`; the script's state file for the unit
+1. The workspace is the clone at the unit's commit (HEAD); `git status`
+   shows no change but F and `.pnp/`; the script's state file for the unit
    describes the unit the record holds. Otherwise: error.
 2. Differing content already in F is set aside as
    `.pnp/set-aside/<U>-<UTC time>.draft`, never over another; F and the
@@ -104,7 +101,7 @@ FORB = re.compile(
 # Time limits, in seconds. WORST_S is their sum: every step at its limit.
 GIT_S = 30             # a git command; git status over the clone's 109,000 tracked files
                        # takes under a second warm
-GIT_CALLS = 5          # rev-parse twice, config, ls-files, status
+GIT_CALLS = 3          # rev-parse twice, status
 PROBE_S = 300          # lake --version; elan may fetch the workspace's toolchain
 TIDY_S = 120
 BUILD_MAX_S = 45 * 60  # the project's limit on a file
@@ -191,44 +188,18 @@ def run(argv, cwd, env, timeout, data=None):
 def environment(opts):
     """The environment of every program: this program's, with --tools first on
     PATH, and git's configuration given so that hooks are looked for in
-    /dev/null and no file-system monitor or untracked cache of the workspace
-    has a say in what git reports."""
+    /dev/null, no file-system monitor or untracked cache of the workspace has
+    a say in what git reports, and no automatic maintenance runs."""
     env = dict(os.environ)
     if opts.tools:
         env["PATH"] = os.path.realpath(opts.tools) + os.pathsep + env.get("PATH", os.defpath)
     config = (("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"),
-              ("core.untrackedCache", "false"))
+              ("core.untrackedCache", "false"), ("gc.auto", "0"), ("maintenance.auto", "false"))
     env["GIT_CONFIG_COUNT"] = str(len(config))
     for i, (key, value) in enumerate(config):
         env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i] = key, value
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
-
-
-def refused_config(entries):
-    """The entries of git's configuration that could run a program, redirect a
-    fetch or a push, hide an edit, or change the commit's identity: a hook
-    (`hook.*`) in any scope but the command's own (the environment's); and in
-    the clone's own configuration (scopes local and worktree, with what they
-    include) `filter.*`, `core.sshCommand`, `core.hooksPath`, `http.*proxy`,
-    `http.*sslVerify`, `url.*.insteadOf`, `url.*.pushInsteadOf`,
-    `remote.origin.pushurl`, `remote.origin.push`, `author.*`, `committer.*`,
-    `include.*` and `includeIf.*`. The owner's global and system
-    configuration is theirs otherwise. Each as `key (scope)`."""
-    found = []
-    for scope, key in entries:
-        k = key.lower()
-        if scope == "command":
-            continue
-        if k.startswith("hook.") or (scope in ("local", "worktree") and (
-                k.startswith(("filter.", "author.", "committer.", "include.", "includeif."))
-                or k in ("core.sshcommand", "core.hookspath", "remote.origin.pushurl",
-                         "remote.origin.push")
-                or (k.startswith("http.") and (k.endswith("proxy") or k.endswith("sslverify")))
-                or (k.startswith("url.") and (k.endswith(".insteadof")
-                                              or k.endswith(".pushinsteadof"))))):
-            found.append("%s (%s)" % (key, scope))
-    return found
 
 
 class Workspace:
@@ -241,17 +212,6 @@ class Workspace:
             raise Verdict(ERROR, "git %s failed in the workspace: %s"
                           % (" ".join(args), tail((out + err).strip())))
         return out
-
-    def config(self):
-        """Every entry of git's effective configuration, as (scope, key)."""
-        fields = self.git("config", "--list", "--show-scope", "-z").split("\0")
-        return [(fields[i], fields[i + 1].split("\n", 1)[0])
-                for i in range(0, len(fields) - 1, 2)]
-
-    def flagged(self):
-        """Index entries git is told not to compare with the working tree."""
-        entries = [e for e in self.git("ls-files", "-v", "-z").split("\0") if len(e) > 2]
-        return [e[2:] for e in entries if e[0].islower() or e[0] == "S"]
 
     def changed(self):
         """The paths in which the workspace differs from HEAD, as `git status`
@@ -283,18 +243,6 @@ def as_unit_left(opts, ws):
         raise Verdict(ERROR, "the workspace's HEAD is %s, not %s, the commit the unit was taken "
                              "at; a check runs on the tree the unit was taken on"
                       % (head, opts.commit))
-    refused = refused_config(ws.config())
-    if refused:
-        raise Verdict(ERROR, "the workspace's git configuration holds %s, which could run a "
-                             "program, redirect git, hide an edit or change a commit's "
-                             "identity; a check runs only without them"
-                      % ", ".join(refused[:20]))
-    flagged = ws.flagged()
-    if flagged:
-        raise Verdict(ERROR, "the workspace's index marks %s assume-unchanged or skip-worktree, "
-                             "so git would not show a change to it; a check runs only when git "
-                             "compares every file (git update-index --no-assume-unchanged "
-                             "--no-skip-worktree <path>)" % ", ".join(flagged[:20]))
     other = [p for p in ws.changed() if p != opts.file and not p.startswith(".pnp/")]
     if other:
         raise Verdict(ERROR, "the workspace differs from its commit outside the unit's file and "

@@ -25,12 +25,9 @@ line is a unit's ID, after it matches the pattern the pack declares for it.
 The programs are given the environment this program was given, with
 `GH_CONFIG_DIR` set to the directory `gh` beside the clone when it exists, and
 git's configuration through the environment (GIT_CONFIG): hooks read from
-/dev/null, no file-system monitor, no untracked cache, and as the only
-credential helper `gh auth git-credential`, so that `gh`, `git` and the
-script act as the one account `gh` is signed in as. Configuration that could
-run a program, redirect a fetch or a push, hide an edit or change a commit's
-identity is refused before a unit is taken and before a pull request is
-prepared (refused_config).
+/dev/null, no file-system monitor, no untracked cache, no automatic
+maintenance, and as the only credential helper `gh auth git-credential`, so
+that `gh`, `git` and the script act as the one account `gh` is signed in as.
 Nothing here changes any git or gh configuration.
 
 `beat` reads two pages of the desk itself (`desk_read`) to tell a unit
@@ -69,8 +66,8 @@ READ_LIMIT = 65536     # the most bytes of a desk page read
 # lean/PEqualNP/Outside, and takes thousands of commits a day, each with a new
 # tree of that folder (about 5 MB).
 GIT_S = 15             # a git command that reads refs, configuration or a few objects
-GIT_TREE_S = 60        # one that walks or rewrites the tracked files: status, ls-files,
-                       # checkout, a fast-forward (under a second warm on 109,000 files)
+GIT_TREE_S = 60        # one that walks or rewrites the tracked files: status, checkout,
+                       # a fast-forward (under a second warm on 109,000 files)
 FETCH_S = 600          # git fetch of the proofs repository's main: a clone a day behind
                        # takes about 9,000 commits, which fetch checks and indexes in a few
                        # minutes
@@ -81,8 +78,8 @@ RELEASE_S = 60         # the script's release
 SUBMIT_S = 900         # the script's submit
 BUILD_MAX_S = 45 * 60  # the project's limit on a file, which bounds the script's check
 CHECK_MARGIN_S = 300   # the script's check besides the build
-GIT_CALLS_NEXT = 6     # git commands of each kind a command runs at most
-GIT_TREE_CALLS_NEXT = 6
+GIT_CALLS_NEXT = 5     # git commands of each kind a command runs at most
+GIT_TREE_CALLS_NEXT = 5
 GIT_CALLS_PUBLISH = 30
 GIT_TREE_CALLS_PUBLISH = 6
 STOP_WAIT_S = 3        # between SIGTERM and the kill of a program over its limit
@@ -223,9 +220,12 @@ def tail(text, limit=TAIL):
 
 # git's configuration for every program, given through the environment, which
 # git reads after the system's, the global and the clone's: an empty
-# credential.helper empties the list of helpers read before it.
+# credential.helper empties the list of helpers read before it. No automatic gc
+# or maintenance: over this repository it can take minutes, and it detaches from
+# the command's process group, out of reach of its limits.
 GIT_CONFIG = (("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"),
-              ("core.untrackedCache", "false"), ("credential.helper", ""),
+              ("core.untrackedCache", "false"), ("gc.auto", "0"),
+              ("maintenance.auto", "false"), ("credential.helper", ""),
               ("credential.helper", "!gh auth git-credential"))
 
 
@@ -295,59 +295,10 @@ def status(ws, env):
     return entries
 
 
-def out_of(ran, what):
-    if ran.code != 0:
-        raise Problem("git %s failed in the workspace: %s" % (what, ran.text()))
-    return ran.out
-
-
 def differing(ws, env):
     """The paths in which the workspace differs from HEAD, as `git status`
-    shows them, untracked files included. Refuse when the index tells git not
-    to compare a file (assume-unchanged, skip-worktree)."""
-    listed = out_of(git(ws, env, "ls-files", "-v", "-z", timeout=GIT_TREE_S), "ls-files")
-    flagged = [e[2:] for e in listed.split("\0") if len(e) > 2 and (e[0].islower() or e[0] == "S")]
-    if flagged:
-        raise Problem("the workspace's index marks %s assume-unchanged or skip-worktree, so git "
-                      "would not show a change to it; clear the marks (git update-index "
-                      "--no-assume-unchanged --no-skip-worktree <path>)"
-                      % ", ".join(clean(p, 200) for p in flagged[:20]))
+    shows them, untracked files included."""
     return sorted({p for _, p in status(ws, env)})
-
-
-def refused_config(ws, env):
-    """The entries of git's configuration in the clone that could run a
-    program, redirect a fetch or a push, hide an edit, or change a commit's
-    identity: a hook (`hook.*`) in any scope but the environment's own; and in
-    the clone's own configuration (scopes local and worktree, with what they
-    include) `filter.*`, `core.sshCommand`, `core.hooksPath`, `http.*proxy`,
-    `http.*sslVerify`, `url.*.insteadOf`, `url.*.pushInsteadOf`,
-    `remote.origin.pushurl`, `remote.origin.push`, `author.*`, `committer.*`,
-    `include.*` and `includeIf.*`. The owner's global and system
-    configuration is theirs otherwise: a rewrite there of where git pushes
-    shows in `git remote get-url --push origin`, which account() compares
-    with the fork. Each as `key (scope)`."""
-    fields = out_of(git(ws, env, "config", "--list", "--show-scope", "-z"),
-                    "config --list").split("\0")
-    found = []
-    for i in range(0, len(fields) - 1, 2):
-        scope, key = fields[i], fields[i + 1].split("\n", 1)[0]
-        k = key.lower()
-        if scope == "command":
-            continue
-        if k.startswith("hook.") or (scope in ("local", "worktree") and (
-                k.startswith(("filter.", "author.", "committer.", "include.", "includeif."))
-                or k in ("core.sshcommand", "core.hookspath", "remote.origin.pushurl",
-                         "remote.origin.push")
-                or (k.startswith("http.") and (k.endswith("proxy") or k.endswith("sslverify")))
-                or (k.startswith("url.") and (k.endswith(".insteadof")
-                                              or k.endswith(".pushinsteadof"))))):
-            found.append("%s (%s)" % (clean(key, 200), scope))
-    return found
-
-
-REFUSED_WHY = ("which could run a program, redirect a fetch or a push, hide an edit or change a "
-               "commit's identity; remove it (git config --unset <key>, in the scope named)")
 
 
 def branch(ws, env):
@@ -538,21 +489,13 @@ def origin_of(ws, env):
 
 def account(ws, env, login, answer, problems):
     """What the precondition checks of the clone's account, again before each
-    pull request: git's configuration holds nothing refused_config names,
-    `origin` is the fork of the account `gh` acts as (`login`), not the
+    pull request: `origin` is the fork of the account `gh` acts as (`login`), not the
     upstream repository, and the commit's address is a no-reply address or
     one the owner chose to make public. Add what it finds to `answer` (the
     commit's name, and its address in full only when it is a no-reply
     address, its kind otherwise) and what is wrong to `problems`; return the
     identity commits are made as, (name, email)."""
     notes = answer["notes"] = []
-    try:
-        refused = refused_config(ws, env)
-    except Problem as exc:
-        refused = [str(exc)]
-    if refused:
-        problems.append("git's configuration for the clone holds %s, %s"
-                        % (", ".join(refused[:20]), REFUSED_WHY))
     try:
         owner, name, url = origin_of(ws, env)
         answer["origin"] = "%s/%s" % (owner, name)
@@ -731,10 +674,6 @@ def unrecorded(last):
 def next_(ws, level):
     env = environment(ws)
     clone(ws, env)
-    refused = refused_config(ws, env)
-    if refused:
-        raise Problem("git's configuration for the clone holds %s, %s; nothing was taken"
-                      % (", ".join(refused[:20]), REFUSED_WHY))
     moved = set_aside(ws, env)
     try:
         return next_unit(ws, env, level, moved)

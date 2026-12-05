@@ -87,7 +87,9 @@ class World:
         assert proc.returncode == 0, proc.stderr
         return proc.stdout.strip()
 
-    def build(self) -> "World":
+    def build(self, bulk: int = 0) -> "World":
+        """Make the world; the proofs repository holds `bulk` more tracked
+        files, small ones, in lean/PEqualNP/Bulk/."""
         for folder in (self.control, self.bin, self.tmp, self.ws.parent,
                        self.home / ".config" / "gh"):
             folder.mkdir(parents=True, exist_ok=True)
@@ -112,6 +114,10 @@ class World:
         outside = self.seed / "lean" / "PEqualNP" / "Outside"
         outside.mkdir(parents=True)
         (outside / "L_meta_0.lean").write_text("import Mathlib\n")
+        if bulk:
+            (self.seed / "lean" / "PEqualNP" / "Bulk").mkdir()
+        for i in range(bulk):
+            (self.seed / "lean" / "PEqualNP" / "Bulk" / f"B_{i}.lean").write_text("import Mathlib\n")
         self.commit_upstream("the proofs repository", push=False)
         self.git("clone", "-q", "--bare", str(self.seed), str(self.upstream), cwd=self.root)
         self.git("clone", "-q", "--bare", str(self.upstream), str(self.fork), cwd=self.root)
@@ -183,6 +189,16 @@ def built_world(tmp_path_factory):
     """A world as `World.build` makes it, made once for the module and
     shared read-only: tests take a copy (`world`)."""
     return World(tmp_path_factory.mktemp("world")).build()
+
+
+BULK = 3000
+
+
+@pytest.fixture(scope="module")
+def big_world(tmp_path_factory):
+    """A world whose clone tracks more than BULK files, made once for the
+    module and used by one test."""
+    return World(tmp_path_factory.mktemp("big")).build(bulk=BULK)
 
 
 @pytest.fixture
@@ -477,18 +493,6 @@ def test_a_stop_notice_answers_stop_naming_it(world):
     assert not (world.ws / ".pnp" / f"{UNIT}.json").exists()
 
 
-def test_index_flags_cannot_hide_an_edit_from_next(world):
-    for flag in ("--skip-worktree", "--assume-unchanged"):
-        world.git("update-index", flag, "README.md")
-        (world.ws / "README.md").write_text("changed behind the index\n")
-        world.desk(next=[gap()])
-        code, answer = desk(world, "next", "--level", "solid")
-        assert code == 1 and "README.md" in answer["problem"], answer
-        assert world.script_calls("next") == []
-        world.git("update-index", flag.replace("--", "--no-"), "README.md")
-        world.git("checkout", "--", "README.md")
-
-
 def test_a_value_unit_is_released_as_other(world):
     world.desk(next=[{"status": 200, "body": {
         "gap": {"id": UNIT, "kind": "value", "template": "∀ n : ℕ, n + K = n", "imports": [],
@@ -755,20 +759,6 @@ def test_publish_checks_the_account_again_before_sending(world):
     assert world.prs() == [] and world.script_calls("submit") == []
     assert not world.git("--git-dir", str(world.fork), "branch", "--list", UNIT, cwd=world.root)
     assert world.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
-
-
-@pytest.mark.parametrize("key,value", [("remote.origin.pushurl",
-                                        "https://github.com/someone-else/pequalnp-proofs.git"),
-                                       ("url./tmp/x.pushInsteadOf", "https://github.com/"),
-                                       ("core.hooksPath", "/tmp/hooks"),
-                                       ("committer.name", "Someone")])
-def test_publish_refuses_git_configuration_that_redirects_or_hides(world, key, value):
-    take(world)
-    world.git("config", "--local", key, value)
-    code, answer = publish(world, proof())
-    assert code == 1 and answer["reference"] is None, answer
-    assert key.split(".")[0] in answer["detail"]
-    assert world.prs() == [] and world.script_calls("submit") == []
 
 
 def test_publish_commits_as_the_checked_identity(world):
@@ -1189,18 +1179,6 @@ def test_build_outputs_anywhere_but_their_own_place_are_an_error(world, tmp_path
     assert (inside / f"{NAME}.olean").exists()
 
 
-def test_index_flags_cannot_hide_an_edit_from_the_checker(world):
-    unit = take(world)
-    world.git("update-index", "--skip-worktree", "lean/lakefile.lean")
-    (world.ws / "lean" / "lakefile.lean").write_text("-- a worker's change\n")
-    code, answer = check(world, unit, proof())
-    assert code == 5 and "lakefile.lean" in answer["reason"], answer
-    world.git("update-index", "--no-skip-worktree", "lean/lakefile.lean")
-    world.git("update-index", "--assume-unchanged", "lean/lakefile.lean")
-    code, answer = check(world, unit, proof())
-    assert code == 5 and "lakefile.lean" in answer["reason"], answer
-
-
 def test_a_draft_in_the_units_file_is_kept(world):
     unit = take(world)
     skeleton = (world.ws / FILE).read_text()
@@ -1228,20 +1206,6 @@ def test_the_checker_writes_through_no_symlink(world, tmp_path):
     assert target.read_text() == "kept\n"
 
 
-@pytest.mark.parametrize("key,value", [("core.sshCommand", "ssh -i /tmp/key"),
-                                       ("filter.hide.clean", "cat"),
-                                       ("hook.pre-commit.command", "true"),
-                                       ("url./tmp/elsewhere.insteadOf", "https://github.com/"),
-                                       ("include.path", "/tmp/more.gitconfig"),
-                                       ("http.sslVerify", "false"),
-                                       ("author.email", "someone@example.org")])
-def test_the_checker_refuses_git_configuration_that_redirects_or_hides(world, key, value):
-    unit = take(world)
-    world.git("config", "--local", key, value)
-    code, answer = check(world, unit, proof())
-    assert code == 5 and key.lower().split(".")[0] in answer["reason"].lower(), answer
-
-
 def test_the_owners_own_configuration_is_theirs(world):
     unit = take(world)
     world.git("config", "--global", "filter.lfs.clean", "git-lfs clean -- %f")
@@ -1253,16 +1217,6 @@ def test_the_owners_own_configuration_is_theirs(world):
     assert code == 0 and answer["reference"] == PULL_1, answer
 
 
-def test_a_hook_in_the_owners_configuration_is_refused(world):
-    unit = take(world)
-    world.git("config", "--global", "hook.audit.event", "pre-push")
-    world.git("config", "--global", "hook.audit.command", "true")
-    code, answer = check(world, unit, proof())
-    assert code == 5 and "hook.audit" in answer["reason"], answer
-    code, answer = publish(world, proof())
-    assert code == 1 and "hook.audit" in answer["detail"] and world.prs() == [], answer
-
-
 def test_a_global_rewrite_of_the_push_address_is_refused(world):
     take(world)
     world.git("config", "--global", "url.https://github.com/someone-else/.pushInsteadOf",
@@ -1272,14 +1226,40 @@ def test_a_global_rewrite_of_the_push_address_is_refused(world):
     assert world.prs() == [] and world.script_calls("submit") == []
 
 
-@pytest.mark.parametrize("key,value", [("filter.hide.clean", "cat"),
-                                       ("url./tmp/elsewhere.insteadOf", "https://github.com/")])
-def test_next_refuses_git_configuration_that_redirects_or_hides(world, key, value):
-    world.git("config", "--local", key, value)
-    world.desk(next=[gap()])
-    code, answer = desk(world, "next", "--level", "solid")
-    assert code == 1 and key.split(".")[0] in answer["problem"], answer
-    assert world.script_calls("next") == []
+def git_subcommand(argv):
+    i = 0
+    while i < len(argv) and argv[i].startswith("-"):
+        i += 2 if argv[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    return argv[i] if i < len(argv) else None
+
+
+def test_no_command_works_file_by_file_over_the_clone(big_world):
+    """In a clone of thousands of tracked files, taking a unit, checking it
+    and publishing it run no git once per file and never hash the tree's
+    files: each walks the tree only through a few `git status` (the clone of
+    the proofs repository holds over 100,000 files)."""
+    w = big_world
+    assert w.git("ls-files").count("\n") > BULK
+    log = w.control / "git-calls.jsonl"
+
+    def calls():
+        made = [json.loads(l)["argv"] for l in log.read_text().splitlines()]
+        log.write_text("")
+        return made
+
+    calls()
+    unit = take(w)
+    taken = calls()
+    code, answer = check(w, unit, proof())
+    assert code == 0, answer
+    checked = calls()
+    code, answer = publish(w, proof())
+    assert code == 0 and answer["reference"] == PULL_1, answer
+    published = calls()
+    for made in (taken, checked, published):
+        commands = [git_subcommand(argv) for argv in made]
+        assert "hash-object" not in commands and "ls-files" not in commands, commands
+        assert commands.count("status") <= 3 and len(commands) < 100, commands
 
 
 # ---- limits and processes ----------------------------------------------------

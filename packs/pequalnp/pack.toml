@@ -21,10 +21,10 @@ claim_format = "The unit's Lean 4 file as the site's tidy leaves it: imports, th
 # of the program. See SPEC.md, Who wrote the checker.
 command = ["python3", "-I", "{checker}", "--workspace", "{workspace}", "--unit", "{unit_id}", "--file", "{file}", "--module", "{module}", "--imports", "{imports}", "--statement-sha256", "{statement_sha256}", "--commit", "{commit}", "--candidate", "{candidate}"]
 path = "checker"
-sha256 = "6d305ad125587bb44e788692eb3b231d3db4a5959b011b1c5c9ce15cb9df5b13"
+sha256 = "3831c629aee51e4ed62330252c7d870421b76355007b590a8c50a603d8599676"
 authors = ["pequalnp-pack-author-sole-writer", "lean-kernel-decides-each-proof"]
 score_field = "proved"
-# Above the checker's WORST_S (4770 s): every step at its limit, the build at the project's 45
+# Above the checker's WORST_S (4710 s): every step at its limit, the build at the project's 45
 # minutes among them.
 timeout_s = 5400
 env = ["HOME"]
