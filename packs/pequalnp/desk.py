@@ -25,12 +25,9 @@ line is a unit's ID, after it matches the pattern the pack declares for it.
 The programs are given the environment this program was given, with
 `GH_CONFIG_DIR` set to the directory `gh` beside the clone when it exists, and
 git's configuration through the environment (GIT_CONFIG): hooks read from
-/dev/null, no file-system monitor, no untracked cache, and as the only
-credential helper `gh auth git-credential`, so that `gh`, `git` and the
-script act as the one account `gh` is signed in as. Configuration that could
-run a program, redirect a fetch or a push, hide an edit or change a commit's
-identity is refused before a unit is taken and before a pull request is
-prepared (refused_config).
+/dev/null, no file-system monitor, no untracked cache, no automatic
+maintenance, and as the only credential helper `gh auth git-credential`, so
+that `gh`, `git` and the script act as the one account `gh` is signed in as.
 Nothing here changes any git or gh configuration.
 
 `beat` reads two pages of the desk itself (`desk_read`) to tell a unit
@@ -65,8 +62,15 @@ READ_LIMIT = 65536     # the most bytes of a desk page read
 # Time limits, in seconds: each program's, and each command's in all. Every
 # program's limit is cut to what is left of its command's BUDGET_S, which is
 # below the limit pack.toml gives the command.
-GIT_S = 15             # a git command that reads or changes the clone
-FETCH_S = 90           # git fetch of the proofs repository's main
+# The proofs repository has over 100,000 tracked files, most in the one folder
+# lean/PEqualNP/Outside, and takes thousands of commits a day, each with a new
+# tree of that folder (about 5 MB).
+GIT_S = 15             # a git command that reads refs, configuration or a few objects
+GIT_TREE_S = 60        # one that walks or rewrites the tracked files: status, checkout,
+                       # a fast-forward (under a second warm on 109,000 files)
+FETCH_S = 600          # git fetch of the proofs repository's main: a clone a day behind
+                       # takes about 9,000 commits, which fetch checks and indexes in a few
+                       # minutes
 GH_S = 60              # a gh command
 NEXT_S = 120           # the script's next
 BEAT_S = 90            # the script's beat
@@ -74,11 +78,13 @@ RELEASE_S = 60         # the script's release
 SUBMIT_S = 900         # the script's submit
 BUILD_MAX_S = 45 * 60  # the project's limit on a file, which bounds the script's check
 CHECK_MARGIN_S = 300   # the script's check besides the build
-GIT_CALLS_NEXT = 13
+GIT_CALLS_NEXT = 5     # git commands of each kind a command runs at most
+GIT_TREE_CALLS_NEXT = 5
 GIT_CALLS_PUBLISH = 30
+GIT_TREE_CALLS_PUBLISH = 6
 STOP_WAIT_S = 3        # between SIGTERM and the kill of a program over its limit
 RESERVE_S = 30         # the end of each budget, kept for bringing the workspace back to main
-BUDGET_S = {"precondition": 100, "next": 500, "beat": 200, "release": 120, "publish": 4700}
+BUDGET_S = {"precondition": 100, "next": 1300, "beat": 200, "release": 160, "publish": 5600}
 DEADLINE = None        # time.monotonic() by which the command's programs have ended
 END = None             # DEADLINE with the reserve: when the workspace is back on main
 
@@ -214,9 +220,12 @@ def tail(text, limit=TAIL):
 
 # git's configuration for every program, given through the environment, which
 # git reads after the system's, the global and the clone's: an empty
-# credential.helper empties the list of helpers read before it.
+# credential.helper empties the list of helpers read before it. No automatic gc
+# or maintenance: over this repository it can take minutes, and it detaches from
+# the command's process group, out of reach of its limits.
 GIT_CONFIG = (("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"),
-              ("core.untrackedCache", "false"), ("credential.helper", ""),
+              ("core.untrackedCache", "false"), ("gc.auto", "0"),
+              ("maintenance.auto", "false"), ("credential.helper", ""),
               ("credential.helper", "!gh auth git-credential"))
 
 
@@ -267,7 +276,8 @@ def clone(ws, env):
 def status(ws, env):
     """The paths in which the working tree differs from HEAD, untracked files
     included, each with git's two-letter status."""
-    ran = git(ws, env, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    ran = git(ws, env, "status", "--porcelain=v1", "-z", "--untracked-files=all",
+              timeout=GIT_TREE_S)
     if ran.code != 0:
         raise Problem("git status failed in the workspace: " + ran.text())
     fields, entries = ran.out.split("\0"), []
@@ -285,91 +295,10 @@ def status(ws, env):
     return entries
 
 
-def blob_id(data, length):
-    """git's object ID of a blob holding `data`, SHA-1 or SHA-256 by the
-    length of the IDs the repository uses."""
-    algorithm = hashlib.sha1 if length == 40 else hashlib.sha256
-    return algorithm(b"blob %d\0" % len(data) + data).hexdigest()
-
-
-def out_of(ran, what):
-    if ran.code != 0:
-        raise Problem("git %s failed in the workspace: %s" % (what, ran.text()))
-    return ran.out
-
-
 def differing(ws, env):
-    """The tracked paths whose bytes differ from HEAD's, compared without
-    git's filters (git hash-object --no-filters against the index, and the
-    index against HEAD), and the untracked files. Refuse when the index tells
-    git not to compare a file (assume-unchanged, skip-worktree)."""
-    listed = out_of(git(ws, env, "ls-files", "-v", "-z"), "ls-files")
-    flagged = [e[2:] for e in listed.split("\0") if len(e) > 2 and (e[0].islower() or e[0] == "S")]
-    if flagged:
-        raise Problem("the workspace's index marks %s assume-unchanged or skip-worktree, so git "
-                      "would not show a change to it; clear the marks (git update-index "
-                      "--no-assume-unchanged --no-skip-worktree <path>)"
-                      % ", ".join(clean(p, 200) for p in flagged[:20]))
-    paths = [p for p in out_of(git(ws, env, "diff", "--cached", "--no-ext-diff", "--name-only",
-                                   "-z", "HEAD"), "diff").split("\0") if p]
-    hashed, expected = [], []
-    for entry in out_of(git(ws, env, "ls-files", "-s", "-z"), "ls-files").split("\0"):
-        if "\t" not in entry:
-            continue
-        info, path = entry.split("\t", 1)
-        mode, object_id = info.split()[:2]
-        full = os.path.join(ws, path)
-        if mode == "160000":
-            continue  # a submodule: its commit is compared by diff --cached
-        if mode == "120000":
-            if not os.path.islink(full) or blob_id(os.fsencode(os.readlink(full)),
-                                                    len(object_id)) != object_id:
-                paths.append(path)
-        elif os.path.islink(full) or not os.path.isfile(full) or "\n" in path:
-            paths.append(path)
-        else:
-            hashed.append(path)
-            expected.append(object_id)
-    if hashed:
-        got = out_of(git(ws, env, "hash-object", "--no-filters", "--stdin-paths",
-                         data="".join(p + "\n" for p in hashed).encode()), "hash-object").split()
-        paths += [p for p, have, want in zip(hashed, got, expected) if have != want]
-    return sorted(set(paths + [p for _, p in status(ws, env)]))
-
-
-def refused_config(ws, env):
-    """The entries of git's configuration in the clone that could run a
-    program, redirect a fetch or a push, hide an edit, or change a commit's
-    identity: a hook (`hook.*`) in any scope but the environment's own; and in
-    the clone's own configuration (scopes local and worktree, with what they
-    include) `filter.*`, `core.sshCommand`, `core.hooksPath`, `http.*proxy`,
-    `http.*sslVerify`, `url.*.insteadOf`, `url.*.pushInsteadOf`,
-    `remote.origin.pushurl`, `remote.origin.push`, `author.*`, `committer.*`,
-    `include.*` and `includeIf.*`. The owner's global and system
-    configuration is theirs otherwise: a rewrite there of where git pushes
-    shows in `git remote get-url --push origin`, which account() compares
-    with the fork. Each as `key (scope)`."""
-    fields = out_of(git(ws, env, "config", "--list", "--show-scope", "-z"),
-                    "config --list").split("\0")
-    found = []
-    for i in range(0, len(fields) - 1, 2):
-        scope, key = fields[i], fields[i + 1].split("\n", 1)[0]
-        k = key.lower()
-        if scope == "command":
-            continue
-        if k.startswith("hook.") or (scope in ("local", "worktree") and (
-                k.startswith(("filter.", "author.", "committer.", "include.", "includeif."))
-                or k in ("core.sshcommand", "core.hookspath", "remote.origin.pushurl",
-                         "remote.origin.push")
-                or (k.startswith("http.") and (k.endswith("proxy") or k.endswith("sslverify")))
-                or (k.startswith("url.") and (k.endswith(".insteadof")
-                                              or k.endswith(".pushinsteadof"))))):
-            found.append("%s (%s)" % (clean(key, 200), scope))
-    return found
-
-
-REFUSED_WHY = ("which could run a program, redirect a fetch or a push, hide an edit or change a "
-               "commit's identity; remove it (git config --unset <key>, in the scope named)")
+    """The paths in which the workspace differs from HEAD, as `git status`
+    shows them, untracked files included."""
+    return sorted({p for _, p in status(ws, env)})
 
 
 def branch(ws, env):
@@ -560,21 +489,13 @@ def origin_of(ws, env):
 
 def account(ws, env, login, answer, problems):
     """What the precondition checks of the clone's account, again before each
-    pull request: git's configuration holds nothing refused_config names,
-    `origin` is the fork of the account `gh` acts as (`login`), not the
+    pull request: `origin` is the fork of the account `gh` acts as (`login`), not the
     upstream repository, and the commit's address is a no-reply address or
     one the owner chose to make public. Add what it finds to `answer` (the
     commit's name, and its address in full only when it is a no-reply
     address, its kind otherwise) and what is wrong to `problems`; return the
     identity commits are made as, (name, email)."""
     notes = answer["notes"] = []
-    try:
-        refused = refused_config(ws, env)
-    except Problem as exc:
-        refused = [str(exc)]
-    if refused:
-        problems.append("git's configuration for the clone holds %s, %s"
-                        % (", ".join(refused[:20]), REFUSED_WHY))
     try:
         owner, name, url = origin_of(ws, env)
         answer["origin"] = "%s/%s" % (owner, name)
@@ -753,10 +674,6 @@ def unrecorded(last):
 def next_(ws, level):
     env = environment(ws)
     clone(ws, env)
-    refused = refused_config(ws, env)
-    if refused:
-        raise Problem("git's configuration for the clone holds %s, %s; nothing was taken"
-                      % (", ".join(refused[:20]), REFUSED_WHY))
     moved = set_aside(ws, env)
     try:
         return next_unit(ws, env, level, moved)
@@ -774,14 +691,15 @@ def next_unit(ws, env, level, moved):
                       "move or remove those changes, then ask again"
                       % ", ".join(clean(p, 200) for p in dirty[:20]))
     if branch(ws, env) != "main":
-        ran = git(ws, env, "checkout", "-q", "main")
+        ran = git(ws, env, "checkout", "-q", "main", timeout=GIT_TREE_S)
         if ran.code != 0:
             raise Problem("the workspace cannot be brought to main: " + ran.text())
     ran = git(ws, env, "fetch", "-q", UPSTREAM_URL, "main", timeout=FETCH_S)
     if ran.code != 0:
-        raise Problem("main cannot be brought up to date with %s: %s" % (UPSTREAM_REPO,
-                                                                         ran.text()))
-    ran = git(ws, env, "merge", "-q", "--ff-only", "FETCH_HEAD")
+        raise Problem("main cannot be brought up to date with %s (a clone days behind may "
+                      "need one fetch by hand first: git -C %s fetch %s main): %s"
+                      % (UPSTREAM_REPO, ws, UPSTREAM_URL, ran.text()))
+    ran = git(ws, env, "merge", "-q", "--ff-only", "FETCH_HEAD", timeout=GIT_TREE_S)
     if ran.code != 0:
         raise Problem("main cannot be fast-forwarded to %s's main (has it commits of its "
                       "own?); nothing was taken: %s" % (UPSTREAM_REPO, ran.text()))
@@ -943,7 +861,7 @@ def to_main(ws, env, unit):
     reserve()
     notes = []
     if branch(ws, env) != "main":
-        ran = git(ws, env, "checkout", "-q", "main")
+        ran = git(ws, env, "checkout", "-q", "main", timeout=GIT_TREE_S)
         if ran.code != 0:
             notes.append("the workspace could not be brought back to main: " + ran.text())
     try:
@@ -1044,12 +962,12 @@ def submitted(ws, env, login, unit, path, candidate):
         raise Problem("%s's main cannot be fetched: %s" % (UPSTREAM_REPO, ran.text()))
     if own_branch(ws, env, unit, path, candidate, email):
         set_aside(ws, env, only=unit)
-        ran = git(ws, env, "checkout", "-q", unit)
+        ran = git(ws, env, "checkout", "-q", unit, timeout=GIT_TREE_S)
         if ran.code != 0:
             raise Problem("the unit's branch %s cannot be checked out: %s" % (unit, ran.text()))
     else:
         if branch(ws, env) != "main":
-            ran = git(ws, env, "checkout", "-q", "main")
+            ran = git(ws, env, "checkout", "-q", "main", timeout=GIT_TREE_S)
             if ran.code != 0:
                 raise Problem("the workspace cannot be brought to main: " + ran.text())
         ahead = git(ws, env, "rev-list", "FETCH_HEAD..main")

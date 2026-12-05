@@ -9,7 +9,7 @@ spec = "SPEC.md"
 purpose = "Take part in pequalnp.com: prove the units its desk hands out and send each proof"
 
 [target]
-version = 1
+version = 2
 statement = "For each unit taken from pequalnp.com's desk, a Lean 4 file whose one theorem, named after the unit, proves exactly the unit's statement, with no axiom beyond propext, Classical.choice and Quot.sound."
 claim_format = "The unit's Lean 4 file as the site's tidy leaves it: imports, then helpers in the unit's own namespace, then `theorem <module> : (<statement>) := <proof>`; see SPEC.md, The candidate."
 
@@ -21,10 +21,10 @@ claim_format = "The unit's Lean 4 file as the site's tidy leaves it: imports, th
 # of the program. See SPEC.md, Who wrote the checker.
 command = ["python3", "-I", "{checker}", "--workspace", "{workspace}", "--unit", "{unit_id}", "--file", "{file}", "--module", "{module}", "--imports", "{imports}", "--statement-sha256", "{statement_sha256}", "--commit", "{commit}", "--candidate", "{candidate}"]
 path = "checker"
-sha256 = "ad662fd9c603dcdbb592feb89c1067cec16e9b6eed66c4e08aa6e4e72555098f"
+sha256 = "3831c629aee51e4ed62330252c7d870421b76355007b590a8c50a603d8599676"
 authors = ["pequalnp-pack-author-sole-writer", "lean-kernel-decides-each-proof"]
 score_field = "proved"
-# Above the checker's WORST_S (4860 s): every step at its limit, the build at the project's 45
+# Above the checker's WORST_S (4710 s): every step at its limit, the build at the project's 45
 # minutes among them.
 timeout_s = 5400
 env = ["HOME"]
@@ -64,8 +64,10 @@ next = ["python3", "-I", "{pack}/desk.py", "next", "--workspace", "{workspace}",
 beat = ["python3", "-I", "{pack}/desk.py", "beat", "--workspace", "{workspace}", "--unit", "{unit}"]
 release = ["python3", "-I", "{pack}/desk.py", "release", "--workspace", "{workspace}", "--unit", "{unit}", "--reason", "{reason}"]
 beat_interval_s = 300
-# Above desk.py's BUDGET_S for next (500 s), beat (200 s) and release (120 s).
-timeout_s = 540
+# Above desk.py's BUDGET_S for next (1300 s), beat (200 s) and release (160 s). A next
+# takes seconds unless the clone is far behind the proofs repository: its fetch is given
+# ten minutes.
+timeout_s = 1380
 id = "^L-[a-z]+-[0-9]+$"
 # The desk's reasons for handing a unit back that fit a prove unit; `other` last.
 reasons = ["hypothesis_too_weak", "missing_lemma", "statement_seems_false", "does_not_elaborate", "out_of_time", "other"]
@@ -88,9 +90,9 @@ standing = true
 
 [publish]
 command = ["python3", "-I", "{pack}/desk.py", "publish", "--workspace", "{workspace}", "--unit", "{unit}", "--candidate", "{candidate}"]
-# Above desk.py's BUDGET_S for publish (4700 s): the script's check may rebuild the file, up to
+# Above desk.py's BUDGET_S for publish (5600 s): the script's check may rebuild the file, up to
 # the project's 45 minutes, and its submit follows.
-timeout_s = 4800
+timeout_s = 5700
 # git pushes over SSH when origin is an SSH address.
 env = ["HOME", "SSH_AUTH_SOCK"]
 

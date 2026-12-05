@@ -9,7 +9,8 @@ fetch, pull, push, clone and ls-remote. Every other command runs as given, so
 `git config --list` and `git remote get-url` show the GitHub addresses.
 
 The real git's path and the rewrites, `{"git": path, "rewrites": {local:
-address}}`, are read from `$HOME/standin/git.json`.
+address}}`, are read from `$HOME/standin/git.json`. Every call appends its
+arguments to `$HOME/standin/git-calls.jsonl`.
 """
 import json
 import os
@@ -35,6 +36,8 @@ def main():
     with open(os.path.join(home, "standin", "git.json")) as f:
         setup = json.load(f)
     args = sys.argv[1:]
+    with open(os.path.join(home, "standin", "git-calls.jsonl"), "a") as f:
+        f.write(json.dumps({"argv": args}) + "\n")
     front = []
     if subcommand(args) in REACHING:
         for local, address in setup["rewrites"].items():
