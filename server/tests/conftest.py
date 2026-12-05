@@ -12,36 +12,61 @@ from helpers import TenantPool, free_ports, install_desk
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 
 
-def pytest_configure(config):
-    config.addinivalue_line("markers", "slow: moves enough data to stand out in --durations")
-
-
 @pytest.fixture(autouse=True)
 def no_store_choice(monkeypatch):
     """No test inherits a store choice from the environment it runs in."""
     monkeypatch.delenv("ARF_STORE", raising=False)
 
 
-@pytest.fixture
-def packs_root(tmp_path):
-    """The project's packs: a private copy of the fixture packs, which tests
-    edit as an agent could. It is the source the registry copied them from. The
-    fixture packs that tests of their own contract load directly (`desk-pack`)
-    are not among them."""
-    root = tmp_path / "project" / "packs"
+def fixture_packs(root):
+    """A copy of the fixture packs at `root`. The fixture packs that tests of
+    their own contract load directly (`desk-pack`) are not among them."""
     shutil.copytree(FIXTURES, root, ignore=shutil.ignore_patterns("desk-pack"))
     return root
 
 
 @pytest.fixture
-def registry(tmp_path, packs_root):
-    """The service's registry, with every pack in `packs_root` registered (other
-    fixture directories, such as transcripts, are not packs)."""
-    packs = PackRegistry(tmp_path / "data", sources=packs_root)
-    for source in sorted(packs_root.iterdir()):
+def packs_root(tmp_path):
+    """The project's packs: a private copy of the fixture packs, which tests
+    edit as an agent could. It is the source the registry copied them from."""
+    return fixture_packs(tmp_path / "project" / "packs")
+
+
+@pytest.fixture(scope="session")
+def registered(tmp_path_factory):
+    """A registry's data directory with every fixture pack registered (other
+    fixture directories, such as transcripts, are not packs), made once for
+    the session and shared read-only: tests get a copy (`registry`)."""
+    sources = fixture_packs(tmp_path_factory.mktemp("registered") / "packs")
+    data = sources.parent / "data"
+    packs = PackRegistry(data, sources=sources)
+    for source in sorted(sources.iterdir()):
         if (source / "pack.toml").is_file():
             packs.register(source)
-    return packs
+    return data
+
+
+@pytest.fixture(scope="session")
+def service_in(registered):
+    """For fixtures wider than one test: `service_in(root)` gives the service
+    on the project laid out under `root` as `svc` lays it out (the fixture
+    packs in `root/project/packs`, the registry in `root/data`, the record in
+    `root/ledger`), laying it out first if `root` does not exist."""
+    def service(root):
+        if not root.exists():
+            fixture_packs(root / "project" / "packs")
+            shutil.copytree(registered, root / "data")
+        packs = PackRegistry(root / "data", sources=root / "project" / "packs")
+        return LedgerService(FileLedger(root / "ledger"), packs, project_dir=root / "project")
+    return service
+
+
+@pytest.fixture
+def registry(tmp_path, packs_root, registered):
+    """The service's registry, with every pack in `packs_root` registered: a
+    private copy of the session's registered packs, so a test may change it."""
+    shutil.copytree(registered, tmp_path / "data")
+    return PackRegistry(tmp_path / "data", sources=packs_root)
 
 
 @pytest.fixture

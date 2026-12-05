@@ -6,6 +6,7 @@ running it again."""
 import copy
 import json
 import os
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -15,8 +16,8 @@ from arf.cyoda import removal as cyoda_removal
 from arf.cyoda.client import CyodaError
 from arf.cyoda.instance import MODELS
 from arf.cyoda.ledger import (DEFAULT_CHUNK_THRESHOLD, CyodaLedger, changed_records, event_data,
-                              read_content)
-from arf.ledger import GuardError
+                              read_content, resync_entities)
+from arf.ledger import FileLedger, GuardError
 from arf.ledger.eventstore import ChainError
 from arf.ledger.interface import KINDS
 from arf.project import Project
@@ -34,25 +35,95 @@ SMALL = 400  # a chunk threshold that some events and records of `two_packs` exc
 WRITES = ("create", "update", "delete", "delete_where", "create_message", "delete_messages")
 
 
+DESK = "desk-pack"
+
+
+def kept_record(tmp_path_factory, service_in, units):
+    """Two packs' work (`two_packs`), done on the file store in a project
+    laid out as `Project` lays it out: the project's root and the record's
+    events. With `units`, an ended run of the desk pack that took its units
+    from the pack's source comes first: `u-1` proved and handed back with its
+    result accepted, `u-2` handed back."""
+    base = tmp_path_factory.mktemp("units" if units else "two-packs") / "kept"
+    service_in(base)  # the fixture packs, in `<base>/project/packs`
+    root = base / "project"
+    arf = root / ".arf"
+    packs = PackRegistry(arf, sources=root / "packs")
+    packs.register(root / "packs" / TOY)
+    svc = LedgerService(FileLedger(arf / "ledger", artifacts_root=arf / "artifacts"), packs,
+                        project_dir=root)
+    if units:
+        install_desk(root / "packs")
+        packs.register(root / "packs" / DESK)
+        run = standing_run(svc)
+        proved(svc, run, "u-1", b"7")
+        svc.release_unit(COORD, run["run_id"], "u-1", "too_hard")
+        desk_says(svc, next=[unit("u-2", n="12")])
+        svc.next_unit(COORD, run["run_id"])
+        svc.release_unit(COORD, run["run_id"], "u-2", "other")
+        end(svc, run["run_id"])
+    assert two_packs(svc) == other_run(svc)
+    return root, svc.ledger.export()
+
+
+@pytest.fixture(scope="module")
+def two_packs_kept(tmp_path_factory, service_in):
+    """`kept_record` without units, made once for the module and shared
+    read-only: tests put it in a tenant of their own (`seed`)."""
+    return kept_record(tmp_path_factory, service_in, units=False)
+
+
+@pytest.fixture(scope="module")
+def units_kept(tmp_path_factory, service_in):
+    """`kept_record` with units, made once for the module and shared
+    read-only: tests put it in a tenant of their own (`seed`)."""
+    return kept_record(tmp_path_factory, service_in, units=True)
+
+
+def seed(client, kept, project_dir, chunk_threshold):
+    """Put a kept record in an empty tenant, its files (the pack sources and
+    copies, the artifacts, the desk's workspace) in the project at
+    `project_dir`: its events as Event entities, and its records' entities
+    as a ledger opened on that log brings them up to date."""
+    root, events = kept
+    shutil.copytree(root, project_dir, symlinks=True, dirs_exist_ok=True,
+                    ignore=lambda directory, names: {"ledger"} if directory == str(root / ".arf")
+                    else set())
+    for event in events:
+        client.create("Event", event_data(client, event, chunk_threshold))
+    assert resync_entities(client, events, chunk_threshold)[1] == 0
+
+
 @pytest.fixture
-def make(new_tenant, packs_root):
+def make(new_tenant, packs_root, request):
     """The service on a ledger kept in a new tenant, for a project laid out
-    as `Project` lays it out."""
-    def service(chunk_threshold=DEFAULT_CHUNK_THRESHOLD):
+    as `Project` lays it out, holding a kept record: two packs' work, and
+    with `units` the desk pack's run first (see `kept_record`)."""
+    def service(chunk_threshold=DEFAULT_CHUNK_THRESHOLD, units=False):
         root = packs_root.parent
         arf = root / ".arf"
         packs = PackRegistry(arf, sources=packs_root)
         packs.register(packs_root / TOY)
-        ledger = CyodaLedger(new_tenant(), arf / "artifacts", chunk_threshold=chunk_threshold)
+        client = new_tenant()
+        seed(client, request.getfixturevalue("units_kept" if units else "two_packs_kept"), root,
+             chunk_threshold)
+        ledger = CyodaLedger(client, arf / "artifacts", chunk_threshold=chunk_threshold)
+        assert ledger.resynced == 0
         return LedgerService(ledger, packs, project_dir=root)
     return service
 
 
+def other_run(svc):
+    """The other pack's review run, which `two_packs` leaves open."""
+    return min(r["id"] for r in svc.ledger.query("Run", pack=OTHER))
+
+
 def journaled(svc, pack=TOY):
-    """Two packs' work, then the removal of `pack` (the toy pack's runs are
-    ended; the other pack's are ended for it) prepared and its journal written.
-    Return what the test needs to know of the record before."""
-    other = two_packs(svc)
+    """The removal of `pack` from the service's two packs' work (the toy
+    pack's runs are ended; the other pack's are ended for it) prepared and
+    its journal written. Return what the test needs to know of the record
+    before."""
+    other = other_run(svc)
     if pack == OTHER:
         for run in svc.ledger.query("Run", pack=OTHER, state="open"):
             end(svc, run["id"])
@@ -220,22 +291,8 @@ def test_an_interrupted_replacement_is_completed_by_running_it_again(make, monke
     assert_removed(record, SMALL)
 
 
-DESK = "desk-pack"
-
-
 def journaled_with_units(svc, pack):
-    """`journaled`, with an ended run of the desk pack that took its units
-    from the pack's source among the work: `u-1` proved and handed back with
-    its result accepted, `u-2` handed back."""
-    install_desk(svc.project_dir / "packs")
-    svc.packs.register(svc.project_dir / "packs" / DESK)
-    run = standing_run(svc)
-    proved(svc, run, "u-1", b"7")
-    svc.release_unit(COORD, run["run_id"], "u-1", "too_hard")
-    desk_says(svc, next=[unit("u-2", n="12")])
-    svc.next_unit(COORD, run["run_id"])
-    svc.release_unit(COORD, run["run_id"], "u-2", "other")
-    end(svc, run["run_id"])
+    """`journaled`, on a service made with the desk pack's run among the work."""
     assert len(svc.ledger.query("Unit")) == 2
     return journaled(svc, pack)
 
@@ -248,7 +305,7 @@ def test_a_removal_stopped_part_way_with_units_is_completed(make, monkeypatch, p
     """Units of the removed pack go with it; units of a pack that stays are
     numbered again with the rest. Either way a removal stopped part way is
     completed by running it again."""
-    record = journaled_with_units(make(SMALL), pack)
+    record = journaled_with_units(make(SMALL, units=True), pack)
     gone_units = {record_id for kind, record_id in record.gone if kind == "Unit"}
     assert len(gone_units) == (2 if pack == DESK else 0)
     assert len(record.remaining["Unit"]) == (0 if pack == DESK else 2)

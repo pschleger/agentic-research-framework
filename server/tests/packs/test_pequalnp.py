@@ -92,10 +92,7 @@ class World:
                        self.home / ".config" / "gh"):
             folder.mkdir(parents=True, exist_ok=True)
         (self.home / ".config" / "gh" / "login").write_text(LOGIN)
-        (self.control / "git.json").write_text(json.dumps({
-            "git": shutil.which("git", path="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"),
-            "rewrites": {str(self.fork): f"https://github.com/{LOGIN}/pequalnp-proofs.git",
-                         str(self.upstream): UPSTREAM}}))
+        self.write_rewrites()
         shutil.copy(STANDINS / "git", self.bin / "git")
         (self.bin / "git").chmod(0o755)
         shutil.copy(STANDINS / "gh", self.bin / "gh")
@@ -124,6 +121,24 @@ class World:
                            ("user.email", "1+tester@users.noreply.github.com"),
                            ("remote.origin.url", f"https://github.com/{LOGIN}/pequalnp-proofs.git")):
             self.git("config", "--local", key, value)
+        return self
+
+    def write_rewrites(self) -> None:
+        """Tell the git stand-in the real git and the GitHub addresses of
+        this world's repositories."""
+        (self.control / "git.json").write_text(json.dumps({
+            "git": shutil.which("git", path="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"),
+            "rewrites": {str(self.fork): f"https://github.com/{LOGIN}/pequalnp-proofs.git",
+                         str(self.upstream): UPSTREAM}}))
+
+    def copy_of(self, built: "World") -> "World":
+        """Make this world a copy of `built`: its files copied, and the paths
+        that name the built world's repositories named again for this one."""
+        shutil.copytree(built.root, self.root, symlinks=True, dirs_exist_ok=True)
+        self.write_rewrites()
+        self.git("remote", "set-url", "origin", str(self.upstream), cwd=self.seed)
+        for repository in (self.seed, self.ws):
+            self.git("update-index", "-q", "--refresh", cwd=repository)
         return self
 
     def commit_upstream(self, message: str, files: dict | None = None, push: bool = True) -> str:
@@ -163,9 +178,16 @@ class World:
                 .splitlines() if line and not line[3:].startswith(".pnp/")]
 
 
+@pytest.fixture(scope="module")
+def built_world(tmp_path_factory):
+    """A world as `World.build` makes it, made once for the module and
+    shared read-only: tests take a copy (`world`)."""
+    return World(tmp_path_factory.mktemp("world")).build()
+
+
 @pytest.fixture
-def world(tmp_path, monkeypatch):
-    w = World(tmp_path).build()
+def world(tmp_path, monkeypatch, built_world):
+    w = World(tmp_path).copy_of(built_world)
     monkeypatch.setenv("PATH", w.path)
     monkeypatch.setenv("HOME", str(w.home))
     return w

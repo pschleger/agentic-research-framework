@@ -49,15 +49,49 @@ def project(packs_root, monkeypatch):
     p.close()
 
 
-@pytest.fixture
-def exported(project):
-    """The export of the recorded run, where the export tool writes it."""
+def export_recorded(project):
+    """Open `project`, record the run in it and export it where the export
+    tool writes it. Return the export's path."""
     svc = project.open()
     run_id = recorded_run(svc)
     dest = project.root / "runs" / run_id / "export"
     out = svc.export(COORD, run_id, dest)
     assert out["path"] == str(dest)
     return dest
+
+
+@pytest.fixture(scope="module")
+def exported_kept(service_in, tmp_path_factory):
+    """A project as `exported` leaves it, made once for the module and
+    shared read-only: its root, and its export's path from there."""
+    base = tmp_path_factory.mktemp("exported") / "kept"
+    service_in(base)  # the fixture packs, in `<base>/project/packs`
+    root = base / "project"
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv("ARF_STORE", "file")
+        kept = Project(root, clock=lambda: 1_800_000_000.0)
+        try:
+            dest = export_recorded(kept)
+        finally:
+            kept.close()
+    return root, dest.relative_to(root)
+
+
+@pytest.fixture
+def exported(project, exported_kept):
+    """The export of the recorded run, where the export tool writes it, in
+    the test's own copy of the project, which is open."""
+    root, path = exported_kept
+    shutil.copytree(root, project.root, symlinks=True, dirs_exist_ok=True)
+    project.open()
+    return project.root / path
+
+
+@pytest.fixture
+def exported_here(project):
+    """The export of the recorded run made in this test's project, so that
+    nothing it records points outside it."""
+    return export_recorded(project)
 
 
 def rechained(events):
@@ -225,9 +259,9 @@ def test_export_replaces_an_earlier_one(exported, project):
     assert outcomes(replay(exported)) == ["reproduced"] * 4
 
 
-def test_replay_needs_no_ledger(exported, project, tmp_path):
+def test_replay_needs_no_ledger(exported_here, project, tmp_path):
     elsewhere = tmp_path / "elsewhere"
-    shutil.copytree(exported, elsewhere)
+    shutil.copytree(exported_here, elsewhere)
     project.close()
     shutil.rmtree(project.root)
     assert not project.arf.exists()

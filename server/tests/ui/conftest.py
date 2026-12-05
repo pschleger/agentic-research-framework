@@ -1,15 +1,28 @@
+import shutil
+
 import pytest
 
 from arf.ui.source import UiProject
 from make_demo import make_demo
 
 
-@pytest.fixture
-def demo(tmp_path):
-    """A project on the file store with an ended run, a run under review and a
-    run with one attempt awaiting acceptance: its root and the three run IDs."""
-    root = tmp_path / "demo"
+@pytest.fixture(scope="module")
+def demo_kept(tmp_path_factory):
+    """The demo `demo` copies, made once for the module and shared read-only:
+    its root and the three run IDs."""
+    root = tmp_path_factory.mktemp("demo") / "demo"
     return root, make_demo(root)
+
+
+@pytest.fixture
+def demo(tmp_path, demo_kept):
+    """A project on the file store with an ended run, a run under review and a
+    run with one attempt awaiting acceptance: its root and the three run IDs.
+    The project is the test's own copy, which it may change."""
+    kept, runs = demo_kept
+    root = tmp_path / "demo"
+    shutil.copytree(kept, root, symlinks=True)
+    return root, runs
 
 
 @pytest.fixture(scope="module")

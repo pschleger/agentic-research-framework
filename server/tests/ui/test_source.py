@@ -384,9 +384,20 @@ def test_closing_a_file_store_project_is_harmless(demo):
 
 # ---- Cyoda ---------------------------------------------------------------
 
-def cyoda_project(tmp_path):
-    root = tmp_path / "demo"
+@pytest.fixture(scope="module")
+def cyoda_demo(tmp_path_factory):
+    """The demo on Cyoda, its instance stopped, made once for the module and
+    shared read-only: tests take a copy (`cyoda_project`)."""
+    root = tmp_path_factory.mktemp("cyoda") / "demo"
     make_demo(root, store="cyoda")
+    return root
+
+
+def cyoda_project(tmp_path, kept):
+    """The test's own copy of the Cyoda demo, its instance on ports of its own."""
+    root = tmp_path / "demo"
+    shutil.copytree(kept, root, symlinks=True)
+    (root / ".arf" / "cyoda" / "ports.json").write_text(json.dumps(free_ports(3)) + "\n")
     return root
 
 
@@ -395,8 +406,8 @@ def pid_of(root):
 
 
 @needs_cyoda
-def test_it_starts_the_instance_and_stops_it_on_close(tmp_path):
-    root = cyoda_project(tmp_path)
+def test_it_starts_the_instance_and_stops_it_on_close(tmp_path, cyoda_demo):
+    root = cyoda_project(tmp_path, cyoda_demo)
     assert not (root / ".arf" / "cyoda" / "cyoda.pid").exists()  # make_demo left none
     ui = UiProject(root)
     try:
@@ -411,8 +422,8 @@ def test_it_starts_the_instance_and_stops_it_on_close(tmp_path):
 
 
 @needs_cyoda
-def test_it_attaches_to_a_sessions_instance_and_leaves_it(tmp_path):
-    root = cyoda_project(tmp_path)
+def test_it_attaches_to_a_sessions_instance_and_leaves_it(tmp_path, cyoda_demo):
+    root = cyoda_project(tmp_path, cyoda_demo)
     project = Project(root)
     project.open()
     fd = announce(root / ".arf")
@@ -429,8 +440,8 @@ def test_it_attaches_to_a_sessions_instance_and_leaves_it(tmp_path):
 
 
 @needs_cyoda
-def test_it_leaves_an_instance_it_started_when_a_session_serves_the_project(tmp_path):
-    root = cyoda_project(tmp_path)
+def test_it_leaves_an_instance_it_started_when_a_session_serves_the_project(tmp_path, cyoda_demo):
+    root = cyoda_project(tmp_path, cyoda_demo)
     ui = UiProject(root)
     fd = None
     try:
@@ -449,8 +460,8 @@ def test_it_leaves_an_instance_it_started_when_a_session_serves_the_project(tmp_
 
 
 @needs_cyoda
-def test_it_recovers_when_the_instance_is_stopped(tmp_path):
-    root = cyoda_project(tmp_path)
+def test_it_recovers_when_the_instance_is_stopped(tmp_path, cyoda_demo):
+    root = cyoda_project(tmp_path, cyoda_demo)
     clock = Clock()
     ui = UiProject(root, clock)
     try:
@@ -489,8 +500,8 @@ def kept_ports(root):
 
 @needs_cyoda
 def test_a_recorded_process_on_other_ports_is_left_alive_and_nothing_is_launched(
-        tmp_path, monkeypatch):
-    root = cyoda_project(tmp_path)
+        tmp_path, cyoda_demo, monkeypatch):
+    root = cyoda_project(tmp_path, cyoda_demo)
     other = subprocess.Popen(["sleep", "60"])
     clock = Clock()
     ui = UiProject(root, clock)
@@ -514,9 +525,10 @@ def test_a_recorded_process_on_other_ports_is_left_alive_and_nothing_is_launched
 
 
 @needs_cyoda
-def test_a_recorded_process_that_is_not_ready_in_time_is_left_alive(tmp_path, monkeypatch):
+def test_a_recorded_process_that_is_not_ready_in_time_is_left_alive(tmp_path, cyoda_demo,
+                                                                     monkeypatch):
     monkeypatch.setattr(instance_module, "READY_TIMEOUT_S", 1.0)
-    root = cyoda_project(tmp_path)
+    root = cyoda_project(tmp_path, cyoda_demo)
     other = subprocess.Popen(["sleep", "60"])
     ui = UiProject(root)
     try:
@@ -534,8 +546,8 @@ def test_a_recorded_process_that_is_not_ready_in_time_is_left_alive(tmp_path, mo
 
 
 @needs_cyoda
-def test_it_attaches_to_an_instance_a_session_started_on_other_ports(tmp_path):
-    root = cyoda_project(tmp_path)
+def test_it_attaches_to_an_instance_a_session_started_on_other_ports(tmp_path, cyoda_demo):
+    root = cyoda_project(tmp_path, cyoda_demo)
     clock = Clock()
     ui = UiProject(root, clock)
     session = None
@@ -559,8 +571,9 @@ def test_it_attaches_to_an_instance_a_session_started_on_other_ports(tmp_path):
 
 
 @needs_cyoda
-def test_a_failed_restart_is_raised_and_the_next_read_tries_again(tmp_path, monkeypatch):
-    root = cyoda_project(tmp_path)
+def test_a_failed_restart_is_raised_and_the_next_read_tries_again(tmp_path, cyoda_demo,
+                                                                   monkeypatch):
+    root = cyoda_project(tmp_path, cyoda_demo)
     ui = UiProject(root)
 
     def refuse(self, **kwargs):
@@ -582,8 +595,8 @@ def test_a_failed_restart_is_raised_and_the_next_read_tries_again(tmp_path, monk
 
 
 @needs_cyoda
-def test_it_sends_cyoda_no_write(tmp_path, monkeypatch):
-    root = cyoda_project(tmp_path)
+def test_it_sends_cyoda_no_write(tmp_path, cyoda_demo, monkeypatch):
+    root = cyoda_project(tmp_path, cyoda_demo)
     calls = []
     watching = [False]
     real = cyoda_client.http
@@ -625,9 +638,21 @@ def test_it_sends_cyoda_no_write(tmp_path, monkeypatch):
     assert all(m == "GET" or "/oauth/token" in u or "/search/direct/" in u for m, u in calls)
 
 
-@needs_cyoda
+def marked_cyoda(tmp_path):
+    """A project whose `.arf` is marked as a record kept in Cyoda, with a
+    client secret and the instance's ports: what the UI looks at before it
+    reads a record. No instance holds it."""
+    root = tmp_path / "demo"
+    (root / ".arf" / "cyoda").mkdir(parents=True)
+    (root / ".arf" / "store").write_text("cyoda\n")
+    (root / ".arf" / "cyoda" / "client.json").write_text(
+        json.dumps({"client_id": "m2m", "client_secret": "secret"}))
+    (root / ".arf" / "cyoda" / "ports.json").write_text(json.dumps(free_ports(3)))
+    return root
+
+
 def test_without_the_cyoda_binary_it_says_so(tmp_path, monkeypatch):
-    root = cyoda_project(tmp_path)
+    root = marked_cyoda(tmp_path)
     monkeypatch.setenv("PATH", path_without_cyoda(tmp_path))
     ui = UiProject(root)
     status = ui.status()
@@ -638,7 +663,8 @@ def test_without_the_cyoda_binary_it_says_so(tmp_path, monkeypatch):
 
 @needs_cyoda
 def test_without_a_client_secret_it_says_so(tmp_path):
-    root = cyoda_project(tmp_path)
+    """The binary is on PATH; the secret is not where it is kept."""
+    root = marked_cyoda(tmp_path)
     (root / ".arf" / "cyoda" / "client.json").unlink()
     ui = UiProject(root)
     status = ui.status()

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from arf.ledger import FileLedger
+from arf.registry import PackRegistry
 from arf.report import ReportError, main, render
 from arf.service import LedgerService
 from arf.tools import TOOLS, arguments
@@ -37,20 +38,72 @@ def service(tmp_path, registry, packs_root, name, clock=None):
                          project_dir=packs_root.parent)
 
 
+def kept(tmp_path_factory, service_in, name, make):
+    """`make` run once for the module on a service whose ledger is `name`,
+    laid out as `service` lays it out, and the run exported: the directory
+    it is kept in, the time on the service's clock afterwards, and what
+    `make` returned, whose first item is the run's ID."""
+    root = tmp_path_factory.mktemp(name) / "kept"
+    service_in(root)  # the project's packs and the registry, as `svc` has them
+    clock = Clock()
+    packs = PackRegistry(root / "data", sources=root / "project" / "packs")
+    svc = LedgerService(FileLedger(root / f"{name}-ledger", clock=clock), packs, clock=clock,
+                        project_dir=root / "project")
+    made = make(svc)
+    exported(svc, made[0], root / f"{name}-export")
+    return root, clock.now, made
+
+
+def copied(kept, name, tmp_path, registry, packs_root):
+    """The test's own copy of a kept run: its ledger and export, and what it
+    wrote in the project, put where `service` and `exported` put them in
+    `tmp_path`. Return the service on the copy, with its clock where the
+    kept one stopped, and the export."""
+    root, now, _ = kept
+    shutil.copytree(root / f"{name}-ledger", tmp_path / f"{name}-ledger")
+    shutil.copytree(root / f"{name}-export", tmp_path / f"{name}-export")
+    shutil.copytree(root / "project", packs_root.parent, dirs_exist_ok=True,
+                    ignore=lambda directory, names: ["packs"] if directory == str(root / "project")
+                    else [])
+    svc = service(tmp_path, registry, packs_root, f"{name}-ledger", Clock(now))
+    return svc, tmp_path / f"{name}-export"
+
+
+@pytest.fixture(scope="module")
+def toy_kept(tmp_path_factory, service_in):
+    """The toy run, ended, and its export, made once for the module and
+    shared read-only: tests take a copy (`toy`)."""
+    return kept(tmp_path_factory, service_in, "toy", lambda svc: (toy_run(svc),))
+
+
 @pytest.fixture
-def toy(tmp_path, registry, packs_root):
-    """The toy run, ended, and its export."""
+def toy(toy_kept, tmp_path, registry, packs_root):
+    """The toy run, ended, and its export: the test's own copy."""
+    svc, dest = copied(toy_kept, "toy", tmp_path, registry, packs_root)
+    return svc, toy_kept[2][0], dest
+
+
+@pytest.fixture
+def toy_made_here(tmp_path, registry, packs_root):
+    """The toy run, ended, and its export, made in this test's directory, so
+    that nothing it records points outside it."""
     svc = service(tmp_path, registry, packs_root, "toy-ledger")
     run_id = toy_run(svc)
     return svc, run_id, exported(svc, run_id, tmp_path / "toy-export")
 
 
+@pytest.fixture(scope="module")
+def review_kept(tmp_path_factory, service_in):
+    """The review run, still open, and its export, made once for the module
+    and shared read-only: tests take a copy (`review`)."""
+    return kept(tmp_path_factory, service_in, "review", lambda svc: (review_run(svc),))
+
+
 @pytest.fixture
-def review(tmp_path, registry, packs_root):
-    """The review run, still open, and its export."""
-    svc = service(tmp_path, registry, packs_root, "review-ledger")
-    run_id = review_run(svc)
-    return svc, run_id, exported(svc, run_id, tmp_path / "review-export")
+def review(review_kept, tmp_path, registry, packs_root):
+    """The review run, still open, and its export: the test's own copy."""
+    svc, dest = copied(review_kept, "review", tmp_path, registry, packs_root)
+    return svc, review_kept[2][0], dest
 
 
 def top_level(text):
@@ -238,8 +291,8 @@ def test_report_is_the_same_twice(toy, review, tmp_path):
         assert render(elsewhere) == first
 
 
-def test_report_needs_only_the_export(toy, tmp_path):
-    svc, run_id, dest = toy
+def test_report_needs_only_the_export(toy_made_here, tmp_path):
+    svc, run_id, dest = toy_made_here
     before = render(dest)
     copy = tmp_path / "archive" / "export"
     shutil.copytree(dest, copy)
@@ -503,11 +556,19 @@ def counterexample_run(svc):
     return run["run_id"], good, counter
 
 
+@pytest.fixture(scope="module")
+def counter_kept(tmp_path_factory, service_in):
+    """The counterexample run and its export, made once for the module and
+    shared read-only: tests take a copy (`counter`)."""
+    return kept(tmp_path_factory, service_in, "counter", counterexample_run)
+
+
 @pytest.fixture
-def counter(tmp_path, registry, packs_root):
-    svc = service(tmp_path, registry, packs_root, "counter-ledger")
-    run_id, good, bad = counterexample_run(svc)
-    return svc, run_id, exported(svc, run_id, tmp_path / "counter-export"), good, bad
+def counter(counter_kept, tmp_path, registry, packs_root):
+    """The counterexample run and its export: the test's own copy."""
+    svc, dest = copied(counter_kept, "counter", tmp_path, registry, packs_root)
+    run_id, good, bad = counter_kept[2]
+    return svc, run_id, dest, good, bad
 
 
 def test_records_are_given_in_the_order_they_happened(review, counter):

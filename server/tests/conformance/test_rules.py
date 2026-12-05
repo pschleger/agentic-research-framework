@@ -81,26 +81,36 @@ def well_formed(spec):
     return {**args, "text": "7"} if "text" in properties else args
 
 
+@pytest.fixture(scope="module")
+def role_session(service_in, tmp_path_factory):
+    """One server session on one project, for every tool's walk, made once
+    for the module and shared. What an entitled call leaves in the record
+    changes no later walk: a walk looks only at whether each role's stamp
+    reaches the tool, which is decided before the record is read."""
+    base = tmp_path_factory.mktemp("roles") / "kept"
+    service_in(base)  # the fixture packs, in `<base>/project/packs`
+    session = Session(Project(base / "project"))
+    yield session
+    session.close()
+
+
 @pytest.mark.parametrize("tool_name", sorted(TOOLS))
-def test_each_roles_stamp_reaches_only_its_own_tools(tool_name, packs_root, monkeypatch):
-    monkeypatch.setenv("ARF_STORE", "file")
-    session = Session(Project(packs_root.parent))
-    try:
-        for given in STAMPS:
-            role = role_of(tool_name, given)
-            before = session.project.open().ledger.export()
-            try:
-                session.call(tool_name, {**well_formed(TOOLS[tool_name]), "_actor": given})
-                refusal = None
-            except (GuardError, Refused) as exc:
-                refusal = str(exc)
-            if role in entitled(tool_name):
-                assert refusal is None or "not a tool for role" not in refusal, (role, refusal)
-            else:
-                assert refusal == f"{tool_name} is not a tool for role {role!r}"
-                assert session.project.open().ledger.export() == before
-    finally:
-        session.close()
+def test_each_roles_stamp_reaches_only_its_own_tools(tool_name, role_session, monkeypatch):
+    monkeypatch.setenv("ARF_STORE", "file")  # the store the record is made on, at the first call
+    session = role_session
+    for given in STAMPS:
+        role = role_of(tool_name, given)
+        before = session.project.open().ledger.export()
+        try:
+            session.call(tool_name, {**well_formed(TOOLS[tool_name]), "_actor": given})
+            refusal = None
+        except (GuardError, Refused) as exc:
+            refusal = str(exc)
+        if role in entitled(tool_name):
+            assert refusal is None or "not a tool for role" not in refusal, (role, refusal)
+        else:
+            assert refusal == f"{tool_name} is not a tool for role {role!r}"
+            assert session.project.open().ledger.export() == before
 
 
 def forged_checkrun(svc, attempt, **overrides):

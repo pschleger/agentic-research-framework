@@ -186,10 +186,13 @@ def test_end_run_fixes_the_score(svc):
         "id": out["decision_id"], "action": "end_run"}
 
 
-@pytest.fixture
-def ended(svc):
+@pytest.fixture(scope="module")
+def ended(service_in, tmp_path_factory):
     """An ended review-tier run: an attempt in review with its slots taken,
-    one claimed and open, one verified, and a branch target with drafts."""
+    one claimed and open, one verified, and a branch target with drafts.
+    Made once for the module and shared: the service and the run's records.
+    Each test that uses it changes nothing, and asserts so."""
+    svc = service_in(tmp_path_factory.mktemp("ended") / "kept")
     run = frozen_run(svc, tier="review")
     reviewed = submitted(svc, run, b"7", instance="r1")
     svc.assign_review(COORD, reviewed, ["assumptions", "arithmetic"])
@@ -200,8 +203,8 @@ def ended(svc):
     branch = open_branch(svc, run)
     draft, _ = even_drafts(svc, branch)
     svc.end_run(OWNER, run["run_id"], decided("end the run"))
-    return {"run": run["run_id"], "reviewed": reviewed, "held": held, "branch": branch,
-            "draft": draft["draft_id"]}
+    return svc, {"run": run["run_id"], "reviewed": reviewed, "held": held, "branch": branch,
+                 "draft": draft["draft_id"]}
 
 
 # Every tool that would change an ended run's attempts, reviews, defects,
@@ -231,14 +234,16 @@ CHANGES = {
 
 
 @pytest.mark.parametrize("tool", CHANGES)
-def test_an_ended_run_does_not_change(svc, ended, tool):
+def test_an_ended_run_does_not_change(ended, tool):
+    svc, ended = ended
     before = svc.ledger.export()
     with pytest.raises(GuardError, match=f"run {ended['run']} has ended"):
         getattr(svc, tool)(*CHANGES[tool](ended))
     assert svc.ledger.export() == before
 
 
-def test_an_ended_run_can_still_be_read(svc, ended):
+def test_an_ended_run_can_still_be_read(ended):
+    svc, ended = ended
     before = svc.ledger.export()
     assert svc.run_state(COORD, ended["run"])["state"] == "ended"
     assert svc.query(COORD, "Attempt", ["state"], {"run_id": ended["run"]})
