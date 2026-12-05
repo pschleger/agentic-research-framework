@@ -67,10 +67,10 @@ LICENSE                 MIT
 
 ## Working on the framework
 
-The tests are deterministic and involve no model; those that need `cyoda` are skipped when it is not on `PATH`. From the repository root:
+The tests are deterministic and involve no model; those that need `cyoda` are skipped when it is not on `PATH`. From the repository root, with `-n auto` running them on every core:
 
 ```
-uv run --project server pytest -q
+uv run --project server pytest -q -n auto
 ```
 
 ## License

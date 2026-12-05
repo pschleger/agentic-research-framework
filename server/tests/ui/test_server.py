@@ -23,7 +23,8 @@ def running(project):
     """`project` served on a free port: a `get(path, host=None, method="GET")`
     returning (status, headers, body)."""
     httpd = server.serve(project)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01},
+                              daemon=True)
     thread.start()
     port = httpd.server_address[1]
 
