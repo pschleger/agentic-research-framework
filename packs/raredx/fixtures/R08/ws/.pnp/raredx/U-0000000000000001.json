@@ -1,0 +1,62 @@
+{
+ "gap": {
+  "id": "U-0000000000000001",
+  "kind": "review",
+  "title": "an review unit",
+  "passage": {
+   "start": 0,
+   "end": 130
+  },
+  "passage_sha256": "97e464316234585147c21fcadb6d34fecde7c504999fa958e7b4f315d57f0dff",
+  "unit": "U-00000000000000ff",
+  "results": {
+   "a": {
+    "claims": [
+     {
+      "subject": "CHEMBL:CHEMBL941",
+      "relation": "inhibits",
+      "object": "HGNC:6342",
+      "effect": "positive",
+      "organism": "human",
+      "study": "cohort",
+      "spans": [
+       {
+        "start": 0,
+        "end": 22,
+        "quote": "Imatinib inhibited KIT"
+       }
+      ]
+     }
+    ]
+   },
+   "b": {
+    "claims": [
+     {
+      "subject": "CHEMBL:CHEMBL941",
+      "relation": "inhibits",
+      "object": "HGNC:6342",
+      "effect": "unclear",
+      "organism": "human",
+      "study": "cohort",
+      "spans": [
+       {
+        "start": 0,
+        "end": 22,
+        "quote": "Imatinib inhibited KIT"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "lease": {
+  "id": "lease-1",
+  "expires_at": "2030-01-01T00:00:00Z",
+  "terms": {
+   "level": "warmup",
+   "kind": "review",
+   "points": 1
+  }
+ }
+}

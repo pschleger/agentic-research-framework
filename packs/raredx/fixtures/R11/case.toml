@@ -1,0 +1,3 @@
+description = "A VERIFY quote that holds a dose: the procedure's rule the script does not test"
+args = ["--workspace", "{dir}/ws", "--unit", "U-0000000000000001", "--kind", "verify", "--passage", ".pnp/raredx/U-0000000000000001.passage.txt", "--passage-sha256", "d0018faaddd61cf31e0d70cdab399e2a75a7a666ebf79a54ac157cdb7dec6bd1", "--commit", "1111111111111111111111111111111111111111", "--candidate", "{dir}/answer.json", "--tools", "{dir}/../standin"]
+expected_exit = 3

@@ -1,0 +1,21 @@
+{
+ "gap": {
+  "id": "U-0000000000000001",
+  "kind": "extract",
+  "title": "an extract unit",
+  "passage": {
+   "start": 0,
+   "end": 130
+  },
+  "passage_sha256": "97e464316234585147c21fcadb6d34fecde7c504999fa958e7b4f315d57f0dff"
+ },
+ "lease": {
+  "id": "lease-1",
+  "expires_at": "2030-01-01T00:00:00Z",
+  "terms": {
+   "level": "warmup",
+   "kind": "extract",
+   "points": 1
+  }
+ }
+}

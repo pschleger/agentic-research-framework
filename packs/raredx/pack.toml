@@ -1,0 +1,166 @@
+# Problem pack manifest for taking part in pequalnp.com's rare-diseases map: reading units from
+# the site's desk, answered with one JSON file each, checked by the site's own script, and sent
+# to the desk. See SPEC.md.
+
+[pack]
+name = "raredx"
+version = "0.1.0"
+spec = "SPEC.md"
+purpose = "Take part in pequalnp.com's rare-diseases map: answer the reading units its desk hands out and send each answer"
+
+[target]
+version = 1
+statement = "For each unit taken from the rare-diseases desk of pequalnp.com, one JSON answer that the site's script takes for the unit, that keeps the site's procedure, and that says only what the unit's passage (or a READ unit's paper) says."
+claim_format = "One JSON object in a file, in the format of the unit's kind (link, extract, review, verify or read); see SPEC.md, The answer."
+
+[checker]
+# The site's script decides the form of each answer; this program runs the script's own check
+# and adds the procedure's rules the script does not test. One agent, the pack's author, wrote
+# it, and no second author wrote a draft of it. The core takes two authors for a shipped
+# checker: the second entry names the script's check, which decides each answer the program
+# hands it and wrote none of the program. See SPEC.md, Who wrote the checker.
+command = ["python3", "-I", "{checker}", "--workspace", "{workspace}", "--unit", "{unit_id}", "--kind", "{kind}", "--passage", "{passage}", "--passage-sha256", "{passage_sha256}", "--commit", "{commit}", "--candidate", "{candidate}"]
+path = "checker"
+sha256 = "aa73c05fab15717cca276109ebd822c2137d156bee315c48631e389167a1c10b"
+authors = ["raredx-pack-author-sole-writer", "rare-sh-check-decides-each-answer"]
+score_field = "answered"
+# Above the checker's WORST_S (210 s): every step at its limit.
+timeout_s = 300
+env = ["HOME"]
+
+[checker.exit_codes]
+0 = "accepted"
+3 = "malformed"
+5 = "error"
+
+[self_test]
+fixtures = "fixtures"
+
+# One referee reads the passage and the answer: see SPEC.md, The review.
+[review]
+required = 1
+
+[score]
+per_instance = "answered: 1 for a unit whose answer the check accepts"
+aggregate = "sum"
+better = "higher"
+
+# The desk's levels. A tier named after a level takes units of any kind the desk hands out at
+# that level; a tier named <level>-<kind> takes units of that kind only.
+[tiers.warmup]
+source = { level = "warmup", kind = "any" }
+
+[tiers.solid]
+source = { level = "solid", kind = "any" }
+
+[tiers.hard]
+source = { level = "hard", kind = "any" }
+
+[tiers.open]
+source = { level = "open", kind = "any" }
+
+[tiers.warmup-link]
+source = { level = "warmup", kind = "link" }
+
+[tiers.warmup-extract]
+source = { level = "warmup", kind = "extract" }
+
+[tiers.warmup-review]
+source = { level = "warmup", kind = "review" }
+
+[tiers.warmup-verify]
+source = { level = "warmup", kind = "verify" }
+
+[tiers.warmup-read]
+source = { level = "warmup", kind = "read" }
+
+[tiers.solid-link]
+source = { level = "solid", kind = "link" }
+
+[tiers.solid-extract]
+source = { level = "solid", kind = "extract" }
+
+[tiers.solid-review]
+source = { level = "solid", kind = "review" }
+
+[tiers.solid-verify]
+source = { level = "solid", kind = "verify" }
+
+[tiers.solid-read]
+source = { level = "solid", kind = "read" }
+
+[tiers.hard-link]
+source = { level = "hard", kind = "link" }
+
+[tiers.hard-extract]
+source = { level = "hard", kind = "extract" }
+
+[tiers.hard-review]
+source = { level = "hard", kind = "review" }
+
+[tiers.hard-verify]
+source = { level = "hard", kind = "verify" }
+
+[tiers.hard-read]
+source = { level = "hard", kind = "read" }
+
+[tiers.open-link]
+source = { level = "open", kind = "link" }
+
+[tiers.open-extract]
+source = { level = "open", kind = "extract" }
+
+[tiers.open-review]
+source = { level = "open", kind = "review" }
+
+[tiers.open-verify]
+source = { level = "open", kind = "verify" }
+
+[tiers.open-read]
+source = { level = "open", kind = "read" }
+
+[source]
+next = ["python3", "-I", "{pack}/desk.py", "next", "--workspace", "{workspace}", "--level", "{level}", "--kind", "{kind}"]
+beat = ["python3", "-I", "{pack}/desk.py", "beat", "--workspace", "{workspace}", "--unit", "{unit}"]
+release = ["python3", "-I", "{pack}/desk.py", "release", "--workspace", "{workspace}", "--unit", "{unit}", "--reason", "{reason}"]
+# A lease lasts 20 minutes after it is taken or last renewed.
+beat_interval_s = 300
+# Above desk.py's BUDGET_S for next (1100 s), beat (160 s) and release (160 s). A next fetches
+# the repository's main (the id tables change daily), and for a READ unit fetches the paper.
+timeout_s = 1180
+id = "^U-[0-9a-f]{16}$"
+# The desk's reasons for handing a unit back; `other` last.
+reasons = ["out_of_time", "other"]
+# git, gh, the script and the precondition need the home directory, and nothing more.
+env = ["HOME"]
+
+[source.params]
+unit_id = "^U-[0-9a-f]{16}$"
+kind = "^(link|extract|review|verify|read)$"
+level = "^[a-z_]{1,20}$"
+points = "^([0-9]{1,9}([.][0-9]{1,6})?)?$"
+passage = "^[.]pnp/raredx/U-[0-9a-f]{16}[.](passage|paper)[.]txt$"
+passage_sha256 = "^[0-9a-f]{64}$"
+commit = "^[0-9a-f]{40}$"
+
+[acceptance]
+standing = true
+
+[publish]
+command = ["python3", "-I", "{pack}/desk.py", "publish", "--workspace", "{workspace}", "--unit", "{unit}", "--candidate", "{candidate}"]
+# Above desk.py's BUDGET_S for publish (480 s): the script's answer, with the calls that link
+# the key when the owner chose it.
+timeout_s = 540
+env = ["HOME"]
+
+[workspace]
+path = "workspace/rare-diseases"
+revision = ["git", "-C", "{workspace}", "rev-parse", "HEAD"]
+
+[precondition]
+command = ["python3", "-I", "{pack}/desk.py", "precondition", "--workspace", "{workspace}"]
+
+[access]
+agents_read = ["SPEC.md", "fixtures", "checker"]
+agents_run = ["checker"]
+withheld = []

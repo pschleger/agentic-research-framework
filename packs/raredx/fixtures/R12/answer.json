@@ -1,0 +1,1 @@
+{"claims": [{"type": "drug_target", "subject": "CHEMBL:CHEMBL941", "object": "UNIPROT:P10721", "effect": "decreases", "evidence": "human_cells", "section": "abstract", "quotes": ["Imatinib inhibited KIT signalling in cultured cells"]}]}

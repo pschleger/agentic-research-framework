@@ -1,0 +1,3 @@
+description = "A LINK answer with an id of the prefix the mention's kind takes"
+args = ["--workspace", "{dir}/ws", "--unit", "U-0000000000000001", "--kind", "link", "--passage", ".pnp/raredx/U-0000000000000001.passage.txt", "--passage-sha256", "fa38544964ed70c79013a4b88dff47d222c3fc504ead1e78743decc3150da210", "--commit", "1111111111111111111111111111111111111111", "--candidate", "{dir}/answer.json", "--tools", "{dir}/../standin"]
+expected_exit = 0
