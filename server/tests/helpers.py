@@ -261,6 +261,24 @@ def proved(svc, run, unit_id="u-1", data=b"7", **answers):
     return attempt, svc.request_check(COORD, attempt)
 
 
+def timing_out(monkeypatch, step, times=None):
+    """Make `command.run` answer, for the pack command whose arguments name
+    `step` (`next`, `beat`, `publish`), as it answers a command that ran past
+    its limit, without running it: for the first `times` such runs, or every
+    one. Other commands run. Return the limits those runs were given."""
+    from arf import command
+    real = command.run
+    limits = []
+
+    def run(argv, cwd, env_names=(), timeout=120):
+        if step not in argv or (times is not None and len(limits) >= times):
+            return real(argv, cwd, env_names, timeout)
+        limits.append(timeout)
+        return command.Outcome(None, None, "", f"{argv[0]!r} timed out after {timeout:g}s")
+    monkeypatch.setattr(command, "run", run)
+    return limits
+
+
 def publishes(svc):
     """The publish steps the stand-in source has run, oldest first."""
     return [call for call in desk_calls(svc) if call["command"] == "publish"]

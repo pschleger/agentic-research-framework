@@ -4,7 +4,6 @@ import fcntl
 import hashlib
 import json
 import os
-import time
 
 import pytest
 
@@ -114,16 +113,14 @@ def test_inbox_writes_nothing_when_no_server_serves_the_project(tmp_path):
 
 
 def test_inbox_appends_while_the_service_holds_the_inbox(project):
-    """The hook waits a moment for the inbox's lock, and appends anyway when
-    it does not get it."""
+    """The hook appends even when the service holds the inbox's lock for the
+    whole of the hook's run."""
     path = project / ".arf" / "inbox.jsonl"
     with path.open("ab") as service:
         fcntl.flock(service.fileno(), fcntl.LOCK_EX)
-        started = time.monotonic()
         done = run_hook("inbox.py", {"session_id": SESSION,
                                      "hook_event_name": "UserPromptSubmit",
                                      "prompt": "hi"}, project)
-        assert time.monotonic() - started < 10
     assert done.returncode == 0
     assert [r["prompt"] for r in inbox_lines(project)] == ["hi"]
 

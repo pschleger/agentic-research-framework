@@ -787,6 +787,24 @@ def test_the_session_beats_while_it_lives_and_stops_when_it_closes(project, monk
     assert len(desk_beats(service)) == 1
 
 
+class LookedAt(Project):
+    """A project that counts the looks at its service; the timer looks once
+    each time it runs."""
+
+    def __init__(self, *args, **kwargs):
+        self.looks = 0
+        super().__init__(*args, **kwargs)
+
+    @property
+    def service(self):
+        self.looks += 1
+        return self._service
+
+    @service.setter
+    def service(self, value):
+        self._service = value
+
+
 def test_the_timer_never_opens_the_project(project, monkeypatch):
     monkeypatch.setenv("ARF_STORE", "file")
     opened = []
@@ -796,10 +814,11 @@ def test_the_timer_never_opens_the_project(project, monkeypatch):
         opened.append(True)
         return real(self)
     monkeypatch.setattr(Project, "open", opening)
-    session = Session(Project(project), beat_every=0.01)
+    watched = LookedAt(project)
+    session = Session(watched, beat_every=0.01)
     try:
-        time.sleep(0.1)
-        assert opened == [] and session.project.service is None
+        assert waited(lambda: watched.looks >= 3), "the timer did not run"
+        assert opened == [] and watched._service is None
     finally:
         session.close()
 

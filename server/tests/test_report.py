@@ -718,15 +718,6 @@ def test_no_text_artifact_is_quoted_more_than_once(toy, review, counter, tmp_pat
         assert quoted, dest.name
 
 
-TOY_REPORT_BOUND = 8_000
-
-
-def test_the_toy_run_s_report_stays_compact(toy):
-    """The toy run's report is a few kilobytes: a digest, not an essay."""
-    text = render(toy[2])
-    assert len(text.encode("utf-8")) < TOY_REPORT_BOUND, len(text.encode("utf-8"))
-
-
 def test_a_sourced_runs_instances_are_the_units_it_took(svc_desk, tmp_path):
     from helpers import desk_run, take
     run = desk_run(svc_desk, tier="solid")

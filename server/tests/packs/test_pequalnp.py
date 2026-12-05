@@ -1,6 +1,13 @@
 """The pequalnp pack (packs/pequalnp): its driver of the site's client
 (desk.py), its checker, its fixtures, and a run of it through the service.
 
+No test here runs a real Lean: the checker runs against a stand-in Lake
+(packs/pequalnp/fixtures/standin/lake) that answers from marker words in the
+candidate, so these tests show which questions the checker asks and how it
+maps the answers, not that Lean gives those answers; the checks to make on the
+owner's real workspace are listed in packs/pequalnp/SPEC.md, "On the owner's
+real workspace, first".
+
 Each test builds a stand-in world in a temporary directory: the proofs
 repository (`upstream.git`) and the owner's fork of it (`fork.git`), both
 local bare repositories; the owner's clone at
@@ -232,6 +239,8 @@ def test_the_pack_validates():
 
 
 def test_the_fixtures_pass_isolated():
+    """The pack's fixtures, run against their stand-in Lake, get the verdicts
+    they expect."""
     pack = load_pack(PACK)
     before = tree_hash(PACK)
     results = run_fixtures(pack.fixtures_path, pack.selftest_argv(), timeout=600, isolated=True)
@@ -847,7 +856,7 @@ def test_a_stop_notice_while_publishing_settles_it_as_a_stop(world):
 
 
 # ---- checker -----------------------------------------------------------------
-def test_a_tidy_proof_that_builds_is_accepted(world):
+def test_a_tidy_proof_the_build_and_lean_accept_is_accepted(world):
     unit = take(world)
     code, answer = check(world, unit, proof())
     assert code == 0, answer
@@ -855,7 +864,8 @@ def test_a_tidy_proof_that_builds_is_accepted(world):
     assert (world.ws / FILE).read_text() == proof()
 
 
-def test_a_proof_with_the_standard_axioms_is_accepted(world):
+def test_a_proof_lean_reports_on_the_standard_axioms_only_is_accepted(world):
+    """The stand-in reports the axioms whose names the candidate holds."""
     unit = take(world)
     code, answer = check(world, unit, proof(body="fun n => Classical.choice ⟨propext Iff.rfl ▸ "
                                                  "Nat.add_zero n⟩\n"))
@@ -886,11 +896,14 @@ def test_a_theorem_with_another_statement_is_malformed(world):
     code, answer = check(world, unit, proof(module="PEqualNP.Outside.L_meta_99"))
     assert code == 3 and answer["verdict"] == "malformed"
     two = proof() + f"\ntheorem {MODULE} : ({STATEMENT}) := fun n => Nat.add_zero n\n"
-    code, answer = check(world, unit, two)  # Lean's build refuses a second declaration
+    code, answer = check(world, unit, two)  # a build that refuses a second declaration
     assert code == 1 and answer["verdict"] == "unmet", answer
 
 
-def test_an_extra_axiom_is_malformed(world):
+def test_an_axiom_lean_reports_beyond_the_standard_ones_is_malformed(world):
+    """The stand-in reports an axiom whose name the candidate holds, and
+    `sorryAx` for the marker Standin.withSorry; the checker refuses any
+    reported axiom but the standard three and names it."""
     unit = take(world)
     for marker, axiom in (("Standin.extraAxiom", "Standin.extraAxiom"),
                           ("Standin.withSorry", "sorryAx")):
@@ -974,7 +987,12 @@ theorem {MODULE} : ({STATEMENT}) := fun n => {MODULE}.add_zero' n
 """
 
 
-def test_a_statement_hidden_in_the_units_namespace_is_refused(world):
+def test_a_hidden_statement_is_malformed_by_its_theorem_line_or_a_reported_type_mismatch(world):
+    """A statement inside the unit's namespace with a top-level theorem of
+    `True` last: the checker's own reading of the last theorem line refuses
+    it. The same with the top-level theorem first: the stand-in reports a
+    type mismatch for `@_root_.<Module>`, which the checker maps to
+    malformed."""
     unit = take(world)
     code, answer = check(world, unit, HIDDEN)
     assert code == 3 and answer["verdict"] == "malformed" and answer["proved"] == 0, answer
@@ -991,7 +1009,10 @@ end {MODULE}
     assert "does not have the unit's statement" in answer["reason"]
 
 
-def test_a_planted_instance_is_refused(world):
+def test_a_type_mismatch_reported_for_a_module_with_an_instance_is_malformed(world):
+    """The stand-in reports a type mismatch for a module that declares an
+    instance, which stands for an instance that changes what the statement
+    means; the checker maps that answer to malformed."""
     unit = take(world)
     code, answer = check(world, unit, PLANTED)
     assert code == 3 and answer["verdict"] == "malformed", answer
@@ -1022,13 +1043,14 @@ def test_what_the_sites_rules_allow_is_allowed(world):
 @pytest.mark.parametrize("line", ["theorem t : True := by bv_decide",
                                   "theorem t : IO Unit := pure ()",
                                   "theorem t : True := by polyrith",
-                                  "infixl:65 \" +' \" => HAdd.hAdd"])
+                                  "unseal Nat.add in theorem t : True := trivial"])
 def test_the_sites_format_rules_are_checked_again(world, line):
+    """Each line passes the stand-in script's part of the rules and its
+    build, so only the checker's own copy of the rules refuses it."""
     unit = take(world)
     code, answer = check(world, unit, proof(before=f"\nnamespace {MODULE}\n{line}\nend {MODULE}\n"))
-    assert code in (1, 3) and answer["proved"] == 0, answer
-    if code == 3:
-        assert "format rules" in answer["reason"]
+    assert code == 3 and answer["verdict"] == "malformed" and answer["proved"] == 0, answer
+    assert "format rules" in answer["reason"]
 
 
 def test_helper_lemmas_in_the_units_own_namespace_are_allowed(world):
@@ -1046,7 +1068,11 @@ def test_the_statement_is_read_from_the_last_theorem_named_after_the_module(worl
     assert "does not state the unit's statement" in answer["reason"]
 
 
-def test_the_theorem_must_have_the_statement_elaborated_where_the_candidate_is_absent(world):
+def test_a_type_mismatch_reported_at_the_check_theorem_is_malformed_with_the_output(world):
+    """The stand-in reports a type mismatch at the check file's theorem for a
+    module holding the marker standin_meaning_changed, which stands for a
+    candidate's declarations changing what the statement means; the checker
+    maps it to malformed and passes the output on."""
     unit = take(world)
     changed = HELPED.replace("Nat.zero_add n\n", "Nat.zero_add n\ntheorem standin_meaning_changed : True := trivial\n")
     code, answer = check(world, unit, changed)
@@ -1054,13 +1080,13 @@ def test_the_theorem_must_have_the_statement_elaborated_where_the_candidate_is_a
     assert "statement" in answer["reason"] and "type mismatch" in answer["output"]
 
 
-def test_a_module_that_cannot_be_imported_is_an_error(world):
+def test_an_import_error_lean_reports_is_an_error(world):
     unit = take(world)
     code, answer = check(world, unit, proof(body="fun n => standin_import_error n\n"))
     assert code == 5 and answer["verdict"] == "error", answer
 
 
-def test_a_statement_that_does_not_elaborate_alone_is_an_error(world):
+def test_a_statement_lean_reports_does_not_elaborate_alone_is_an_error(world):
     statement = "∀ n : ℕ, n + standin_elab_error = n"
     unit = take(world, statement=statement)
     code, answer = check(world, unit, proof(statement=statement))
@@ -1102,7 +1128,7 @@ def test_without_lake_a_check_is_an_error(world):
     assert code == 5 and answer["verdict"] == "error" and "lake" in answer["reason"], answer
 
 
-def test_a_failing_toolchain_is_an_error_not_a_verdict(world):
+def test_a_toolchain_lake_reports_failing_is_an_error_not_a_verdict(world):
     unit = take(world)
     (world.ws / "lean" / ".lake").mkdir()
     (world.ws / "lean" / ".lake" / "standin-toolchain-broken").write_text("")

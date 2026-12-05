@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 import subprocess
-import time
+import types
 
 import pytest
 
@@ -229,12 +229,15 @@ def test_the_epoch_changes_when_the_record_is_read_again(demo):
     assert ui.status()["record_epoch"] == epoch + 1
 
 
-def test_the_epoch_differs_between_processes(demo):
+def test_the_epoch_differs_between_processes(demo, monkeypatch):
+    """A project held from a later instant, as by a process started later,
+    starts at another epoch: the epoch is the start time in microseconds."""
     root, _ = demo
-    first = UiProject(root).record_epoch
-    time.sleep(0.01)
-    assert UiProject(root).record_epoch != first
-    assert first < 2 ** 53  # the page reads it as a number
+    starts = iter([1_800_000_000_000_000_000, 1_800_000_000_000_001_000])
+    monkeypatch.setattr(source, "time", types.SimpleNamespace(time_ns=lambda: next(starts)))
+    first, second = UiProject(root).record_epoch, UiProject(root).record_epoch
+    assert (first, second) == (1_800_000_000_000_000, 1_800_000_000_000_001)
+    assert second < 2 ** 53  # the page reads it as a number
 
 
 @pytest.mark.parametrize("gone", ["missing", "empty"])
@@ -372,8 +375,11 @@ def test_artifact_refuses_what_is_not_a_hash(demo):
 def test_closing_a_file_store_project_is_harmless(demo):
     root, _ = demo
     ui = UiProject(root)
-    ui.record()
+    held = ui.record()
+    files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     ui.close()
+    assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == files
+    assert UiProject(root).record().events == held.events
 
 
 # ---- Cyoda ---------------------------------------------------------------

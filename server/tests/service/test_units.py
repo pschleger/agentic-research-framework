@@ -10,7 +10,7 @@ from arf.service import SERVICE
 from arf.units import DETAIL_LIMIT, QUOTED, REVISION_ENTRIES, TEXT_LIMIT, TEXT_VALUE_LIMIT
 
 from helpers import (CA1, COORD, OWNER, R1, W1, decided, desk_calls, desk_run, desk_says,
-                     desk_workspace, frozen_run, take, unit, waited)
+                     desk_workspace, frozen_run, take, timing_out, unit, waited)
 
 
 def units(svc):
@@ -575,14 +575,17 @@ def test_a_run_with_listed_instances_shows_no_unit_revisions(svc):
     assert "unit_revisions" not in svc.run_state(COORD, run["run_id"])
 
 
-def test_a_next_that_does_not_answer_in_time_takes_nothing(svc_desk, packs_root):
+def test_a_next_that_does_not_answer_in_time_takes_nothing(svc_desk, packs_root, monkeypatch):
+    """The pack's limit is the one `next` runs under, and a `next` cut at it
+    takes nothing and releases nothing."""
     manifest = packs_root / "desk-pack" / "pack.toml"
     manifest.write_text(manifest.read_text().replace("timeout_s = 120\n", "timeout_s = 5\n"))
     run = desk_run(svc_desk, tier="solid")
-    desk_says(svc_desk, next=[{**unit("u-1"), "sleep": 30}])
+    limits = timing_out(monkeypatch, "next", times=1)
     with pytest.raises(GuardError, match="timed out after 5s.*Nothing was taken"):
         svc_desk.next_unit(COORD, run["run_id"])
-    assert units(svc_desk) == [] and commands(svc_desk) == ["next"]
+    assert limits == [5]
+    assert units(svc_desk) == [] and commands(svc_desk) == []
     assert svc_desk._unit_calls == {}
     take(svc_desk, run, "u-2")
     assert [u["unit"] for u in units(svc_desk)] == ["u-2"]

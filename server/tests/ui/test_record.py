@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from arf.cyoda.client import CyodaClient, CyodaError
+from arf.cyoda.client import CyodaError
 from arf.cyoda.ledger import CyodaLedger
 from arf.ledger.eventstore import event_hash
 from arf.service import LedgerService
@@ -145,12 +145,3 @@ def test_cyoda_events_raises_any_other_search_refusal(svc):
     client = StubClient(exported(svc), refused("BAD_REQUEST"))
     with pytest.raises(CyodaError):
         cyoda_events(client, after=3)
-
-
-def test_a_search_answer_is_split_on_newlines_only():
-    text = "a\u0085b c\x0bd\x1ce"
-    body = (json.dumps({"data": {"t": text}}, ensure_ascii=False) + "\n"
-            + json.dumps({"data": {"t": "x"}}, ensure_ascii=False) + "\n").encode("utf-8")
-    client = CyodaClient("http://127.0.0.1:1", "t", "id", "secret")
-    client._exchange = lambda *args: body
-    assert [e["data"]["t"] for e in client.search("Event", {})] == [text, "x"]

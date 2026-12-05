@@ -1,5 +1,5 @@
 from arf import figures
-from tests.helpers import COORD, desk_run, review_run, take, toy_run
+from helpers import COORD, desk_run, review_run, take, toy_run
 
 
 def test_figures_agree_with_run_state(svc):

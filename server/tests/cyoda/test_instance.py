@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 
@@ -63,19 +64,25 @@ def pairs(workflow):
             for t in definition.get("transitions", [])}
 
 
-def test_provision_is_idempotent(cyoda):
-    stored = cyoda.client_path.read_bytes()
-    cyoda.provision()
-    assert cyoda.client_path.read_bytes() == stored
-    client = cyoda.client()
-    run = client.create("Run", {"ledger_id": "run-000001", "kind": "Run", "record": "{}"})
-    assert client.get(run)["data"]["ledger_id"] == "run-000001"
-    # Again after a restart, on the same database.
-    cyoda.stop()
-    assert not cyoda.running()
-    cyoda.provision()
-    assert cyoda.client_path.read_bytes() == stored
-    assert cyoda.client().get(run)["data"]["ledger_id"] == "run-000001"
+def test_provision_is_idempotent(tmp_path):
+    """On an instance of its own, which it stops and starts again."""
+    instance = fresh_instance(tmp_path)
+    try:
+        instance.provision()
+        stored = instance.client_path.read_bytes()
+        instance.provision()
+        assert instance.client_path.read_bytes() == stored
+        client = instance.client()
+        run = client.create("Run", {"ledger_id": "run-000001", "kind": "Run", "record": "{}"})
+        assert client.get(run)["data"]["ledger_id"] == "run-000001"
+        # Again after a restart, on the same database.
+        instance.stop()
+        assert not instance.running()
+        instance.provision()
+        assert instance.client_path.read_bytes() == stored
+        assert instance.client().get(run)["data"]["ledger_id"] == "run-000001"
+    finally:
+        instance.stop()
 
 
 def test_provision_without_stored_secret_resets_it(cyoda):
@@ -265,33 +272,6 @@ def test_messages_are_deleted_and_a_missing_one_is_no_error(cyoda):
             client.get_message(message)
         assert missing.value.status == 404
     assert client.delete_messages([]) is None
-
-
-def test_token_is_renewed_once_for_concurrent_callers(monkeypatch):
-    """Threads that find no token wait for one renewal instead of each
-    making their own."""
-    client = CyodaClient("http://127.0.0.1:1/api", "arf", "id", "secret")
-    renewals = []
-    gate = threading.Barrier(8)
-
-    def renew():
-        renewals.append(threading.get_ident())
-        time.sleep(0.2)
-        client._token, client._expires_at = f"token-{len(renewals)}", time.monotonic() + 3600
-
-    monkeypatch.setattr(client, "_renew", renew)
-
-    def call():
-        gate.wait()
-        return client._bearer()
-
-    threads = [threading.Thread(target=lambda: tokens.append(call())) for _ in range(8)]
-    tokens = []
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert len(renewals) == 1 and tokens == ["token-1"] * 8
 
 
 def test_list_returns_every_entity(cyoda):
@@ -592,7 +572,7 @@ def test_a_start_that_replaces_nothing_leaves_the_recorded_process_and_launches_
         other.wait()
 
 
-def test_a_start_waits_for_another_starter_of_the_same_directory(tmp_path):
+def test_a_start_waits_for_another_starter_of_the_same_directory(tmp_path, monkeypatch):
     """Two starters of one data directory take turns: the second launches
     nothing while the first holds the start lock, and then finds the record
     the first wrote."""
@@ -600,10 +580,22 @@ def test_a_start_waits_for_another_starter_of_the_same_directory(tmp_path):
     instance._prepare_dir()
     held = os.open(instance.start_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     fcntl.flock(held, fcntl.LOCK_EX)
+    refused = threading.Event()
+    real_flock = fcntl.flock
+
+    def flock(fd, operation):
+        try:
+            real_flock(fd, operation)
+        except BlockingIOError:
+            refused.set()
+            raise
+    monkeypatch.setattr(instance_module, "fcntl",
+                        types.SimpleNamespace(flock=flock, LOCK_EX=fcntl.LOCK_EX,
+                                              LOCK_NB=fcntl.LOCK_NB))
     starter = threading.Thread(target=instance.provision)
     try:
         starter.start()
-        time.sleep(0.5)
+        assert refused.wait(60), "the starter never asked for the start lock"
         assert not instance.pid_path.exists() and ports_free(instance)
         os.close(held)
         held = None

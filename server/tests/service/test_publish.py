@@ -16,7 +16,7 @@ from arf.tools import TOOLS
 
 from helpers import (COORD, OWNER, R1, W2, Clock, candidate, decided, desk_calls, desk_env,
                      desk_run, desk_says, desk_workspace, frozen_run, proved, publishes,
-                     standing_run, submitted, take, waited)
+                     standing_run, submitted, take, timing_out, waited)
 
 PR = "https://example.invalid/pull/7"
 
@@ -406,12 +406,17 @@ def test_a_publication_that_could_not_be_recorded_is_still_answered(svc_desk, mo
     assert unit_state(svc_desk) == "published"
 
 
-def test_a_publish_step_that_times_out_is_recorded_as_failed(svc_desk, packs_root):
+def test_a_publish_step_that_times_out_is_recorded_as_failed(svc_desk, packs_root,
+                                                             monkeypatch):
+    """The pack's limit is the one the publish step runs under, and a step cut
+    at it is recorded as failed."""
     manifest = packs_root / "desk-pack" / "pack.toml"
     manifest.write_text(manifest.read_text().replace(
         "timeout_s = 600\n\n[workspace]", "timeout_s = 1\n\n[workspace]"))
     run = standing_run(svc_desk)
-    attempt, checked = proved(svc_desk, run, publish=[{**says(PR), "sleep": 5}])
+    limits = timing_out(monkeypatch, "publish")
+    attempt, checked = proved(svc_desk, run)
+    assert limits == [1]
     recorded = publication(svc_desk, attempt)
     assert (recorded["reference"], recorded["exit"]) == (None, None)
     assert "timed out" in recorded["detail"] and checked["state"] == "accepted"

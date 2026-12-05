@@ -12,7 +12,7 @@ from arf.service import LedgerService
 from arf.units import DETAIL_LIMIT, QUOTED
 
 from helpers import (COORD, OWNER, W1, Clock, decided, desk_beats, desk_calls, desk_run,
-                     desk_says, desk_workspace, take, waited)
+                     desk_says, desk_workspace, take, timing_out, waited)
 
 INTERVAL = 300  # the desk pack's beat_interval_s
 
@@ -383,12 +383,15 @@ def test_no_revision_is_assigned_on_a_withdrawn_units_attempt(svc_desk, clock, r
     assert svc_desk.ledger.export() == before
 
 
-def test_a_beat_that_does_not_answer_in_time_counts_as_failed(svc_desk, packs_root, clock):
+def test_a_beat_that_does_not_answer_in_time_counts_as_failed(svc_desk, packs_root, clock,
+                                                              monkeypatch):
+    """The pack's limit is the one the beat runs under, and a beat cut at it
+    counts as failed."""
     manifest = packs_root / "desk-pack" / "pack.toml"
     manifest.write_text(manifest.read_text().replace("timeout_s = 120\n", "timeout_s = 5\n"))
     run = desk_run(svc_desk, tier="solid")
     take(svc_desk, run, "u-1", lease=lease_ending(clock, 100))
-    desk_says(svc_desk, beat=[{**says("held"), "sleep": 30}, {**says("held"), "sleep": 30}])
+    limits = timing_out(monkeypatch, "beat")
     beat_after(svc_desk, clock)
     assert record(svc_desk)["state"] == "held"
     failed = svc_desk.run_state(COORD, run["run_id"])["unit"]["beat_failed"]
@@ -398,4 +401,5 @@ def test_a_beat_that_does_not_answer_in_time_counts_as_failed(svc_desk, packs_ro
     unit = record(svc_desk)
     assert unit["state"] == "lapsed" and unit["reason_from"] == "service"
     assert "timed out after 5s" in unit["reason"]
+    assert limits == [5, 5]
 

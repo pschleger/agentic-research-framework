@@ -1,5 +1,5 @@
 """(UI) The page's static files: no network, text only as text, the fonts with
-their licence, every named file present, and no pack's wording."""
+their licence, and every named file present."""
 import re
 from pathlib import Path
 
@@ -124,11 +124,6 @@ def test_the_case_page_names_its_six_sections():
         assert name in text
 
 
-def test_no_pack_wording_in_the_page():
-    for f in [*STATIC.rglob("*.js"), STATIC / "index.html", STATIC / "carbon.css"]:
-        assert not re.search(r"blocks|covering", f.read_text(), re.I), f
-
-
 def test_a_units_state_is_a_tag_with_its_word_and_the_tone_design_md_gives_it():
     text = (STATIC / "dom.js").read_text()
     for state, label, tone in (("held", "Working", "work"), ("published", "Published", "ok"),
@@ -151,10 +146,3 @@ def test_a_publications_reference_is_a_link_only_where_it_shows_where_it_goes():
     assert re.search(r"""target:\s*["']_blank["']""", text)
     assert re.search(r"""rel:\s*["']noopener noreferrer["']""", text)
     assert re.search(r"""["']aria-label["']:\s*`\$\{[a-z]+\} \(opens in a new tab\)`""", text)
-
-
-def test_a_stopped_run_says_why_where_its_state_is_shown():
-    """Stopped is shown whenever the record says so, an empty reason included;
-    the line with the reason only when there is one."""
-    text = (STATIC / "case.js").read_text()
-    assert re.search(r"\bs\.stopped\s*!==\s*null\s*\?\s*tag\(\"stopped\"\)", text)

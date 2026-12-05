@@ -46,20 +46,6 @@ def test_only_the_service_creates_checkruns(zero, actor):
         led.create("CheckRun", checkrun_fields(att, rev, digest), actor)
 
 
-def test_worker_cannot_create_checkrun(zero):
-    led, _, _, att = zero
-    rev, digest = add_candidate(led, att)
-    with pytest.raises(GuardError):
-        led.create("CheckRun", checkrun_fields(att, rev, digest), WORKER)
-
-
-def test_coordinator_cannot_create_checkrun(zero):
-    led, _, _, att = zero
-    rev, digest = add_candidate(led, att)
-    with pytest.raises(GuardError):
-        led.create("CheckRun", checkrun_fields(att, rev, digest), COORD)
-
-
 def test_service_reopens_after_unmet(zero):
     led, _, _, att = zero
     rev, digest = in_review(led, att)

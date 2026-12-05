@@ -139,9 +139,11 @@ def test_pequalnp_conforms():
     assert pack.workspace is not None and pack.publish is not None
 
 
-def test_event_totals_does_not_conform_yet():
-    with pytest.raises(PackError):
-        load_pack(REPO / "packs" / "event-totals")
+@pytest.mark.xfail(raises=PackError, strict=True,
+                   reason="packs/event-totals is not yet brought to the manifest schema "
+                          "(docs/superpowers/specs/2026-11-28-plugin-core-design.md, section 5)")
+def test_event_totals_conforms():
+    load_pack(REPO / "packs" / "event-totals")
 
 
 DESK = HERE / "fixtures" / "desk-pack"

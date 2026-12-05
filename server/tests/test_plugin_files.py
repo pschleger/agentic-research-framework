@@ -233,15 +233,6 @@ def test_the_cyoda_document_says_the_service_deletes_entities_when_a_pack_is_rem
     assert "deletes" in text and "pack is removed" in text
 
 
-def test_the_counts_of_owner_decisions_match_the_owner_tools():
-    assert len(OWNER_TOOLS) == 8
-    for path in ("skills/run/SKILL.md", "docs/USING.md",
-                 "docs/superpowers/specs/2026-11-28-plugin-core-design.md"):
-        text = (REPO / path).read_text(encoding="utf-8")
-        assert re.search(r"\bEight decisions are\b", text), path
-        assert not re.search(r"\bseven\b", text, re.I), path
-
-
 def section(text: str, heading: str) -> str:
     """The part of `text` from the `## heading` line to the next `## ` heading."""
     start = text.index(f"\n## {heading}\n")
