@@ -1,0 +1,26 @@
+{
+ "gap": {
+  "id": "U-0000000000000001",
+  "kind": "link",
+  "title": "a link unit",
+  "passage": {
+   "start": 0,
+   "end": 45
+  },
+  "passage_sha256": "fa38544964ed70c79013a4b88dff47d222c3fc504ead1e78743decc3150da210",
+  "mention": {
+   "start": 20,
+   "end": 44
+  },
+  "expect": "disease"
+ },
+ "lease": {
+  "id": "lease-1",
+  "expires_at": "2030-01-01T00:00:00Z",
+  "terms": {
+   "level": "warmup",
+   "kind": "link",
+   "points": 1
+  }
+ }
+}

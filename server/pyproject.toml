@@ -18,6 +18,7 @@ arf-ui = "arf.ui.server:main"
 [dependency-groups]
 dev = [
     "pytest",
+    "pytest-xdist",
 ]
 
 [build-system]

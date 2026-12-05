@@ -15,8 +15,7 @@ It answers:
   find.
 - `pr create --repo R --title T --body B`: a pull request from the current
   branch of the clone it runs in, in the account's fork; refused, as `gh`
-  refuses it, when one is open for that branch already. With a file
-  `gh-create-fails` in `$HOME/standin` it fails before creating anything.
+  refuses it, when one is open for that branch already.
 
 Every call appends its arguments and `GH_CONFIG_DIR` to
 `$HOME/standin/gh-calls.jsonl`.
@@ -70,9 +69,6 @@ def main():
         print(json.dumps([{k: p.get(k) for k in fields} for p in found]))
         return 0
     if args[:2] == ["pr", "create"]:
-        if os.path.exists(os.path.join(CONTROL, "gh-create-fails")):
-            print("HTTP 502: Bad Gateway (https://api.github.com/graphql)", file=sys.stderr)
-            return 1
         branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
                                 capture_output=True, text=True).stdout.strip()
         for p in prs:

@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Checker of the raredx pack: whether a candidate answer file is an answer the
+site's own check takes for the unit, and keeps the rules of the site's
+procedure that the check does not. See SPEC.md, "The checker".
+
+    checker --workspace W --unit U --kind K --passage P --passage-sha256 H
+            --commit C --candidate FILE [--tools DIR]
+
+It prints one JSON object and exits 0 accepted, 3 malformed, 5 error. In order:
+
+1. The workspace is the clone at the unit's commit (HEAD), and `git status`
+   shows no change outside `.pnp/`; the script's state file for the unit,
+   `.pnp/raredx/U.json`, names the unit and its kind; the passage file P (the
+   paper's text for a READ unit) hashes to H. Otherwise: error.
+2. The script's `check U FILE`, which sends nothing: a refusal (`REFUSED:`)
+   is malformed; a saved unit the script cannot read back, no unit held
+   here, a candidate it cannot read, or a check over its limit is an error.
+3. The procedure's rules the check does not make: one JSON object with no key
+   twice; on an EXTRACT answer a direction on every `causes` claim whose
+   subject is a gene or protein id; on a REVIEW answer spans with a or b and
+   none with none, and on a direction slot exactly one verdict with one span
+   for a or b; no dose in any quote. A candidate that breaks one is
+   malformed.
+
+Whether the answer says only what the passage says is not decided here: the
+pack's referee reads the passage and the answer (SPEC.md, The review).
+
+Every program runs as an argv list without a shell, in this program's own
+process group, within its limit and within WORST_S in all. `--tools DIR` puts
+DIR first on PATH for every program; the pack's fixtures use it for their
+stand-ins of git and the script. The pack's command does not.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+ACCEPTED, MALFORMED, ERROR = 0, 3, 5
+VERDICTS = {ACCEPTED: "accepted", MALFORMED: "malformed", ERROR: "error"}
+
+UNIT = re.compile(r"U-[0-9a-f]{16}")
+KIND = re.compile(r"link|extract|review|verify|read")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+GENE = ("HGNC", "UNIPROT", "ENSEMBL")
+# A dose: a number followed by a unit of mass or international units, alone
+# or per kilogram, square metre, day or dose ("5 mg", "2.5 mg/kg", "400 IU").
+# Concentrations in molar units (an IC50, EC50 or Kd) are not doses.
+DOSE = re.compile(r"(?<![\w.])[0-9]+(?:[.,][0-9]+)?\s?(?:mg|g|kg|µg|μg|ug|mcg|ng|IU)"
+                  r"(?![A-Za-z])")
+
+# Time limits, in seconds. WORST_S is their sum: every step at its limit.
+GIT_S = 30             # a git command; git status over the clone's 35 files takes 0.07 s
+GIT_CALLS = 3          # rev-parse twice, status
+CHECK_S = 120          # the script's check: it reads the answer, the passage and the id
+                       # tables (7 MB today, 64 MB at most), and sends nothing
+WORST_S = GIT_S * GIT_CALLS + CHECK_S
+STOP_WAIT_S = 3        # between SIGTERM and the kill of a program over its limit
+TAIL = 4000
+
+DEADLINE = None  # time.monotonic() by which every program has ended
+
+
+class Verdict(Exception):
+    def __init__(self, code, reason, **more):
+        super().__init__(reason)
+        self.code, self.reason, self.more = code, reason, more
+
+
+def tail(text):
+    return text if len(text) <= TAIL else "[...] " + text[-TAIL:]
+
+
+def kill_tree(proc):
+    """Stop a program over its limit and every process it started (see
+    desk.py)."""
+    if os.getpgrp() == os.getpid():
+        before = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            os.killpg(os.getpgrp(), signal.SIGTERM)
+        except OSError:
+            pass
+        finally:
+            signal.signal(signal.SIGTERM, before)
+    try:
+        proc.wait(timeout=STOP_WAIT_S)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def run(argv, cwd, env, timeout):
+    """Run `argv` without a shell, in this program's process group; its exit
+    code (None when it did not finish within `timeout` or by DEADLINE),
+    standard output and standard error."""
+    if DEADLINE is not None:
+        timeout = min(timeout, DEADLINE - time.monotonic())
+        if timeout <= 0:
+            return None, "", "%s was not started: the checker's time is up" % argv[0]
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as exc:
+        raise Verdict(ERROR, "%s could not be started: %s" % (argv[0], exc))
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, ValueError):
+            out, err = b"", b""
+        return None, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def environment(opts):
+    """This program's environment, with --tools first on PATH, git's hooks
+    read from /dev/null, and no file-system monitor, untracked cache or
+    automatic maintenance."""
+    env = dict(os.environ)
+    if opts.tools:
+        env["PATH"] = os.path.realpath(opts.tools) + os.pathsep + env.get("PATH", os.defpath)
+    config = (("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"),
+              ("core.untrackedCache", "false"), ("gc.auto", "0"), ("maintenance.auto", "false"))
+    env["GIT_CONFIG_COUNT"] = str(len(config))
+    for i, (key, value) in enumerate(config):
+        env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i] = key, value
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def git(opts, env, *args):
+    code, out, err = run(["git", "-C", opts.workspace, *args], opts.workspace, env, GIT_S)
+    if code != 0:
+        raise Verdict(ERROR, "git %s failed in the workspace: %s"
+                      % (" ".join(args), tail((out + err).strip())))
+    return out
+
+
+def changed(opts, env):
+    """The paths in which the workspace differs from HEAD, untracked files
+    included, `.pnp/` aside."""
+    fields = git(opts, env, "status", "--porcelain=v1", "-z", "--untracked-files=all").split("\0")
+    paths, i = set(), 0
+    while i < len(fields):
+        field = fields[i]
+        i += 1
+        if len(field) < 4:
+            continue
+        paths.add(field[3:])
+        if "R" in field[:2] or "C" in field[:2]:
+            paths.add(fields[i])
+            i += 1
+    return sorted(p for p in paths if not p.startswith(".pnp/"))
+
+
+def as_unit_left(opts, env):
+    """Step 1: the workspace is as the unit was taken."""
+    if not os.path.isdir(opts.workspace):
+        raise Verdict(ERROR, "there is no workspace at %s" % opts.workspace)
+    top = git(opts, env, "rev-parse", "--show-toplevel").strip()
+    if os.path.realpath(top) != os.path.realpath(opts.workspace):
+        raise Verdict(ERROR, "the workspace %s is not the top of a git clone" % opts.workspace)
+    head = git(opts, env, "rev-parse", "HEAD").strip()
+    if head != opts.commit:
+        raise Verdict(ERROR, "the workspace's HEAD is %s, not %s, the commit the unit was taken "
+                             "at; a check runs on the tree the unit was taken on"
+                      % (head, opts.commit))
+    other = changed(opts, env)
+    if other:
+        raise Verdict(ERROR, "the workspace differs from its commit outside .pnp/, in %s; the "
+                             "script's check reads the clone's id tables and schemas"
+                      % ", ".join(other[:20]))
+    state = os.path.join(opts.workspace, ".pnp", "raredx", opts.unit + ".json")
+    try:
+        with open(state, encoding="utf-8") as f:
+            gap = json.load(f)["gap"]
+        described = {"id": gap["id"], "kind": gap["kind"]}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Verdict(ERROR, "the script's state file for the unit, .pnp/raredx/%s.json, cannot "
+                             "be read: %r; the unit is not held here" % (opts.unit, exc))
+    if described != {"id": opts.unit, "kind": opts.kind}:
+        raise Verdict(ERROR, "the script's state file for the unit, .pnp/raredx/%s.json, does "
+                             "not describe the unit the record holds (%s)"
+                      % (opts.unit, json.dumps(described)))
+    try:
+        with open(os.path.join(opts.workspace, opts.passage), "rb") as f:
+            found = hashlib.sha256(f.read()).hexdigest()
+    except OSError as exc:
+        raise Verdict(ERROR, "the unit's passage %s cannot be read: %s" % (opts.passage, exc))
+    if found != opts.passage_sha256:
+        raise Verdict(ERROR, "the unit's passage %s is not the text the unit was taken with "
+                             "(sha256 %s, recorded %s)" % (opts.passage, found,
+                                                           opts.passage_sha256))
+
+
+def scripts_check(opts, env):
+    """Step 2: the script's own check of the answer file."""
+    code, out, err = run([os.path.join(opts.workspace, "tools", "rare.sh"), "check", opts.unit,
+                          opts.candidate], opts.workspace, env, CHECK_S)
+    said = tail((out + "\n" + err).strip())
+    if code is None:
+        raise Verdict(ERROR, "the script's check did not finish within %d s" % CHECK_S,
+                      output=said)
+    if code == 0:
+        return said
+    if code == 1 and "REFUSED:" in err and "REFUSED: cannot read" not in err:
+        refusal = next((l for l in err.splitlines() if "REFUSED:" in l), said)
+        raise Verdict(MALFORMED, "the script's check refuses the answer: %s"
+                      % refusal.split("REFUSED:", 1)[1].strip(), output=said)
+    raise Verdict(ERROR, "the script's check failed (exit %s) without a verdict on the answer "
+                         "(the unit is not held here, its saved state cannot be read back, or "
+                         "the answer file cannot be read)" % code, output=said)
+
+
+def strict(raw):
+    """The candidate as one JSON object with no key twice."""
+    def pairs(kv):
+        seen = {}
+        for k, v in kv:
+            if k in seen:
+                raise Verdict(MALFORMED, "the key %r is there twice" % k[:40])
+            seen[k] = v
+        return seen
+
+    def constant(c):
+        raise Verdict(MALFORMED, "the answer is not strict JSON (%s)" % c)
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs,
+                           parse_constant=constant)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise Verdict(MALFORMED, "the answer is not one JSON document: %s" % str(exc)[:200])
+    if not isinstance(value, dict):
+        raise Verdict(MALFORMED, "the answer is not one JSON object")
+    return value
+
+
+def quotes(value):
+    """Every quote the answer holds: each `quote` of a span or a sentence,
+    and each string of a READ claim's `quotes`."""
+    found = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "quote" and isinstance(item, str):
+                found.append(item)
+            elif key == "quotes" and isinstance(item, list):
+                found += [q for q in item if isinstance(q, str)]
+                found += [q for x in item for q in quotes(x)]
+            else:
+                found += quotes(item)
+    elif isinstance(value, list):
+        for item in value:
+            found += quotes(item)
+    return found
+
+
+def procedure_rules(kind, answer):
+    """Step 3: what the procedure states and the script's check does not
+    test; the first rule broken, or None."""
+    if kind == "extract":
+        for i, claim in enumerate(answer.get("claims") or []):
+            if (isinstance(claim, dict) and claim.get("relation") == "causes"
+                    and str(claim.get("subject", "")).split(":")[0] in GENE
+                    and "direction" not in claim):
+                return ("claims[%d] is a causes claim whose subject is a gene or protein id, and "
+                        "every such claim takes a direction ({\"value\": \"unclear\"} when the "
+                        "passage does not say which way)" % i)
+    if kind == "review":
+        verdicts = answer.get("verdicts") or []
+        for i, v in enumerate(verdicts):
+            if not isinstance(v, dict):
+                continue
+            spans, choice = v.get("spans") or [], v.get("choice")
+            if choice == "none" and spans:
+                return "verdicts[%d]: none takes no spans" % i
+            if choice in ("a", "b") and not spans:
+                return "verdicts[%d]: a or b takes 1 to 4 spans, the words that decide it" % i
+            if str(v.get("slot", "")).endswith(".direction"):
+                if len(verdicts) != 1:
+                    return ("a direction question takes exactly one verdict, on that claim's "
+                            "direction slot")
+                if choice in ("a", "b") and len(spans) != 1:
+                    return "verdicts[%d]: a or b on a direction slot takes one span" % i
+    for q in quotes(answer):
+        m = DOSE.search(q)
+        if m:
+            return ("a quote holds a dose (%r); choose words that hold none, or leave the claim "
+                    "out" % m.group(0))
+    return None
+
+
+def checked(opts):
+    for name, value, form in (("--unit", opts.unit, UNIT), ("--kind", opts.kind, KIND),
+                              ("--passage-sha256", opts.passage_sha256, SHA256),
+                              ("--commit", opts.commit, COMMIT)):
+        if not form.fullmatch(value):
+            raise Verdict(ERROR, "%s %r is not of the form the pack declares" % (name, value))
+    expected = ".pnp/raredx/%s.%s.txt" % (opts.unit, "paper" if opts.kind == "read" else "passage")
+    if opts.passage != expected:
+        raise Verdict(ERROR, "--passage %r is not %s" % (opts.passage, expected))
+    env = environment(opts)
+    as_unit_left(opts, env)
+    said = scripts_check(opts, env)
+    with open(opts.candidate, "rb") as f:
+        answer = strict(f.read())
+    broken = procedure_rules(opts.kind, answer)
+    if broken:
+        raise Verdict(MALFORMED, "the answer breaks a rule of the site's procedure that the "
+                                 "script's check does not test: " + broken, output=said)
+    return {"reason": "the script's check takes the answer for this %s unit, and it keeps the "
+                      "procedure's rules the check does not test" % opts.kind, "output": said}
+
+
+def main(argv=None):
+    global DEADLINE
+    DEADLINE = time.monotonic() + WORST_S
+    parser = argparse.ArgumentParser(prog="checker")
+    for name in ("--workspace", "--unit", "--kind", "--passage", "--passage-sha256", "--commit",
+                 "--candidate"):
+        parser.add_argument(name, required=True)
+    parser.add_argument("--tools")
+    opts = parser.parse_args(argv)
+    opts.workspace = os.path.realpath(opts.workspace)
+    opts.candidate = os.path.realpath(opts.candidate)
+    try:
+        more = checked(opts)
+        code = ACCEPTED
+    except Verdict as v:
+        code, more = v.code, {"reason": v.reason, **v.more}
+    except Exception as exc:  # a fault of the checker or the machine, not a verdict
+        code, more = ERROR, {"reason": "the checker failed: %r" % exc}
+    sys.stdout.write(json.dumps({"verdict": VERDICTS[code], "answered": int(code == ACCEPTED),
+                                 "unit": opts.unit, **more}) + "\n")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

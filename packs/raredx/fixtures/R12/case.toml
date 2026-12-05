@@ -1,0 +1,3 @@
+description = "A READ answer whose quote is in the paper"
+args = ["--workspace", "{dir}/ws", "--unit", "U-0000000000000001", "--kind", "read", "--passage", ".pnp/raredx/U-0000000000000001.paper.txt", "--passage-sha256", "2107aea6df71b8d9d697a0493468f1f397dab604a12c5e6c88291abf6aac1b0b", "--commit", "1111111111111111111111111111111111111111", "--candidate", "{dir}/answer.json", "--tools", "{dir}/../standin"]
+expected_exit = 0

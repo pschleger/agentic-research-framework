@@ -1,0 +1,33 @@
+{
+ "gap": {
+  "id": "U-0000000000000001",
+  "kind": "verify",
+  "title": "a verify unit",
+  "question": {
+   "step_kind": "cause",
+   "subject": {
+    "id": "UNIPROT:P10721",
+    "name": "GENE1"
+   },
+   "object": {
+    "id": "MONDO:0011996",
+    "name": "disease X"
+   }
+  },
+  "texts": [
+   {
+    "passage_sha256": "d0018faaddd61cf31e0d70cdab399e2a75a7a666ebf79a54ac157cdb7dec6bd1",
+    "bytes": 155
+   }
+  ]
+ },
+ "lease": {
+  "id": "lease-1",
+  "expires_at": "2030-01-01T00:00:00Z",
+  "terms": {
+   "level": "warmup",
+   "kind": "verify",
+   "points": 1
+  }
+ }
+}

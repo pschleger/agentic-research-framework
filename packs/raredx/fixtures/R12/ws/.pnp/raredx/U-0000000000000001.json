@@ -1,0 +1,22 @@
+{
+ "gap": {
+  "id": "U-0000000000000001",
+  "kind": "read",
+  "title": "a read unit",
+  "paper": {
+   "pmcid": "PMC123",
+   "license": "cc-by",
+   "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC123/fullTextXML"
+  },
+  "questions": []
+ },
+ "lease": {
+  "id": "lease-1",
+  "expires_at": "2030-01-01T00:00:00Z",
+  "terms": {
+   "level": "warmup",
+   "kind": "read",
+   "points": 1
+  }
+ }
+}

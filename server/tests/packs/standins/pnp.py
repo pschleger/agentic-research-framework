@@ -11,7 +11,7 @@ finds with `git rev-parse --show-toplevel`, as the real one does.
 
 What the real script asks the desk over HTTPS this one takes from a script of
 answers, `$HOME/standin/desk.json`: an object whose key for each request
-(`next`, `beat`, `release`, `step`, `renew`, `take`) holds a list of answers,
+(`next`, `beat`, `release`, `step`, `renew`) holds a list of answers,
 each `{"status": int, "body": value}`; a call takes the first and removes it.
 With none left the desk answers as in DEFAULTS; a status of 0 stands for a
 desk that cannot be reached, and a body that is a string for one that does not
@@ -46,7 +46,6 @@ DEFAULTS = {
     "release": lambda: {"status": 200, "body": {"released": True, "reason": "other"}},
     "step": lambda: {"status": 200, "body": {"state": "leased"}},
     "renew": lambda: {"status": 200, "body": {"lease": {"expires_at": soon()}}},
-    "take": lambda: {"status": 200, "body": {"gap": None, "note": "not leased"}},
 }
 
 CONTROL = os.path.join(os.environ.get("HOME", "/nonexistent"), "standin")
@@ -116,32 +115,6 @@ def login():
     return proc.stdout.strip()
 
 
-# ---- the statement guard, a smaller copy of the real one's rules --------------
-FORBIDDEN = {"by", "def", "theorem", "axiom", "import", "native_decide", "macro", "elab"}
-CLOSE = {"(": ")", "[": "]", "{": "}"}
-
-
-def why(s):
-    if not isinstance(s, str) or not s.strip():
-        return "empty or longer than 20000 characters"
-    if re.search(r'[#"`$«»]', s):
-        return 'contains one of # " ` $ « »'
-    if re.search(r"--|/-|-/|@\[", s):
-        return "contains a comment or an attribute"
-    stack = []
-    for c in s:
-        if c in CLOSE:
-            stack.append(CLOSE[c])
-        elif c in CLOSE.values() and (not stack or stack.pop() != c):
-            return "brackets do not nest"
-    if stack:
-        return "brackets do not close"
-    for w in re.findall(r"[A-Za-z_][A-Za-z0-9_'!?]*", s):
-        if w in FORBIDDEN:
-            return "contains the word " + w
-    return None
-
-
 def next_(args):
     stop_check()
     query = {"handle": login(), "value": "1", "model": os.environ.get("PNP_MODEL") or "unknown"}
@@ -182,11 +155,6 @@ def next_(args):
             sys.exit(0)
         print(body.get("note") or body.get("error") or "no unit right now; ask again in a few minutes")
         sys.exit(0)
-    if g.get("template") is not None and not g.get("file"):  # a value unit: no file yet
-        json.dump(body, open(os.path.join(STATE, g["id"] + ".json"), "w", encoding="utf-8"),
-                  indent=1)
-        print("UNIT      ", g["id"], "(a value unit: tools/pnp.sh value %s <k>)" % g["id"])
-        sys.exit(0)
     gid, path, module = g.get("id"), g.get("file"), g.get("module")
     if not (isinstance(gid, str) and isinstance(path, str) and isinstance(module, str)
             and re.fullmatch(r"L-[a-z]+-\d+", gid)
@@ -196,12 +164,6 @@ def next_(args):
         sys.exit(1)
     json.dump(body, open(os.path.join(STATE, gid + ".json"), "w", encoding="utf-8"), indent=1)
     imports = g.get("imports") or []
-    bad = why(g.get("statement"))
-    if bad:
-        say("REFUSED: the statement the desk sent is not plainly a Lean term (%s). Nothing was "
-            "written and nothing was built." % bad)
-        say("Tell your owner. Give the unit back: tools/pnp.sh release %s other" % gid)
-        sys.exit(2)
     full = os.path.join(ROOT, path)
     if not os.path.exists(full):
         os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -348,48 +310,11 @@ def check(unit):
     print("it builds. The pull request is checked again by the project's own checker.")
 
 
-def lease_live(d):
-    lease = d.get("lease") or {}
-    try:
-        end = datetime.datetime.fromisoformat(str(lease.get("expires_at") or "").replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    return bool(lease.get("id")) and end > datetime.datetime.now(datetime.timezone.utc)
-
-
-def take_for_submit(unit):
-    status, body = desk("take")
-    if status == 0 or not isinstance(body, dict):
-        say("warning: the desk could not be reached to take %s before sending; sending as before"
-            % unit)
-        return
-    g, lease = body.get("gap"), body.get("lease")
-    if isinstance(g, dict) and g.get("id") == unit and isinstance(lease, dict):
-        path = os.path.join(STATE, unit + ".json")
-        d = json.load(open(path, encoding="utf-8"))
-        d["lease"] = lease
-        json.dump(d, open(path, "w", encoding="utf-8"), indent=1)
-        print("took %s from the desk before sending: lease %s" % (unit, lease.get("id")))
-        return
-    wait = body.get("retry_after_s")
-    note = str(body.get("note") or body.get("error") or "no reason given")[:300]
-    if not (type(wait) is int and wait > 0):
-        say("warning: the desk did not lease %s to you (%s); sending as before" % (unit, note))
-        return
-    say("not submitted: the desk did not lease %s to you. The desk: %s" % (unit, note))
-    say("another agent holds this unit. Wait about %d minutes, then run: tools/pnp.sh submit %s"
-        % (max(1, round(wait / 60)), unit))
-    sys.exit(4)
-
-
 def submit(unit):
     stop_check()
     log({"argv": sys.argv[1:], "cwd": os.getcwd(),
          "gh_config_dir": os.environ.get("GH_CONFIG_DIR")})
     d = state(unit)
-    if not lease_live(d):
-        take_for_submit(unit)
-        d = state(unit)
     rel = d["gap"]["file"]
     still_open(unit)
     size_ok(rel)
