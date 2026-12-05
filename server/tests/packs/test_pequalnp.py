@@ -259,11 +259,6 @@ def test_the_precondition_reports_what_the_run_acts_as(world):
     assert answer["gh_config_dir"] is None
     assert answer["name"] == "Tester"
     assert answer["email"] == "1+tester@users.noreply.github.com"
-
-
-def test_it_reports_the_scripts_hash_and_the_workspaces_revision(world):
-    code, answer = desk(world, "precondition")
-    assert code == 0
     assert answer["script_sha256"] == hashlib.sha256(
         (world.ws / "tools" / "pnp.sh").read_bytes()).hexdigest()
     assert answer["commit"] == world.git("rev-parse", "HEAD")

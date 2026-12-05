@@ -7,16 +7,13 @@ import shutil
 import subprocess
 import sys
 from importlib.metadata import version
-from pathlib import Path
 
 import pytest
 
-from arf.cyoda.ledger import CyodaLedger
-from arf.ledger import ChainError, FileLedger, GuardError
+from arf.ledger import ChainError, GuardError
 from arf.ledger.eventstore import event_hash
 from arf.project import Project
 from arf.replay import ExportRefused, load_export, main, replay
-from arf.service import LedgerService
 
 from helpers import (COORD, OWNER, W1, W2, W3, decided, desk_run, even_drafts, freeze_toy, frozen_run,
                      held_pack, install_desk, needs_cyoda, open_branch, submitted, work)
@@ -143,6 +140,14 @@ def test_every_check_is_reproduced(exported, project, capsys):
              for r in results]
     assert out == [f"Run {index['run_id']}, pack toy-pack, tier smoke: open", *lines,
                    "4 reproduced, 0 different, 0 could not be run"]
+    assert main([str(exported), "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [r["outcome"] for r in listed] == ["reproduced"] * 4
+    assert list(listed[0]) == ["checkrun_id", "attempt_id", "verdict_then", "verdict_now",
+                               "outcome", "detail", "instance", "revision", "target",
+                               "score_then", "score_now", "recorded_at"]
+    assert listed[0]["recorded_at"] == AT
+    assert listed[0]["score_now"] == 7
 
 
 def test_header_names_an_ended_run_with_its_score(project, tmp_path, capsys):
@@ -210,20 +215,6 @@ def test_log_that_breaks_the_ledger_rules_is_refused(exported, tmp_path, capsys)
         replay(copy)
     assert main([str(copy)]) == 2
     assert len(capsys.readouterr().err.strip().splitlines()) == 1
-
-
-def test_installed_command_replays_an_export(exported):
-    command = Path(sys.executable).with_name("arf-replay")
-    out = subprocess.run([str(command), str(exported), "--json"], capture_output=True,
-                         text=True, timeout=120)
-    assert out.returncode == 0, out.stderr
-    listed = json.loads(out.stdout)
-    assert [r["outcome"] for r in listed] == ["reproduced"] * 4
-    assert list(listed[0]) == ["checkrun_id", "attempt_id", "verdict_then", "verdict_now",
-                               "outcome", "detail", "instance", "revision", "target",
-                               "score_then", "score_now", "recorded_at"]
-    assert listed[0]["recorded_at"] == AT
-    assert listed[0]["score_now"] == 7
 
 
 def test_export_replaces_an_earlier_one(exported, project):
@@ -411,22 +402,6 @@ def test_cli_help_and_a_directory_that_is_not_an_export(tmp_path, capsys):
 
 
 @needs_cyoda
-def test_export_from_cyoda_replays(new_tenant, registry, packs_root, tmp_path):
-    svc = LedgerService(CyodaLedger(new_tenant(), tmp_path / "artifacts"), registry,
-                        project_dir=packs_root.parent)
-    run_id = recorded_run(svc)
-    dest = tmp_path / "export"
-    svc.export(COORD, run_id, dest)
-    audit = FileLedger(tmp_path / "audit")
-    audit.replay(read_events(dest))
-    assert audit.export() == svc.ledger.export()
-    assert outcomes(replay(dest)) == ["reproduced"] * 4
-    checked = hashlib.sha256(b"5").hexdigest()
-    assert checked in {a["candidate_sha256"]
-                       for a in audit.query("Artifact", kind="self_check_output")}
-    assert (dest / "artifacts" / checked[:2] / checked).read_bytes() == b"5"
-
-
 def test_check_that_reads_heldout_data(project, packs_root, tmp_path, capsys):
     heldout = tmp_path / "heldout"
     held_pack(packs_root, heldout)

@@ -149,8 +149,8 @@ def all_records(led):
     return {kind: led.query(kind) for kind in KINDS}
 
 
-def test_a_removal_event_changes_no_record_and_replays_as_itself(ledgers):
-    led = ledgers.open()
+def test_a_removal_event_changes_no_record_and_replays_as_itself(both_stores):
+    led = both_stores.open()
     populate(led)
     records, events = all_records(led), led.export()
     led.pack_removed("toy", REMOVED, DECISION, 7, {"t1": ["a"]}, OWNER)
@@ -161,7 +161,7 @@ def test_a_removal_event_changes_no_record_and_replays_as_itself(ledgers):
     assert after[-1]["id"] == "toy" and after[-1]["counter"] == 7
     assert after[-1]["removed"] == REMOVED and after[-1]["decision"] == DECISION
     assert after[-1]["counted"] == {"t1": ["a"]}
-    again = ledgers.reopen(led)
+    again = both_stores.reopen(led)
     assert again.export() == after
     assert all_records(again) == records
 
@@ -247,8 +247,8 @@ def unit_fields(run, unit="u-1", **changes):
             "settled_at": None, **changes}
 
 
-def test_a_unit_replays_in_both_stores(ledgers):
-    led = ledgers.open()
+def test_a_unit_replays_in_both_stores(both_stores):
+    led = both_stores.open()
     _, run, _ = populate(led)
     first = led.create("Unit", unit_fields(run), SERVICE)
     assert first.startswith("unit-")
@@ -257,7 +257,7 @@ def test_a_unit_replays_in_both_stores(ledgers):
                                "release": {"released": True, "detail": "ok"}}, SERVICE)
     second = led.create("Unit", unit_fields(run, "u-2"), SERVICE)
     assert [u["unit"] for u in led.query("Unit", run_id=run)] == ["u-1", "u-2"]
-    again = ledgers.reopen(led)
+    again = both_stores.reopen(led)
     assert all_records(again) == all_records(led)
     assert again.export() == led.export()
     assert again.get("Unit", first)["state"] == "handed_back"

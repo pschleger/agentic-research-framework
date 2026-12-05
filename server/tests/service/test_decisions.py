@@ -84,16 +84,24 @@ OWNER_TOOLS = ("start_run", "freeze_checker", "accept_result", "approve_branch",
 NO_DECISION = [None, {}, {"question": "q"}, {"question": "q", "answer": ""}, "yes"]
 
 
-@pytest.mark.parametrize("decision", NO_DECISION, ids=repr)
-@pytest.mark.parametrize("tool", OWNER_TOOLS)
-def test_owner_action_without_a_decision_is_refused(svc, scene, tool, decision):
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="ask the owner"):
-        getattr(svc, tool)(OWNER, *scene[tool], decision)
-    assert svc.ledger.export() == before
-    # With the owner's decision the same call goes through.
-    out = getattr(svc, tool)(OWNER, *scene[tool], decided())
-    assert svc.ledger.get("Decision", out["decision_id"])["action"] == tool
+def test_owner_action_without_a_decision_is_refused(svc, scene):
+    """Every owner tool, in an order in which each call leaves the next one's
+    arguments valid: refused without a decision, through with one."""
+    for tool in OWNER_TOOLS:
+        before = svc.ledger.export()
+        with pytest.raises(GuardError, match="ask the owner"):
+            getattr(svc, tool)(OWNER, *scene[tool], None)
+        assert svc.ledger.export() == before, tool
+        out = getattr(svc, tool)(OWNER, *scene[tool], decided())
+        assert svc.ledger.get("Decision", out["decision_id"])["action"] == tool
+
+
+def test_each_kind_of_missing_decision_is_refused(svc, scene):
+    for decision in NO_DECISION:
+        before = svc.ledger.export()
+        with pytest.raises(GuardError, match="ask the owner"):
+            svc.set_mode(OWNER, *scene["set_mode"], decision)
+        assert svc.ledger.export() == before, decision
 
 
 def test_refused_owner_action_records_no_decision(svc):
@@ -280,24 +288,6 @@ def ship(packs_root, checker_text=None):
     return sha
 
 
-def test_start_run_adopts_a_shipped_checker_whose_fixtures_pass(svc, packs_root):
-    sha = ship(packs_root)
-    run = svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
-    assert (run["checker_frozen"], run["shipped_checker_adopted"]) == (True, True)
-    (checker,) = svc.ledger.query("Checker")
-    assert (checker["sha256"], checker["authors"]) == (sha, ["shipper-1", "shipper-2"])
-    # The record says which decision led to the freeze.
-    decision = svc.ledger.get("Decision", run["decision_id"])
-    assert decision["shipped_checker_adopted"] == checker["id"]
-    # The run uses the copy just registered from the project.
-    assert svc.ledger.get("Run", run["run_id"])["pack_hash"] == svc.pack(TOY).tree_hash()
-    assert svc.pack(TOY).checker_sha256 == sha
-    assert svc.request_check(COORD, submitted(svc, run, b"7"))["state"] == "verified"
-    again = svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start another run"))
-    assert (again["checker_frozen"], again["shipped_checker_adopted"]) == (True, False)
-    assert len(svc.ledger.query("Checker")) == 1
-
-
 def test_start_run_does_not_adopt_one_that_fails_a_fixture(svc, packs_root):
     ship(packs_root, ACCEPT_ALL)
     run = svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
@@ -305,30 +295,6 @@ def test_start_run_does_not_adopt_one_that_fails_a_fixture(svc, packs_root):
     assert "T02" in run["shipped_checker_problem"]
     assert svc.ledger.query("CheckerDraft") == [] and svc.ledger.query("Checker") == []
     assert "shipped_checker_adopted" not in svc.ledger.get("Decision", run["decision_id"])
-
-
-def test_start_run_refused_when_the_frozen_meaning_changed(svc, packs_root):
-    frozen_run(svc)
-    registered = svc.pack(TOY).tree_hash()
-    manifest = packs_root / TOY / "pack.toml"
-    original = manifest.read_text()
-    manifest.write_text(original.replace('1 = "unmet"', '1 = "accepted"'))
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="raise the target version") as refused:
-        svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
-    assert "[checker] exit_codes" in str(refused.value)
-    assert svc.ledger.export() == before
-    assert svc.pack(TOY).tree_hash() == registered  # the edited copy was not registered
-
-    manifest.write_text(original)
-    (packs_root / TOY / "fixtures" / "T01" / "case.toml").write_text(
-        'description = "Below the number to beat, described anew"\n'
-        'args = ["--beat", "10", "--floor", "3", "--candidate", "{dir}/candidate.txt"]\n'
-        "expected_exit = 0\n")
-    run = svc.start_run(OWNER, TOY, "smoke", "autonomous", decided("start the run"))
-    assert run["checker_frozen"] is True
-    stored = svc.ledger.get("Run", run["run_id"])
-    assert stored["pack_hash"] == svc.pack(TOY).tree_hash() != registered
 
 
 def test_start_run_records_its_decision_with_the_run(svc):

@@ -1,4 +1,6 @@
 """Review slots, referee isolation and defects."""
+import hashlib
+
 import pytest
 
 from arf.ledger import Actor, GuardError
@@ -261,3 +263,34 @@ def test_verified_attempt_without_a_defect_is_neither_refuted_nor_reopened(svc, 
         svc.assign_revision(COORD, attempt)
     assert state(svc, attempt) == "verified"
     assert svc.accept_result(OWNER, attempt, decided("accept it"))["state"] == "accepted"
+
+
+def test_optional_review_defect_stops_a_zero_review_run(svc):
+    run = frozen_run(svc)
+    attempt = submitted(svc, run, b"7")
+    svc.assign_review(COORD, attempt, ["assumptions"])
+    svc.my_assignment(R1, attempt)
+    assert svc.file_defect(R1, attempt, "the integer is the trace", b"7")["reproduced"] is True
+    assert svc.request_check(COORD, attempt)["state"] == "in_review"
+
+
+def test_traces_and_messages_can_be_read_back(svc):
+    run = frozen_run(svc, tier="review")
+    attempt = submitted(svc, run, b"7", instance="r1")
+    svc.assign_review(COORD, attempt, ["assumptions", "arithmetic"])
+    svc.my_assignment(R1, attempt)
+    svc.my_assignment(R2, attempt)
+    trace = b"7\n# the integer equals the trace"
+    out = svc.file_defect(R1, attempt, "the integer is the trace", trace)
+    defect = svc.ledger.get("Defect", out["defect_id"])
+    assert hashlib.sha256(trace).hexdigest() == defect["minimal_trace"]
+    for reader in (COORD, OWNER, W1):  # the worker whose attempt it is can see what broke
+        assert svc.open_output(reader, defect["minimal_trace"]) == trace
+        svc.open_output(reader, defect["reproduce_output"])
+    for stranger in (W2, R2):  # another worker, and a peer referee
+        with pytest.raises(GuardError):
+            svc.open_output(stranger, defect["minimal_trace"])
+    (message,) = svc.ledger.query("Message", recipient=attempt)
+    assert svc.open_output(COORD, message["content_sha256"]) == b"Try small numbers."
+    with pytest.raises(GuardError):
+        svc.open_output(W2, message["content_sha256"])

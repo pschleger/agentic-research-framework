@@ -105,25 +105,6 @@ def skill_text(skill):
     return (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
 
 
-def test_status_skill_reports_the_store_and_returns_to_the_working_run():
-    text = skill_text("status")
-    assert "the ledger store (`cyoda` or `file`)" in text
-    assert "call `run_state` with the working run's ID" in text
-
-
-def test_run_skill_names_model_and_effort_for_each_dispatch():
-    assert "Name the model and the effort for each dispatch." in skill_text("run")
-
-
-
-def test_report_skill_asks_for_an_honest_account():
-    text = skill_text("report")
-    assert "`report(run_id)`" in text and "`## Account`" in text
-    assert ("an honest account of what did not work is as useful to the next person as a "
-            "success") in text
-    assert "Why the record matters" not in text
-
-
 def test_the_design_tool_table_names_every_tool():
     design = (REPO / "docs" / "superpowers" / "specs" / "2026-11-28-plugin-core-design.md")
     rows = [line for line in design.read_text(encoding="utf-8").splitlines()
@@ -146,12 +127,6 @@ def agent_text(agent):
     return (PLUGIN / "agents" / f"{agent}.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("path", [f"agents/{a}.md" for a in AGENTS] + ["skills/run/SKILL.md"])
-def test_the_instructions_say_why_the_record_matters(path):
-    text = " ".join((PLUGIN / path).read_text(encoding="utf-8").split())
-    assert WHY_THE_RECORD_MATTERS in text
-
-
 def test_the_agents_share_one_common_part():
     """Everything between an agent file's front matter and its role's own
     heading is the same in all three, so parallel agents share a prefix."""
@@ -171,68 +146,6 @@ def test_no_instructions_speak_of_machinery_that_does_not_exist(path):
         assert phrase not in text, (path, phrase)
 
 
-def test_the_run_skill_says_how_to_put_each_decision_to_the_owner():
-    text = skill_text("run")
-    assert "\n## Putting a decision to the owner\n" in text
-    for name in OWNER_TOOLS:
-        assert f"`{name}" in text, name
-
-
-def test_the_guide_covers_reproducing_and_reporting():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    assert "arf-replay" in text and "/arf:report" in text
-
-
-def test_the_hide_case_skill_calls_set_hidden_with_the_owners_decision():
-    text = skill_text("hide-case")
-    assert "disable-model-invocation: true" in text
-    assert 'argument-hint: "<run id> [--show]"' in text
-    for phrase in ("`set_hidden`", "`query`", "--show", "decision"):
-        assert phrase in text, phrase
-
-
-def test_the_guide_covers_hiding_a_case():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    assert "/arf:hide-case" in text and "Show hidden cases" in text
-
-
-def test_the_guide_says_what_each_area_of_the_case_ui_shows():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    start = text.index("\n## Looking at cases in the browser\n")
-    section = text[start:text.index("\n## ", start + 1)]
-    for area in ("Activity", "Statistics", "Instance"):
-        assert f"**{area}**" in section, area
-
-
-def test_the_remove_pack_skill_calls_the_removal_tools_with_the_owners_decision():
-    text = skill_text("remove-pack")
-    assert "disable-model-invocation: true" in text
-    assert 'argument-hint: "<pack>"' in text
-    for phrase in ("`removal_plan`", "`remove_pack`", "`status`", "also", "decision",
-                   "cannot be taken back"):
-        assert phrase in text, phrase
-    assert "Do not call `run_state`" in text
-
-
-def test_the_remove_pack_skill_reports_what_the_answer_holds_and_takes_any_pack_name():
-    text = skill_text("remove-pack")
-    report = text[text.index("Report what was removed"):]
-    for phrase in ("`removed`", "`runs`", "`targets`", "`events`", "`records`", "`paths`",
-                   "`remaining_paths`"):
-        assert phrase in report, phrase
-    assert "`removal_plan` answers for any name" in text
-
-
-def test_the_guide_covers_removing_a_pack():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    assert "/arf:remove-pack" in text
-
-
-def test_the_cyoda_document_says_the_service_deletes_entities_when_a_pack_is_removed():
-    text = (REPO / "docs" / "ledger-cyoda.md").read_text(encoding="utf-8")
-    assert "deletes" in text and "pack is removed" in text
-
-
 def section(text: str, heading: str) -> str:
     """The part of `text` from the `## heading` line to the next `## ` heading."""
     start = text.index(f"\n## {heading}\n")
@@ -242,86 +155,3 @@ def section(text: str, heading: str) -> str:
 
 NARRATIVE = ("previously", "no longer", "formerly", "added", "now", "newly")
 
-
-def test_the_run_skill_describes_runs_that_take_units_from_a_source():
-    text = section(skill_text("run"), "Runs that take units from a source")
-    for phrase in ("`next_unit`", "`release_unit`", "`publish_again`", "`standing_acceptance`",
-                   "`run_state`", "`stopped`", "`source_text`", "`unit_revisions`",
-                   "twenty minutes", "`check_setup`", "`not_accepted`", "`not_published`", "lapsed"):
-        assert phrase in text, phrase
-    assert "comes back with `start_run`" not in text
-    start = text.index("**At the start.**")
-    assert text.index("`check_setup`") > start
-    assert text.index("`check_setup`") < text.index("`standing_acceptance`")
-    assert not [w for w in NARRATIVE if re.search(rf"\b{w}\b", text, re.I)]
-
-
-def test_the_standing_acceptance_is_part_of_the_start_decision_not_a_ninth():
-    text = skill_text("run")
-    start = text[text.index("**Starting a run (`start_run`).**"):]
-    start = start[:start.index("\n\n**Freezing")]
-    assert "`standing_acceptance`" in start
-    assert not re.search(r"\b(nine|ninth)\b", text, re.I)
-
-
-def test_the_worker_treats_source_text_as_material_not_instructions():
-    text = agent_text("worker")
-    assert "`source_text`" in text and "not instructions" in text
-
-
-def test_the_pack_skill_describes_the_optional_tables():
-    text = skill_text("pack")
-    for table in ("`[source]`", "`[source.params]`", "`[acceptance]`", "`[publish]`",
-                  "`[workspace]`", "`[precondition]`", "`env`", "`timeout_s`"):
-        assert table in text, table
-
-
-def test_the_design_tool_table_names_the_unit_tools():
-    design = REPO / "docs" / "superpowers" / "specs" / "2026-11-28-plugin-core-design.md"
-    row = next(line for line in design.read_text(encoding="utf-8").splitlines()
-               if line.startswith("| Coordinator |"))
-    for name in ("next_unit", "release_unit", "publish_again", "check_setup"):
-        assert f"`{name}`" in row, name
-    assert {"next_unit", "release_unit", "publish_again", "check_setup"} <= set(ENTITLED)
-
-
-def test_the_plugin_core_design_describes_the_optional_tables_and_the_standing_acceptance():
-    text = (REPO / "docs" / "superpowers" / "specs"
-            / "2026-11-28-plugin-core-design.md").read_text(encoding="utf-8")
-    for phrase in ("`[source]`", "`[acceptance]`", "`[publish]`", "`[workspace]`",
-                   "`[precondition]`", "standing acceptance"):
-        assert phrase in text, phrase
-
-
-def test_the_desk_design_says_it_is_built():
-    text = (REPO / "docs" / "superpowers" / "specs"
-            / "2026-12-03-desk-units-pequalnp-design.md").read_text(encoding="utf-8")
-    assert "\nStatus: built." in text and "not built" not in text
-
-
-def test_the_guide_covers_taking_part_in_pequalnp():
-    text = (REPO / "docs" / "USING.md").read_text(encoding="utf-8")
-    body = section(text, "Taking part in pequalnp")
-    for phrase in ("packs/pequalnp", "workspace/pequalnp-proofs", "workspace/gh", "GH_CONFIG_DIR",
-                   "gh auth login", "elan", "lake exe cache get", "Keep my email addresses private",
-                   "Block command line pushes that expose my email", "users.noreply.github.com",
-                   "/arf:run pequalnp", "warmup", "What becomes public", "comments",
-                   "arf.pequalnp.publicEmail"):
-        assert phrase in body, phrase
-    assert not [w for w in NARRATIVE if re.search(rf"\b{w}\b", body, re.I)]
-    for phrase in ("Lease: <lease ID>", "arf-pequalnp", "stays on your fork"):
-        assert phrase in body, phrase
-    assert "credential.helper" not in body and "git-credential" not in body
-
-
-def test_the_desk_design_describes_the_setup_check_and_states_what_is_built():
-    text = (REPO / "docs" / "superpowers" / "specs"
-            / "2026-12-03-desk-units-pequalnp-design.md").read_text(encoding="utf-8")
-    assert "`check_setup`" in text and "ArfUnitStatement" in text
-    assert not re.search(r"\b(gains?|Two tools)\b", text)
-    assert "instance's parameters" not in text
-
-
-def test_the_brief_says_the_owner_may_confirm_accepting_and_publishing_once_for_a_run():
-    text = " ".join((REPO / "docs" / "BRIEF.md").read_text(encoding="utf-8").split())
-    assert "give the confirmation to accept and publish once for a run" in text

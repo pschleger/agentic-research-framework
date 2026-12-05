@@ -196,16 +196,6 @@ FREEZE = {"question": "Two checker authors wrote a checker each from the target 
                    "self-test of each (5 of 5 fixtures) and the comparison (no "
                    "disagreement).",
           "answer": "Freeze the first one; they are the same apart from a comment."}
-ACCEPT = {"question": "Attempt two on i1 now holds 6, which the frozen checker accepts: it is "
-                      "at least the floor 3 and below 10. It is lower than the 7 found first, "
-                      "and lower is better. Shall I accept it as the run's result on i1?",
-          "shown": "The claim, the candidate file holding 6, the check's verdict and output, "
-                   "and the first attempt's 7 for comparison.",
-          "answer": "Yes, accept the 6."}
-END = {"question": "The run has a verified result on i1 and nothing on i3. Shall I end it "
-                   "here, which fixes its score at 6 over one of the two instances?",
-       "shown": "The best verified result on each instance, and the attempts still open.",
-       "answer": "End it there; i3 can wait for another run."}
 
 
 def frozen(session, project, target):
@@ -237,86 +227,10 @@ def worked(session, worker, attempt, candidate, claim):
                        replay_command="cat candidate.txt")
 
 
-def test_toy_run_end_to_end(start, store, project, tmp_path):
-    session = start()
-    status = session.call("status")
-    assert (status["store"], status["store_if_started"]) == (None, store["ARF_STORE"])
-    assert not (project / ".arf").exists()
-    run = session.call("start_run", pack="toy-pack", tier="smoke", mode="checkpoint",
-                       decision=START)
-    run_id = run["run_id"]
-    assert run["checker_frozen"] is False
-    frozen(session, project, run["target_id"])
-
-    first = session.call("open_attempt", run_id=run_id, instance="i1",
-                         route="upward from the floor",
-                         brief="Try the smallest integers at or above the floor.")
-    w1 = session.as_agent("arf:worker", "agent-w1")
-    worked(session, w1, first, "7", "7 is at least the floor 3 and below 10.")
-    session.agent_stops(w1, transcript(tmp_path, "agent-w1"))
-    # A worker's stamp does not reach the coordinator's tools, and an owner
-    # tool needs the owner's decision.
-    assert w1.refused("request_check", attempt_id=first) == (
-        "request_check is not a tool for role 'worker'")
-    assert session.refused("accept_result", attempt_id=first).startswith(
-        "accept_result is the owner's to decide: ask the owner first")
-    assert session.call("request_check", attempt_id=first)["state"] == "verified"
-
-    prompt = "Seven passes; see whether something below seven passes on i1 as well."
-    session.prompt(prompt)
-    second = session.call("open_attempt", run_id=run_id, instance="i1", route="a second guess",
-                          brief="Try twelve, then whatever the check suggests.")
-    w2 = session.as_agent("arf:worker", "agent-w2")
-    worked(session, w2, second, "12", "12 is at least the floor 3.")
-    session.agent_stops(w2, transcript(tmp_path, "agent-w2"))
-    check = session.call("request_check", attempt_id=second)
-    assert (check["verdict"], check["state"]) == ("unmet", "open")
-    w3 = session.as_agent("arf:worker", "agent-w3")  # revises the released attempt
-    assert worked(session, w3, second, "6", "6 is at least 3 and below 10.")["revision"] == 2
-    session.agent_stops(w3, transcript(tmp_path, "agent-w3"))
-    assert session.call("request_check", attempt_id=second)["state"] == "verified"
-    assert session.call("accept_result", attempt_id=second, decision=ACCEPT)["state"] == (
-        "accepted")
-    session.stops(transcript(tmp_path, "main", "main.jsonl"))
-
-    usage = session.call("usage", run_id=run_id)
-    assert usage["tokens"] == {"worker": {k: 3 * n for k, n in AGENT_TOKENS.items()},
-                               "coordinator": MAIN_TOKENS}
-    ended = session.call("end_run", run_id=run_id, decision=END)
-    assert (ended["final_score"], ended["covered"], ended["instances"]) == (6, 1, 2)
-    assert session.call("status")["store"] == store["ARF_STORE"]
-    export = Path(session.call("export", run_id=run_id)["path"])
-    report = Path(session.call("report", run_id=run_id)["path"]).read_text(encoding="utf-8")
-    decisions = session.call("query", kind="Decision", fields=["action", "question", "answer"],
-                             filters={"run_id": run_id})
-    (message,) = session.call("query", kind="Message", fields=["content_sha256"],
-                              filters={"run_id": run_id, "sender": "owner"})
-    assert session.server.stop() == 0
-
-    assert [d["action"] for d in decisions] == ["start_run", "freeze_checker", "accept_result",
-                                                "end_run"]
-    assert message["content_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
-    verified = section(report, "Verified")
-    assert "- score: 6, final" in verified and "- covered: 1 of 2" in verified
-    owner = section(report, "Decisions")
-    for decision in decisions:
-        assert f"- question: {json.dumps(decision['question'])}" in owner
-        assert f"- answer: {json.dumps(decision['answer'])}" in owner
-    assert f"- shown: {json.dumps(FREEZE['shown'])}" in owner
-    assert f"`{prompt}`" in section(report, "Owner messages")
-    attempts = section(report, "Attempts")
-    assert attempts.index(f"### {first} · i1 · ") < attempts.index(f"### {second} · i1 · ")
-    assert "| worker | 12 |" in section(report, "Usage")
-
-    replay = assert_replays(export, store, 3)
-    shutil.rmtree(project / ".arf")
-    assert assert_replays(export, store, 3) == replay
-
-
 ROOT_CAUSE = "The candidate is the integer the trace names, so the claim fails on it."
 
 
-def test_review_run_end_to_end(start, store, project):
+def test_review_run_end_to_end(start, store, project, tmp_path):
     session = start()
     run = session.call("start_run", pack="toy-pack", tier="review", mode="autonomous",
                        decision=START)
@@ -328,7 +242,12 @@ def test_review_run_end_to_end(start, store, project):
 
     flawed = session.call("open_attempt", run_id=run_id, instance="r1", route="seven",
                           brief="Try seven.")
-    worked(session, session.as_agent("arf:worker", "agent-w1"), flawed, "7", "7 holds.")
+    w1 = session.as_agent("arf:worker", "agent-w1")
+    worked(session, w1, flawed, "7", "7 holds.")
+    session.agent_stops(w1, transcript(tmp_path, "agent-w1"))
+    # A worker's stamp does not reach the coordinator's tools.
+    assert w1.refused("request_check", attempt_id=flawed) == (
+        "request_check is not a tool for role 'worker'")
     session.call("assign_review", attempt_id=flawed, checks=checks)
     assert session.call("request_check", attempt_id=flawed)["state"] == "in_review"
     first = r1.call("my_assignment", attempt_id=flawed)
@@ -360,6 +279,9 @@ def test_review_run_end_to_end(start, store, project):
                     "Shall I accept the 6?",
         "shown": "The claim, the candidate, both reviews and the check's output.",
         "answer": "Accept it."})
+    session.stops(transcript(tmp_path, "main", "main.jsonl"))
+    usage = session.call("usage", run_id=run_id)
+    assert usage["tokens"] == {"worker": AGENT_TOKENS, "coordinator": MAIN_TOKENS}
     report = Path(session.call("report", run_id=run_id)["path"]).read_text(encoding="utf-8")
     assert session.server.stop() == 0
 
@@ -367,7 +289,10 @@ def test_review_run_end_to_end(start, store, project):
     assert f"### {flawed} · r1 · refuted" in attempts
     assert f"{defect['defect_id']} by referee agent-r2" in attempts
     assert f"  - root cause: {json.dumps(ROOT_CAUSE)}" in attempts
-    assert_replays(project / "runs" / run_id / "export", store, 2)
+    export = project / "runs" / run_id / "export"
+    replay = assert_replays(export, store, 2)
+    shutil.rmtree(project / ".arf")  # the export alone replays
+    assert assert_replays(export, store, 2) == replay
 
 
 FREEZE_BRANCH = {"question": "Two new checker authors wrote the branch's checker from its "
@@ -395,8 +320,8 @@ APPROVE = {"question": "I would like to open a side question: is there an even i
            "answer": "Approve it."}
 
 
-def test_branch_end_to_end(start, store, project):
-    session = start()
+def test_branch_end_to_end(start_on_file, file_store, project):
+    session = start_on_file()
     run = session.call("start_run", pack="toy-pack", tier="smoke", mode="autonomous",
                        decision=START)
     run_id = run["run_id"]
@@ -440,7 +365,7 @@ def test_branch_end_to_end(start, store, project):
     assert "- score: 7, final" in verified
     assert f"| {even} | i1 | branch target even ({branch}) | 1 |" in verified
     assert "| 8 |" in verified
-    replay = assert_replays(project / "runs" / run_id / "export", store, 2)
+    replay = assert_replays(project / "runs" / run_id / "export", file_store, 2)
     assert f"branch target even ({branch}): accepted (score 8)" in replay
 
 
@@ -557,7 +482,7 @@ def test_prompts_before_a_new_run_are_not_part_of_it(start_on_file, project):
     later.call("status")
     run_id = later.call("start_run", pack="toy-pack", tier="smoke", mode="autonomous",
                         decision=START)["run_id"]
-    after = "Start with i1."
+    after = "Start with “i1”."
     later.prompt(after)
     assert owner_messages(later, run_id) == [hashlib.sha256(after.encode()).hexdigest()]
     assert owner_messages(later, earlier) == []

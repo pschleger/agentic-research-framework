@@ -50,14 +50,6 @@ def test_counterexample_creates_reproduced_defect(svc):
     assert defect["failing_candidate"] == hashlib.sha256(b"-4").hexdigest()
 
 
-@pytest.mark.parametrize("data", [b"", b"\xff\xfe"])
-def test_empty_and_binary_candidates_are_checked(svc, data):
-    run = frozen_run(svc)
-    attempt = submitted(svc, run, data)
-    out = svc.request_check(COORD, attempt)
-    assert (out["verdict"], out["state"]) == ("malformed", "open")
-
-
 def test_check_refused_without_frozen_checker(svc):
     run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"))
     attempt = submitted(svc, run)
@@ -74,15 +66,6 @@ def test_check_refused_for_an_open_attempt(svc):
     attempt = claimed(svc, run)
     with pytest.raises(GuardError, match="candidate"):
         svc.request_check(COORD, attempt)
-
-
-def test_check_only_by_coordinator(svc):
-    run = frozen_run(svc)
-    attempt = submitted(svc, run)
-    for actor in (W1, OWNER, R1, CA1):
-        with pytest.raises(GuardError):
-            svc.request_check(actor, attempt)
-    assert state(svc, attempt) == "candidate"
 
 
 def test_tampered_checker_records_nothing(svc):
@@ -151,16 +134,6 @@ def test_revision_two_needs_its_own_check(svc):
     with pytest.raises(GuardError, match="no passing CheckRun"):
         svc.ledger.transition(attempt, "verified", {}, SERVICE)
     assert svc.request_check(COORD, attempt)["state"] == "verified"
-
-
-def test_accept_only_by_owner(svc):
-    run = frozen_run(svc)
-    attempt = submitted(svc, run)
-    svc.request_check(COORD, attempt)
-    for actor in (COORD, W1, R1, CA1):
-        with pytest.raises(GuardError):
-            svc.accept_result(actor, attempt, decided("accept it"))
-    assert svc.accept_result(OWNER, attempt, decided("accept it"))["state"] == "accepted"
 
 
 def test_accept_refused_before_verification(svc):

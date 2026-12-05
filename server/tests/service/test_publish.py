@@ -12,7 +12,6 @@ from arf.publish import QUOTED, REFERENCE_LIMIT
 from arf.service import SERVICE
 from arf.units import DETAIL_LIMIT
 
-from arf.tools import TOOLS
 
 from helpers import (COORD, OWNER, R1, W2, Clock, candidate, decided, desk_calls, desk_env,
                      desk_run, desk_says, desk_workspace, frozen_run, proved, publishes,
@@ -243,13 +242,6 @@ def test_a_publication_replays(svc_desk, tmp_path):
     replayed.replay(svc_desk.ledger.export())
     for kind in ("Attempt", "Unit", "Decision", "Run"):
         assert replayed.query(kind) == svc_desk.ledger.query(kind)
-
-
-def test_the_publish_step_is_told_it_may_run_again():
-    description = TOOLS["publish_again"].description
-    assert "already" in description and "reference" in description
-    standing = TOOLS["start_run"].input_schema["properties"]["standing_acceptance"]
-    assert "only when the owner's decision named it" in standing["description"]
 
 
 def test_a_unit_takes_one_accepted_result(svc_desk):

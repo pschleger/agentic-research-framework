@@ -4,7 +4,7 @@ import pathlib
 import shutil
 import sys
 
-from arf.selftest import main, run_fixtures
+from arf.selftest import case_dirs, main, run_fixtures
 
 TOY = pathlib.Path(__file__).resolve().parent / "fixtures" / "toy-pack"
 CHECKER = [sys.executable, str(TOY / "checker.py")]
@@ -23,16 +23,12 @@ def one_case(tmp_path, **changes):
     return fixtures
 
 
-def test_passing_fixture():
-    results = run_fixtures(TOY / "fixtures", CHECKER, only={"T01"})
-    assert [r.name for r in results] == ["T01"]
-    assert results[0].passed and results[0].exit_code == 0
-    assert results[0].output == {"verdict": "better", "score": 7}
-
-
 def test_all_toy_fixtures_pass():
     results = run_fixtures(TOY / "fixtures", CHECKER)
     assert len(results) == 5 and all(r.passed for r in results)
+    (passing,) = [r for r in results if r.name == "T01"]
+    assert passing.exit_code == 0 and passing.output == {"verdict": "better", "score": 7}
+    assert [case.name for case in case_dirs(TOY / "fixtures", {"T01"})] == ["T01"]
 
 
 def test_wrong_exit_code_fails_with_detail(tmp_path):

@@ -23,7 +23,7 @@ from arf.project import Project
 from arf.registry import PackRegistry
 from arf.service import LedgerService
 from helpers import (COORD, OTHER, OWNER, TOY, W2, decided, desk_says, end, install_desk,
-                     needs_cyoda, proved, standing_run, take, two_packs, unit, work)
+                     needs_cyoda, proved, standing_run, two_packs, unit, work)
 from test_parity import assert_replays_through_the_file_ledger
 
 pytestmark = needs_cyoda
@@ -130,7 +130,7 @@ def watch_writes(client, monkeypatch):
     return calls
 
 
-def test_a_removal_in_cyoda_leaves_a_record_without_the_pack(make):
+def test_a_removal_in_cyoda_leaves_a_record_without_the_pack(make, tmp_path):
     record = journaled(make())
     done = record.done
     assert done.first_changed < len(done.events) - 1  # kept events are numbered again
@@ -138,16 +138,10 @@ def test_a_removal_in_cyoda_leaves_a_record_without_the_pack(make):
     assert any(last_seq(record.old, (kind, r["id"])) != last_seq(done.events, (kind, r["id"]))
                for kind, rows in record.remaining.items() for r in rows)
     assert removal.complete(record.root, record.arf, replacer(record.client, record.arf)) == []
-    assert_removed(record)
+    again = assert_removed(record)
     assert removal.pending(record.arf) is None
     assert not os.path.lexists(record.root / "packs" / TOY)
     assert (record.root / "packs" / OTHER).is_dir()
-
-
-def test_it_replays_through_the_file_ledger_afterwards(make, tmp_path):
-    record = journaled(make())
-    removal.complete(record.root, record.arf, replacer(record.client, record.arf))
-    again = CyodaLedger(record.client, record.arf / "artifacts")
     assert_replays_through_the_file_ledger(SimpleNamespace(ledger=again), tmp_path)
 
 

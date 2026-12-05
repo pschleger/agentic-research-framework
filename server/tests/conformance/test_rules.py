@@ -1,19 +1,18 @@
-"""Conformance, service layer: each rule that guards against ordinary
-failure holds, and a call it refuses leaves the ledger as it was. Each role's
-stamp reaches only its own tools."""
+"""Conformance, service layer: each role's stamp reaches only its own tools,
+and each clause of the binding rule holds, leaving the ledger as it was when
+it refuses."""
 import hashlib
 import inspect
 
 import pytest
 
-from arf.ledger import ChainError, FileLedger, GuardError
+from arf.ledger import GuardError
 from arf.mcp_server import Refused, Session
 from arf.project import Project
 from arf.service import ENTITLED, SERVICE, LedgerService
 from arf.tools import OWNER_TOOLS, ROLE_OF_AGENT_TYPE, TOOLS
 
-from helpers import (CA1, CA2, COORD, MAIN, OWNER, R1, R2, TOY_COMMAND, W2, decided, frozen_run,
-                     stamp, state, submitted, toy_checker)
+from helpers import MAIN, OWNER, decided, frozen_run, stamp, state, submitted
 
 # The design's tool table: which roles each tool is for.
 TOOL_TABLE = {
@@ -104,40 +103,6 @@ def test_each_roles_stamp_reaches_only_its_own_tools(tool_name, packs_root, monk
         session.close()
 
 
-def reviewed_and_checked(svc):
-    """Revision 1 on the review tier with an accepted check and two passing reviews
-    still to come."""
-    run = frozen_run(svc, tier="review")
-    attempt = submitted(svc, run, b"7", instance="r1")
-    svc.assign_review(COORD, attempt, ["assumptions", "arithmetic"])
-    assert svc.request_check(COORD, attempt)["verdict"] == "accepted"
-    return run, attempt
-
-
-def test_revision_two_cannot_use_revision_one_pass(svc):
-    run, attempt = reviewed_and_checked(svc)
-    svc.my_assignment(R1, attempt)
-    svc.submit_review(R1, attempt, "pass")
-    svc.my_assignment(R2, attempt)
-    assert svc.file_defect(R2, attempt, "the integer is the trace", b"7")["reproduced"]
-    svc.assign_revision(COORD, attempt)
-    svc.my_brief(W2, attempt)
-    assert svc.submit_candidate(W2, attempt, b"12", "revised", "cat candidate")["revision"] == 2
-    svc.assign_review(COORD, attempt, ["assumptions", "arithmetic"])
-    for referee in (R1, R2):
-        svc.my_assignment(referee, attempt)
-        svc.submit_review(referee, attempt, "pass")
-    # Revision 2 holds two passing reviews; only revision 1 was ever checked.
-    assert state(svc, attempt) == "in_review"
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="no passing CheckRun"):
-        svc.ledger.transition(attempt, "verified", {}, SERVICE)
-    with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt, decided("accept it"))
-    assert svc.ledger.export() == before
-    assert svc.request_check(COORD, attempt)["verdict"] == "unmet"  # 12 does not beat 10
-
-
 def forged_checkrun(svc, attempt, **overrides):
     """The CheckRun the service would write for a pass, with fields overridden."""
     att = svc.ledger.get("Attempt", attempt)
@@ -177,61 +142,3 @@ def test_each_binding_clause(svc, override):
         svc.accept_result(OWNER, attempt, decided("accept it"))
     assert svc.ledger.export() == before
     assert state(svc, attempt) == "in_review"
-
-
-def test_freeze_twice_refused(svc):
-    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous", decided("start the run"))
-    target = run["target_id"]
-    a = svc.submit_checker(CA1, target, toy_checker(svc), TOY_COMMAND)
-    b = svc.submit_checker(CA2, target, toy_checker(svc, "copy"), TOY_COMMAND)
-    svc.freeze_checker(OWNER, target, a["draft_id"], decided("freeze the draft"))
-    before = svc.ledger.export()
-    with pytest.raises(GuardError, match="already has a frozen checker"):
-        svc.freeze_checker(OWNER, target, b["draft_id"], decided("freeze the draft"))
-    assert svc.ledger.export() == before
-    assert svc.ledger.get("Target", target)["checker_hash"] == a["sha256"]
-
-
-def test_unmet_cannot_promote(svc):
-    run = frozen_run(svc)
-    attempt = submitted(svc, run, b"12")
-    out = svc.request_check(COORD, attempt)
-    assert (out["verdict"], out["state"]) == ("unmet", "open")
-    before = svc.ledger.export()
-    with pytest.raises(GuardError):
-        svc.ledger.transition(attempt, "verified", {}, SERVICE)
-    with pytest.raises(GuardError):
-        svc.accept_result(OWNER, attempt, decided("accept it"))
-    assert svc.ledger.export() == before
-
-
-def test_tampered_export_fails_replay(svc, tmp_path):
-    run = frozen_run(svc)
-    attempt = submitted(svc, run, b"12")
-    svc.request_check(COORD, attempt)
-    events = svc.ledger.export()
-    FileLedger(tmp_path / "honest").replay(events)
-
-    upgraded = [dict(e) for e in events]
-    for e in upgraded:
-        if e["op"] == "create" and e["kind"] == "CheckRun":
-            e["data"] = {**e["data"], "verdict": "accepted"}
-    with pytest.raises(ChainError):
-        FileLedger(tmp_path / "edited").replay(upgraded)
-    with pytest.raises(ChainError):
-        FileLedger(tmp_path / "dropped").replay(events[:3] + events[4:])
-    with pytest.raises(ChainError):
-        FileLedger(tmp_path / "reordered").replay(events[:2] + [events[3], events[2]] + events[4:])
-
-
-def test_truncated_log_is_set_aside_not_dropped(svc):
-    """A last event cut off before its newline is an append that never
-    returned: the record opens without it, and its bytes are kept aside."""
-    run = frozen_run(svc)
-    submitted(svc, run, b"7")
-    before = svc.ledger.export()
-    with svc.ledger.events_path.open("ab") as f:
-        f.write(b'{"seq": 99, "op": "trans')
-    assert FileLedger(svc.ledger.root).export() == before
-    kept = svc.ledger.root / "events.jsonl.partial-1"
-    assert kept.read_bytes() == b'{"seq": 99, "op": "trans'

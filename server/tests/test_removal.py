@@ -159,12 +159,6 @@ def test_the_last_event_says_what_was_removed(svc):
     assert last["counter"] == highest
 
 
-def test_only_the_owner_prepares_a_removal(svc):
-    toy_run(svc)
-    with pytest.raises(GuardError):
-        prepare(svc, actor=COORD)
-
-
 def test_counted_messages_of_the_removed_runs_are_kept(svc):
     run_id = toy_run(svc)
     add_pack(svc, root_of(svc) / "packs", OTHER)

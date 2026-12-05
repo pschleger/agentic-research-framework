@@ -128,7 +128,6 @@ R2 = Actor("referee-2", "referee")
 R3 = Actor("referee-3", "referee")
 CA1 = Actor("author-1", "checker_author")
 CA2 = Actor("author-2", "checker_author")
-EVERYONE = (OWNER, COORD, W1, R1, CA1)
 
 TOY = "toy-pack"
 

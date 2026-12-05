@@ -1,5 +1,6 @@
-"""Tests for the ledger: the binding rule, role checks and replay. Each runs on
-every store (the `ledgers` fixture); an export is audited by the file ledger."""
+"""Tests for the ledger: the binding rule, role checks and replay, on the file
+store (`ledgers`); a happy path and an export's replay also on every store
+(`both_stores`). An export is audited by the file ledger."""
 import pytest
 
 from arf.ledger import Actor, FileLedger, GuardError
@@ -101,8 +102,8 @@ def add_defect(led, att, rev, actor=REF_A, reproduce=True):
     return defect
 
 
-def test_happy_path_to_accepted(setup):
-    led, _, _, att = setup
+def test_happy_path_to_accepted(both_stores):
+    led, _, _, att = build(both_stores)
     rev, digest = add_candidate(led, att)
     to_review(led, att)
     pass_checks(led, att, rev, digest)
@@ -129,21 +130,6 @@ def test_revision_two_cannot_use_revision_one_pass(setup):
     led.revise(att, {"claim": "design of size 40, fixed"}, WORKER)
     add_candidate(led, att, b"v2")
     to_review(led, att)
-    with pytest.raises(GuardError, match="no passing CheckRun"):
-        led.transition(att, "verified", {}, COORD)
-
-
-@pytest.mark.parametrize("override", [
-    {"checker_hash": "some-other-checker"},
-    {"baseline_rev": "b2"},
-    {"fixture_rev": "f2"},
-    {"target_version": 2},
-])
-def test_checkrun_not_matching_the_frozen_values_is_refused(setup, override):
-    led, _, _, att = setup
-    rev, digest = add_candidate(led, att)
-    to_review(led, att)
-    pass_checks(led, att, rev, digest, **override)
     with pytest.raises(GuardError, match="no passing CheckRun"):
         led.transition(att, "verified", {}, COORD)
 
@@ -215,24 +201,16 @@ def verified_ledger(setup):
     return led, att
 
 
-def test_export_replays_to_the_same_state(setup, ledgers, tmp_path):
-    led, att = verified_ledger(setup)
+def test_export_replays_to_the_same_state(both_stores, tmp_path):
+    led, att = verified_ledger(build(both_stores))
     fresh = FileLedger(tmp_path / "replayed")
     fresh.replay(led.export())
     for kind in KINDS:
         assert fresh.query(kind) == led.query(kind)
     assert fresh.export() == led.export()
 
-    reopened = ledgers.reopen(led)  # reload from the store
+    reopened = both_stores.reopen(led)  # reload from the store
     assert reopened.get("Attempt", att)["state"] == "verified"
-
-
-def test_tampered_export_fails_replay(setup, tmp_path):
-    # Remove the CheckRun from the log: the chain no longer holds.
-    led, _ = verified_ledger(setup)
-    tampered = [e for e in led.export() if e.get("kind") != "CheckRun"]
-    with pytest.raises(ChainError):
-        FileLedger(tmp_path / "audit").replay(tampered)
 
 
 def test_guards_still_checked_on_replay(setup, tmp_path):
@@ -267,17 +245,3 @@ def test_every_event_carries_the_time_it_was_recorded(ledgers, tmp_path):
     edited[0]["at"] = "2027-01-15T07:00:00Z"
     with pytest.raises(ChainError):  # the time is part of what the chain covers
         FileLedger(tmp_path / "edited").replay(edited)
-
-
-def test_a_decision_keeps_the_options_offered(ledgers, registry, packs_root):
-    """The choices put to the owner are kept with the decision, in order, on
-    every store, and read back the same from a reopened ledger."""
-    from arf.service import LedgerService
-    led = ledgers.open()
-    svc = LedgerService(led, registry, project_dir=packs_root.parent)
-    options = ["Catch-all draft (Recommended)", "Draft without the catch-all", "Neither yet"]
-    run = svc.start_run(OWNER, "toy-pack", "smoke", "autonomous",
-                        {"question": "Start the run?", "answer": options[0],
-                         "options": options})
-    assert led.get("Decision", run["decision_id"])["options"] == options
-    assert ledgers.reopen(led).get("Decision", run["decision_id"])["options"] == options

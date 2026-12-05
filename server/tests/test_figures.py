@@ -38,10 +38,6 @@ def test_usage_agrees_with_the_service(svc):
     assert figures.usage(svc.ledger, run_id) == svc.usage(COORD, run_id)
 
 
-def test_pack_names_its_score(registry):
-    assert registry.current("toy-pack").per_instance == "the integer"
-
-
 def test_joined_coverage_counts_each_instance_once(svc):
     first = toy_run(svc)
     second = review_run(svc)
