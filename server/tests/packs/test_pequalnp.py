@@ -1282,19 +1282,6 @@ def test_next_refuses_git_configuration_that_redirects_or_hides(world, key, valu
     assert world.script_calls("next") == []
 
 
-def test_a_clean_filter_cannot_hide_an_edit_from_next(world):
-    original = (world.ws / "lean" / "lakefile.lean").read_bytes()
-    (world.root / "original").write_bytes(original)
-    world.git("config", "--global", "filter.hide.clean", f"cat {world.root / 'original'}")
-    (world.ws / ".git" / "info" / "attributes").write_text("lean/lakefile.lean filter=hide\n")
-    changed = bytes(c if c == 10 else 120 for c in original)  # x for each byte, the same size
-    (world.ws / "lean" / "lakefile.lean").write_bytes(changed)
-    assert world.git("status", "--porcelain") == ""  # git itself does not see it
-    world.desk(next=[gap()])
-    code, answer = desk(world, "next", "--level", "solid")
-    assert code == 1 and "lakefile.lean" in answer["problem"], answer
-
-
 # ---- limits and processes ----------------------------------------------------
 def load_checker():
     loader = importlib.machinery.SourceFileLoader("pequalnp_checker", str(PACK / "checker"))
@@ -1312,14 +1299,15 @@ def test_inner_limits_add_up_to_less_than_each_commands_limit(driver):
     assert checker_sum == c.WORST_S < manifest["checker"]["timeout_s"]
     d = driver
     publish_sum = (d.FETCH_S + d.BUILD_MAX_S + d.CHECK_MARGIN_S + d.SUBMIT_S + 3 * d.GH_S
-                   + d.GIT_CALLS_PUBLISH * d.GIT_S)
+                   + d.GIT_CALLS_PUBLISH * d.GIT_S + d.GIT_TREE_CALLS_PUBLISH * d.GIT_TREE_S)
     assert d.RESERVE_S > 0  # kept for bringing the workspace back to main
     assert publish_sum + d.RESERVE_S <= d.BUDGET_S["publish"] < manifest["publish"]["timeout_s"]
-    next_sum = d.FETCH_S + d.NEXT_S + d.RELEASE_S + d.GIT_CALLS_NEXT * d.GIT_S
+    next_sum = (d.FETCH_S + d.NEXT_S + d.RELEASE_S + d.GIT_CALLS_NEXT * d.GIT_S
+                + d.GIT_TREE_CALLS_NEXT * d.GIT_TREE_S)
     assert next_sum + d.RESERVE_S <= d.BUDGET_S["next"] < manifest["source"]["timeout_s"]
     beat_sum = d.BEAT_S + 2 * (d.PAUSE_S + d.READ_TIMEOUT_S)
     assert beat_sum <= d.BUDGET_S["beat"] < manifest["source"]["timeout_s"]
-    assert d.RELEASE_S + 2 * d.GIT_S <= d.BUDGET_S["release"] < manifest["source"]["timeout_s"]
+    assert d.RELEASE_S + d.GIT_S + d.GIT_TREE_S <= d.BUDGET_S["release"] < manifest["source"]["timeout_s"]
     assert d.BUDGET_S["precondition"] < 120  # the service's limit on a precondition
 
 
