@@ -1,0 +1,4 @@
+## Abstract
+Imatinib inhibited KIT signalling in cultured cells from patients.
+## Results
+No further effect was seen.

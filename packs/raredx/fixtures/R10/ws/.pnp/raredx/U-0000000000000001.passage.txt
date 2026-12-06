@@ -1,0 +1,2 @@
+[ab12:s1] Loss-of-function variants in GENE1 cause disease X in most patients.
+[ab12:s2] Patients received 400 mg daily and showed reduced enzyme activity.

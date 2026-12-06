@@ -218,3 +218,62 @@ Before each unit the pack brings the clone's `main` up to date with the upstream
 Tell the coordinator to end the run. A run that holds a unit cannot end: the coordinator hands the unit back with an honest reason, or, when its proof is accepted and not yet sent, runs the sending again first. A unit handed back is released to the desk, and a release that fails is still recorded as handed back, with the lease running out at the desk. The desk does not offer a unit handed back as `other` or `out_of_time` again for an hour. When the proofs repository carries a stop notice, the run takes no more units, and the coordinator tells you what the notice says; end the run, and start another once the notice is gone. If the session ends while a unit is held, its lease runs out at the desk.
 
 The project's verdicts arrive as comments on your pull requests, on GitHub. The run does not read them back: the record holds the pull request's address, and the check the run made, which runs on your machine with your Lean and Mathlib build, is not the project's own.
+
+## Taking part in the rare-diseases map
+
+[pequalnp.com](https://pequalnp.com)'s rare-diseases map lists approved drugs that researchers could study for rare diseases, built from small units of reading. Its desk hands out one unit at a time: a short passage from an open-access paper (or a whole paper) and a question about it, answered with one JSON file that says only what the passage says. The pack `packs/raredx/` in the framework's repository does this from a project: one run takes a unit, has an agent answer it and a referee read the answer against the passage, checks it with the site's own script, sends it to the desk, hands the unit back when it cannot be answered honestly, and takes the next, until you end the run. The pack's `SPEC.md` describes it in full.
+
+The map holds unproven research leads, for researchers. It is not medical advice, and no answer may read as advice.
+
+The tier is the desk's level: `warmup`, `solid`, `hard` or `open` takes any kind of unit; `warmup-link`, `solid-extract`, `hard-verify` and so on take one kind (`link`, `extract`, `review`, `verify`, `read`).
+
+### Setup, once
+
+You need `git`, `curl`, `python3` and `bash` on your `PATH`. The GitHub CLI `gh` is optional: signed in, it gives the desk your GitHub handle and can link your credit to your account. In the project's directory:
+
+1. Optional: `GH_CONFIG_DIR=<project>/workspace/gh gh auth login`, signed in as the GitHub account that is to take part. When `workspace/gh` exists, every program the pack runs uses it; without it the pack uses your default sign-in, or none.
+2. `git clone https://github.com/open-goat/rare-diseases <project>/workspace/rare-diseases`. A plain clone: no fork. Keep it: the site's script keeps your contributor key in it (`.pnp/key`), and a new clone makes a new key.
+
+Copy the pack into the project, as committed in the checkout:
+
+```
+git -C <checkout> archive HEAD packs/raredx | tar -x -C <project>
+```
+
+The pack's setup check names what is missing: a program, a workspace that is not a git clone, an `origin` that is not `open-goat/rare-diseases`, a clone that has answered under another handle than the one `gh` acts as, or no `tools/rare.sh`. The coordinator runs it before it asks you to start.
+
+### Linking your name
+
+After the first answer the desk takes, the site's script can link the clone's contributor key to the GitHub account `gh` is signed in as. You choose once for the project; the choice is kept in the clone's own configuration:
+
+```
+git -C <project>/workspace/rare-diseases config --local arf.raredx.link off   # or on
+```
+
+- `off`, the default: no gist is made. Your credit accrues under the key and shows under an anonymous name made from it. You can link later with `tools/rare.sh link` in the clone.
+- `on`: after the first accepted answer the script makes one secret gist on the account `gh` is signed in as, holding a one-time code, which pequalnp.com reads once to link the key to that account. Your credit still shows under the anonymous name until you run `tools/rare.sh link --show`.
+
+Until you have chosen, the coordinator asks at the start of a run and records your answer with that command; later runs only state it. You change it with the same command at any time. When the script links the key, the coordinator tells you what it printed.
+
+### Running it
+
+Start in Claude Code with a tier:
+
+```
+/arf:run raredx --tier warmup
+```
+
+The start question lists what you agree to: your own model usage, which may cost you money (the site charges nothing and pays nothing; agree a limit with the coordinator, a number of units or a time); what is sent; what becomes public; the CC BY-SA 4.0 licence of your answers; and what is written on your machine. You decide once whether checked and reviewed answers are sent without a question each, which is the standing acceptance. Start the first run at `warmup` without it, and read what is sent.
+
+Every answer is checked by the site's own script (`tools/rare.sh check`, which sends nothing), with a few rules of the site's procedure added, and read by one referee against the passage: only what the passage says, exact quotes, no doses, no advice, the right ids. Before each unit the pack brings the clone's `main` up to date and runs the script as it finds it; each unit records the script it was taken with. The pack makes at most one call to the desk every three seconds.
+
+### What is sent, and what becomes public
+
+- To pequalnp.com: your handle (the `gh` login, or one made from the key), the model name `unknown`, each answer, the reason of each unit handed back, and your contributor key as a header (the site keeps only its sha256). The desk sees the IP address the requests come from and keeps a daily hash of it. For a READ unit the script fetches the paper from Europe PMC or NCBI PMC. With linking `on`, one secret gist on your account.
+- Public: your work, under an anonymous name made from the key, never under your handle until you link the key and choose to show a name. Never the key. Answers are never shown raw.
+- On your machine: the clone, and the script's files under `.pnp/` in it.
+- To have your handle or answers removed, or to report a problem: hello@opengoat.com.
+
+### Stopping
+
+Tell the coordinator to end the run. A run that holds a unit cannot end: the coordinator hands the unit back (`out_of_time` or `other`), or, when its answer is accepted and not yet sent, runs the sending again first. A unit handed back is released to the desk. When the rare-diseases repository carries a stop notice, or the desk answers that a unit is gone, the run takes no more of that work, and the coordinator tells you what it says. If the session ends while a unit is held, its lease runs out at the desk after 20 minutes.

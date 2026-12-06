@@ -23,7 +23,7 @@ jobs:
         run: |
           command -v cyoda
           cyoda --version
-      - run: uv run --project server pytest -q
+      - run: uv run --project server pytest -q -n auto
       - name: The wheel installs, and its commands run
         working-directory: server
         run: |
