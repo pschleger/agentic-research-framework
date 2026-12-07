@@ -8,6 +8,8 @@ requests of `open-goat/pequalnp-proofs` are kept in `$HOME/standin/prs.json`.
 It answers:
 
 - `api user --jq .login`: the account's login.
+- `api -i user`: GitHub's headers, `X-OAuth-Scopes` among them: the text of
+  the file `scopes` beside `login`, `repo, read:org, workflow` without it.
 - `pr list --repo R --head BRANCH [--state S] [--json FIELDS] [--limit N]`: the
   pull requests whose head branch is BRANCH, in any fork, as `gh` does.
   `pr list` and `pr create` know only the repository open-goat/pequalnp-proofs,
@@ -53,6 +55,13 @@ def main():
               file=sys.stderr)
         return 4
     prs = json.load(open(PRS)) if os.path.exists(PRS) else []
+    if args[:3] == ["api", "-i", "user"]:
+        folder = os.environ.get("GH_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".config", "gh")
+        path = os.path.join(folder, "scopes")
+        scopes = open(path).read().strip() if os.path.exists(path) else "repo, read:org, workflow"
+        print("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-Oauth-Scopes: %s\r\n\r\n"
+              '{"login": "%s"}' % (scopes, who))
+        return 0
     if args[:2] == ["api", "user"]:
         print(who)
         return 0

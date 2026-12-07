@@ -4,7 +4,7 @@ driver for the site's own client, `tools/pnp.sh`, in the owner's clone of
 their fork of open-goat/pequalnp-proofs (the workspace). See SPEC.md.
 
     desk.py precondition --workspace W
-    desk.py next         --workspace W --level warmup|solid|hard|open
+    desk.py next         --workspace W --level L[,L...]   (L: warmup|solid|hard|open)
     desk.py beat         --workspace W --unit U
     desk.py release      --workspace W --unit U --reason R
     desk.py publish      --workspace W --unit U --candidate FILE
@@ -72,19 +72,21 @@ FETCH_S = 600          # git fetch of the proofs repository's main: a clone a da
                        # takes about 9,000 commits, which fetch checks and indexes in a few
                        # minutes
 GH_S = 60              # a gh command
+PROBE_S = 30           # lake --version in lean/ (a second when the toolchain is installed)
 NEXT_S = 120           # the script's next
 BEAT_S = 90            # the script's beat
 RELEASE_S = 60         # the script's release
 SUBMIT_S = 900         # the script's submit
 BUILD_MAX_S = 45 * 60  # the project's limit on a file, which bounds the script's check
 CHECK_MARGIN_S = 300   # the script's check besides the build
-GIT_CALLS_NEXT = 5     # git commands of each kind a command runs at most
+GIT_CALLS_NEXT = 15    # git commands of each kind a command runs at most (ten of them read
+                       # the pinned packages under lean/.lake/packages/)
 GIT_TREE_CALLS_NEXT = 5
 GIT_CALLS_PUBLISH = 30
 GIT_TREE_CALLS_PUBLISH = 6
 STOP_WAIT_S = 3        # between SIGTERM and the kill of a program over its limit
 RESERVE_S = 30         # the end of each budget, kept for bringing the workspace back to main
-BUDGET_S = {"precondition": 100, "next": 1300, "beat": 200, "release": 160, "publish": 5600}
+BUDGET_S = {"precondition": 100, "next": 1700, "beat": 200, "release": 160, "publish": 5600}
 DEADLINE = None        # time.monotonic() by which the command's programs have ended
 END = None             # DEADLINE with the reserve: when the workspace is back on main
 
@@ -115,6 +117,15 @@ TOOLS = (("git", "install git: https://git-scm.com"),
          ("curl", "install curl with the system's package manager"),
          ("python3", "install Python 3: https://www.python.org"),
          ("bash", "install bash with the system's package manager"))
+
+# GitHub refuses a push that adds or changes a file under .github/workflows/
+# unless the token has the `workflow` scope; a branch made on the proofs
+# repository's main does so whenever the fork's main is behind a change there.
+WORKFLOW_REFUSED = "to create or update workflow"
+WORKFLOW_HOW = ("give gh a token with the workflow scope: a classic personal access token with "
+                "the scopes repo, read:org and workflow (GitHub, Settings, Developer settings, "
+                "Personal access tokens, Tokens (classic)), signed in with gh auth login "
+                "--with-token%s")
 
 NO_REPLY = "@users.noreply.github.com"
 PUBLIC_EMAIL = "arf.pequalnp.publicEmail"
@@ -461,18 +472,60 @@ def desk_read(path, query):
 
 
 # ---- precondition ------------------------------------------------------------
+def credential(env):
+    """Where the token gh uses comes from: GH_TOKEN, which gh puts before any
+    stored sign-in, or the sign-in in gh's configuration directory."""
+    if env.get("GH_TOKEN"):
+        return "GH_TOKEN"
+    return "the sign-in in " + (env.get("GH_CONFIG_DIR") or "gh's default configuration directory")
+
+
 def gh_login(ws, env):
     ran = run(["gh", "api", "user", "--jq", ".login"], ws if os.path.isdir(ws) else None,
               env, GH_S)
     login = ran.out.strip()
     if ran.code != 0 or not LOGIN.fullmatch(login):
-        where = (" with the configuration in " + env["GH_CONFIG_DIR"]
-                 if "GH_CONFIG_DIR" in env else "")
-        raise Problem("gh is not signed in%s (gh api user: %s); sign in with gh auth login%s"
-                      % (where, ran.text() or "no login",
-                         " and GH_CONFIG_DIR=" + env["GH_CONFIG_DIR"]
-                         if "GH_CONFIG_DIR" in env else ""))
+        raise Problem("gh is not signed in with %s (gh api user: %s); %s"
+                      % (credential(env), ran.text() or "no login",
+                         "set GH_TOKEN to a valid token" if env.get("GH_TOKEN") else
+                         "sign in with gh auth login --with-token%s"
+                         % (" and GH_CONFIG_DIR=" + env["GH_CONFIG_DIR"]
+                            if "GH_CONFIG_DIR" in env else "")))
     return login
+
+
+def workflow_how(env):
+    """How to give gh a token with the workflow scope, where it reads one."""
+    if env.get("GH_TOKEN"):
+        return ("set GH_TOKEN to a classic personal access token with the scopes repo, read:org "
+                "and workflow (GitHub, Settings, Developer settings, Personal access tokens, "
+                "Tokens (classic))")
+    return WORKFLOW_HOW % (" and GH_CONFIG_DIR=" + env["GH_CONFIG_DIR"]
+                           if "GH_CONFIG_DIR" in env else "")
+
+
+def workflow_scope(ws, env, notes, problems):
+    """Whether the token gh uses may push changes to workflow files: the
+    scopes GitHub lists for it (`X-OAuth-Scopes` of `gh api -i user`) hold
+    `workflow`. A token whose scopes GitHub does not list (a fine-grained
+    one) is noted, not refused."""
+    ran = run(["gh", "api", "-i", "user"], ws, env, GH_S)
+    how = workflow_how(env)
+    m = re.search(r"^X-Oauth-Scopes:[ \t]*(.*?)[ \t]*\r?$", ran.out, re.M | re.I)
+    if ran.code != 0:
+        problems.append("the token's scopes cannot be read (gh api -i user: %s)" % ran.text())
+    elif m is None:
+        notes.append("GitHub lists no scopes for the token gh uses (a fine-grained token?): "
+                     "publishing needs it to have Contents and Workflows read and write on the "
+                     "fork, or GitHub refuses the push of a unit's branch whenever the fork is "
+                     "behind a change to .github/workflows/ upstream")
+    else:
+        scopes = [x.strip() for x in m.group(1).split(",") if x.strip()]
+        if "workflow" not in scopes:
+            problems.append("the token gh uses (from %s) has the scopes %s and not workflow; GitHub refuses "
+                            "the push of a unit's branch whenever the fork is behind a change to "
+                            ".github/workflows/ upstream. To fix: %s"
+                            % (credential(env), ", ".join(scopes) or "none", how))
 
 
 def origin_of(ws, env):
@@ -535,7 +588,8 @@ def account(ws, env, login, answer, problems):
 
 def precondition(ws):
     env = environment(ws)
-    problems, answer = [], {"workspace": ws, "gh_config_dir": env.get("GH_CONFIG_DIR")}
+    problems, answer = [], {"workspace": ws, "gh_config_dir": env.get("GH_CONFIG_DIR"),
+                            "credential": credential(env)}
     missing = [{"tool": name, "how": how} for name, how in TOOLS
                if shutil.which(name, path=env.get("PATH", os.defpath)) is None]
     answer["missing_tools"] = missing
@@ -555,6 +609,13 @@ def precondition(ws):
         problems.append(str(exc))
         return answer, problems
     account(ws, env, login, answer, problems)
+    if login is not None:
+        workflow_scope(ws, env, answer["notes"], problems)
+    if not any(m["tool"] == "lake" for m in missing):
+        try:
+            pins_installed(ws, env)
+        except Problem as exc:
+            problems.append(str(exc).replace("; nothing was taken", "").replace(" Nothing was taken.", ""))
     try:
         answer["script_sha256"] = sha256_file(script(ws))
     except (Problem, OSError) as exc:
@@ -671,19 +732,54 @@ def unrecorded(last):
     return ""
 
 
-def next_(ws, level):
+def next_(ws, levels):
     env = environment(ws)
     clone(ws, env)
     moved = set_aside(ws, env)
     try:
-        return next_unit(ws, env, level, moved)
+        return next_unit(ws, env, levels, moved)
     except Problem as exc:
         if moved:
             raise Problem(with_note(str(exc), moved)) from None
         raise
 
 
-def next_unit(ws, env, level, moved):
+def pins_installed(ws, env):
+    """Refuse unless Lean and the packages lean/lake-manifest.json pins are
+    the ones installed: `lake --version` answers in lean/ (elan has the
+    toolchain lean/lean-toolchain names) and each git package's checkout under
+    lean/.lake/packages/ is at its pinned revision. Otherwise a build would
+    fetch and compile Mathlib from source, past every check's limit."""
+    lean = os.path.join(ws, "lean")
+    ran = run(["lake", "--version"], lean, env, PROBE_S)
+    if ran.code != 0:
+        raise Problem("lake --version fails in %s, so no check can run Lean: the toolchain "
+                      "lean/lean-toolchain names is not installed, or cannot be run here (a "
+                      "sandboxed session needs to read ~/.elan and run ~/.elan/toolchains; see "
+                      "docs/USING.md); nothing was taken: %s" % (lean, ran.text()))
+    try:
+        with open(os.path.join(lean, "lake-manifest.json"), encoding="utf-8") as f:
+            packages = json.load(f).get("packages") or []
+    except (OSError, ValueError, AttributeError) as exc:
+        raise Problem("lean/lake-manifest.json cannot be read: %s" % exc)
+    stale = []
+    for p in packages:
+        if not (isinstance(p, dict) and p.get("type") == "git" and isinstance(p.get("rev"), str)
+                and isinstance(p.get("name"), str) and re.fullmatch(r"[A-Za-z0-9_.-]+", p["name"])):
+            continue
+        here = os.path.join(lean, ".lake", "packages", p["name"])
+        head = git(here, env, "rev-parse", "HEAD") if os.path.isdir(here) else None
+        if head is None or head.code != 0 or head.out.strip() != p["rev"]:
+            stale.append(p["name"])
+    if stale:
+        raise Problem("the packages installed under lean/.lake/packages/ are not the ones "
+                      "lean/lake-manifest.json pins (%s): the proofs repository has moved its Lean "
+                      "setup, and a build would compile them from source. Nothing was taken. Run "
+                      "tools/pnp.sh setup in %s, where ~/.elan and ~/.cache are writable (outside "
+                      "a sandbox); it fetches their build" % (", ".join(stale), ws))
+
+
+def next_unit(ws, env, levels, moved):
     """`next` once the unit files no unit names are set aside (`moved`)."""
     dirty = [path for path in differing(ws, env) if not path.startswith(".pnp/")]
     if dirty:
@@ -709,8 +805,25 @@ def next_unit(ws, env, level, moved):
         raise Problem("main is not %s's main once brought up to date: it holds commits of its "
                       "own; nothing was taken. Move them to another branch, then ask again"
                       % UPSTREAM_REPO)
+    pins_installed(ws, env)
     pnp = script(ws)
     script_sha = sha256_file(pnp)
+    waits, said = [], []
+    for i, level in enumerate(levels):
+        if i:
+            time.sleep(PAUSE_S)
+        answer = taken_at(ws, env, pnp, level, moved, script_sha, head)
+        if answer.get("unit") is not None or "stop" in answer:
+            return answer
+        waits.append(answer["retry_after_s"])
+        said.append("%s: %s" % (level, answer["said"]))
+    return {"unit": None, "retry_after_s": min(waits),
+            "detail": with_note("; ".join(said), moved), "set_aside": moved}
+
+
+def taken_at(ws, env, pnp, level, moved, script_sha, head):
+    """Ask the desk, through the script, for a unit at `level`: the unit's
+    answer, a stop, or {"unit": None, "retry_after_s", "said"}."""
     last_path = os.path.join(ws, ".pnp", ".last.json")
     if os.path.exists(last_path):
         os.remove(last_path)
@@ -739,8 +852,7 @@ def next_unit(ws, env, level, moved):
         raise Problem("the script's next failed (exit %s); nothing was taken: %s%s"
                       % (ran.code, ran.text(), unrecorded(last)))
     if not gap:
-        return {"unit": None, "retry_after_s": retry_after(last, ran.out),
-                "detail": with_note(ran.text(), moved), "set_aside": moved}
+        return {"unit": None, "retry_after_s": retry_after(last, ran.out), "said": ran.text()}
     if unit is None or not os.path.exists(os.path.join(ws, ".pnp", unit + ".json")):
         raise Problem("the script's next exited 0 but left no unit the pack can read: %s%s"
                       % (ran.text(), unrecorded(last)))
@@ -1088,18 +1200,36 @@ def publish(ws, unit, candidate_path):
         return {"reference": None, "detail": detail,
                 "settled": "the desk withdrew unit %s or it is no longer open; nothing was "
                            "sent: %s" % (unit, said)}, 0
+    if WORKFLOW_REFUSED in said:
+        return {"reference": None,
+                "detail": "GitHub refused the push of branch %s: the fork's main is behind a "
+                          "change to .github/workflows/ on %s, and the token gh uses lacks the "
+                          "workflow scope. Either %s, or press Sync fork on the fork's page on "
+                          "github.com (which brings the fork's main up to date and needs no "
+                          "scope), then publish again: %s"
+                          % (unit, UPSTREAM_REPO, workflow_how(env), detail)}, 1
     return {"reference": None,
             "detail": "the script's submit failed (exit %s) and no pull request from %s:%s "
                       "was found: %s" % (sent.code, login, unit, detail)}, 1
 
 
 # ---- the command line --------------------------------------------------------
+def levels_of(text):
+    """The desk's levels a tier asks at, in order: one, or several joined by
+    commas."""
+    found = text.split(",")
+    if not all(level in LEVELS for level in found) or len(set(found)) != len(found):
+        raise argparse.ArgumentTypeError("%r is not one or more of %s, joined by commas"
+                                         % (text, ", ".join(LEVELS)))
+    return found
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="desk.py")
     parser.add_argument("command", choices=("precondition", "next", "beat", "release",
                                             "publish"))
     parser.add_argument("--workspace", required=True)
-    parser.add_argument("--level", choices=LEVELS)
+    parser.add_argument("--level", type=levels_of)
     parser.add_argument("--unit")
     parser.add_argument("--reason", choices=REASONS)
     parser.add_argument("--candidate")

@@ -4,9 +4,8 @@
 No test here runs a real Lean: the checker runs against a stand-in Lake
 (packs/pequalnp/fixtures/standin/lake) that answers from marker words in the
 candidate, so these tests show which questions the checker asks and how it
-maps the answers, not that Lean gives those answers; the checks to make on the
-owner's real workspace are listed in packs/pequalnp/SPEC.md, "On the owner's
-real workspace, first".
+maps the answers, not that Lean gives those answers; what a real Lean was
+seen to answer is recorded in packs/pequalnp/SPEC.md, "The checker", step 7.
 
 Each test builds a stand-in world in a temporary directory: the proofs
 repository (`upstream.git`) and the owner's fork of it (`fork.git`), both
@@ -102,6 +101,7 @@ class World:
         (self.seed / "lean").mkdir()
         (self.seed / "lean" / "lakefile.lean").write_text("-- the proofs' Lake project\n")
         (self.seed / "lean" / ".gitignore").write_text(".lake/\n")
+        (self.seed / "lean" / "lake-manifest.json").write_text('{"version": "1.1.0", "packages": []}\n')
         (self.seed / "README.md").write_text("pequalnp proofs\n")
         outside = self.seed / "lean" / "PEqualNP" / "Outside"
         outside.mkdir(parents=True)
@@ -248,8 +248,9 @@ def test_the_pack_validates():
     pack = load_pack(PACK)
     assert hashlib.sha256(pack.checker_path.read_bytes()).hexdigest() == pack.checker_sha256
     assert len(pack.checker_authors) >= 2
-    assert pack.tiers() == ["warmup", "solid", "hard", "open"]
-    assert all(pack.sourced(t) and pack.source_params(t) == {"level": t} for t in pack.tiers())
+    assert pack.tiers() == ["any", "warmup", "solid", "hard", "open"]
+    assert all(pack.sourced(t) and pack.source_params(t) == {"level": t} for t in pack.tiers()[1:])
+    assert pack.source_params("any") == {"level": "solid,hard,warmup"}
     assert pack.standing_acceptance and pack.publish is not None
     assert pack.workspace.path == "workspace/pequalnp-proofs"
     assert pack.source.reasons[-1] == "other"
@@ -259,9 +260,36 @@ def test_the_pack_validates():
     assert set(pack.source.params) >= {"file", "module", "statement_sha256", "imports", "level",
                                        "kind", "points", "commit", "unit_id"}
     assert "HOME" in pack.source.env and "HOME" in pack.publish.env and "HOME" in pack.check_env
+    assert "GH_TOKEN" in pack.source.env and "GH_TOKEN" in pack.publish.env
+
+
+# ---- precondition ------------------------------------------------------------
+def test_the_precondition_refuses_a_token_without_the_workflow_scope(world):
+    code, answer = desk(world, "precondition")
+    assert code == 0 and answer["ok"] is True, answer
+    (world.home / ".config" / "gh" / "scopes").write_text("gist, read:org, repo")
+    code, answer = desk(world, "precondition")
+    assert code == 1 and any("not workflow" in p for p in answer["problems"]), answer
 
 
 # ---- next --------------------------------------------------------------------
+def test_any_asks_each_level_in_turn_and_takes_the_first_unit(world):
+    world.desk(next=[{"status": 200, "body": {"gap": None, "retry_after_s": 90}}, gap(level="hard")])
+    code, answer = desk(world, "next", "--level", "solid,hard,warmup")
+    assert code == 0 and answer["unit"]["params"]["level"] == "hard", answer
+    asked = [c["query"]["level"] for c in world.script_calls("next")]
+    assert asked == ["solid", "hard"]
+
+
+def test_next_takes_nothing_when_the_pinned_packages_are_not_installed(world):
+    world.commit_upstream("move Mathlib", {"lean/lake-manifest.json": json.dumps({
+        "version": "1.1.0", "packages": [{"name": "mathlib", "type": "git", "rev": "f" * 40}]})})
+    world.desk(next=[gap()])
+    code, answer = desk(world, "next", "--level", "solid")
+    assert code == 1 and "mathlib" in answer["problem"] and "tools/pnp.sh setup" in answer["problem"]
+    assert world.script_calls("next") == []
+
+
 def test_a_stop_notice_answers_stop_naming_it(world):
     world.commit_upstream("stop", {"STOP": "Paused for maintenance\n"})
     world.desk(next=[gap()])
@@ -312,6 +340,15 @@ def test_publish_checks_the_account_again_before_sending(world):
     assert world.prs() == [] and world.script_calls("submit") == []
     assert not world.git("--git-dir", str(world.fork), "branch", "--list", UNIT, cwd=world.root)
     assert world.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_a_push_refused_for_the_workflow_scope_names_the_fix(world):
+    take(world)
+    (world.control / "push-refused").write_text("")
+    code, answer = publish(world, proof())
+    assert code == 1 and answer["reference"] is None, answer
+    assert "workflow scope" in answer["detail"] and "Sync fork" in answer["detail"], answer
+    assert world.prs() == [] and world.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
 
 
 def test_a_unit_no_longer_open_is_settled(world):
@@ -389,8 +426,9 @@ def test_inner_limits_add_up_to_less_than_each_commands_limit():
                    + d.GIT_CALLS_PUBLISH * d.GIT_S + d.GIT_TREE_CALLS_PUBLISH * d.GIT_TREE_S)
     assert d.RESERVE_S > 0  # kept for bringing the workspace back to main
     assert publish_sum + d.RESERVE_S <= d.BUDGET_S["publish"] < manifest["publish"]["timeout_s"]
-    next_sum = (d.FETCH_S + d.NEXT_S + d.RELEASE_S + d.GIT_CALLS_NEXT * d.GIT_S
-                + d.GIT_TREE_CALLS_NEXT * d.GIT_TREE_S)
+    levels = 3  # the most a tier asks at (any)
+    next_sum = (d.FETCH_S + d.PROBE_S + levels * d.NEXT_S + (levels - 1) * d.PAUSE_S + d.RELEASE_S
+                + d.GIT_CALLS_NEXT * d.GIT_S + d.GIT_TREE_CALLS_NEXT * d.GIT_TREE_S)
     assert next_sum + d.RESERVE_S <= d.BUDGET_S["next"] < manifest["source"]["timeout_s"]
     beat_sum = d.BEAT_S + 2 * (d.PAUSE_S + d.READ_TIMEOUT_S)
     assert beat_sum <= d.BUDGET_S["beat"] < manifest["source"]["timeout_s"]
