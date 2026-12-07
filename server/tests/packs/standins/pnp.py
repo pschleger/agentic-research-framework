@@ -357,6 +357,12 @@ def submit(unit):
         say("refused: never change a file that is already on main.")
         say("this pull request would change:\n" + changed)
         sys.exit(1)
+    if os.path.exists(os.path.join(CONTROL, "push-refused")):  # GitHub, for a token without
+        say("To https://github.com/tester/pequalnp-proofs.git\n ! [remote rejected] %s -> %s "  # workflow
+            "(refusing to allow an OAuth App to create or update workflow "
+            "`.github/workflows/authoritative.yml` without `workflow` scope)\nerror: failed to "
+            "push some refs" % (unit, unit))
+        sys.exit(1)
     git("push", "-q", "-u", "origin", unit)
     lease = d.get("lease", {}).get("id", "")
     body = "Lease: %s\n" % lease if lease else ""

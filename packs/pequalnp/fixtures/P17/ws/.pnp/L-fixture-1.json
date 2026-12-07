@@ -1,0 +1,19 @@
+{
+ "gap": {
+  "id": "L-fixture-1",
+  "file": "lean/PEqualNP/Outside/L_fixture_1.lean",
+  "module": "PEqualNP.Outside.L_fixture_1",
+  "imports": [],
+  "statement": "letI : ∀ p : Prop, Decidable p := Classical.propDecidable\n∀ n : ℕ, n + 0 = n",
+  "title": "A fixture's unit"
+ },
+ "lease": {
+  "id": "lease-fixture-1",
+  "expires_at": "2030-01-01T00:00:00Z",
+  "terms": {
+   "level": "warmup",
+   "kind": "prove",
+   "points": 1
+  }
+ }
+}

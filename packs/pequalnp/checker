@@ -11,7 +11,8 @@ error. In order:
 
 1. The workspace is the clone at the unit's commit (HEAD); `git status`
    shows no change but F and `.pnp/`; the script's state file for the unit
-   describes the unit the record holds. Otherwise: error.
+   describes the unit the record holds. Otherwise: error. Its statement, as
+   the desk gave it, is the one step 7 elaborates.
 2. Differing content already in F is set aside as
    `.pnp/set-aside/<U>-<UTC time>.draft`, never over another; F and the
    folder must not be symlinks. The candidate is written to F and the
@@ -28,16 +29,19 @@ error. In order:
    refuses: FORB and the import rules): a candidate that breaks them is
    malformed.
 6. S, the statement in the last line-start `theorem M : (S) :=`, normalised,
-   hashes to H. Otherwise: malformed.
-7. In a temporary directory, with names of random suffix: a file that
-   imports only Mathlib and the unit's imports and holds
-   `def ArfUnitStatement_<x> : Prop := (<S normalised>)`, compiled to an
-   .olean; and a file that imports it and M and holds
+   hashes to H. Otherwise: malformed. S is used for nothing else.
+7. The desk's statement, normalised, hashes to H (otherwise: error). In a
+   temporary directory, with names of random suffix: a file that imports
+   only Mathlib and the unit's imports and holds
+   `def ArfUnitStatement_<x> : Prop := (` and `)` around the desk's
+   statement, its line breaks and indentation as the desk gave them (Lean's
+   `let` and `letI` end at a line break), compiled to an .olean; and a file that imports it and M and holds
    `theorem ArfCheck_<x> : ArfUnitStatement_<x> := @_root_.M` and
    `#print axioms ArfCheck_<x>`. The first failing is an error. The second
-   failing with an error at the theorem and none at its imports is malformed
-   (M does not have the statement, elaborated by itself, as its type); any
-   other failure of it is an error. An axiom beyond propext,
+   failing with a type mismatch at the theorem and no error at its imports is
+   malformed (M does not have the statement, elaborated by itself, as its
+   type); any other failure of it, a timeout or a universe error at the
+   theorem among them, is an error. An axiom beyond propext,
    Classical.choice and Quot.sound is malformed.
 
 Every program runs as an argv list without a shell, in this program's own
@@ -252,9 +256,10 @@ def as_unit_left(opts, ws):
     try:
         with open(state, encoding="utf-8") as f:
             gap = json.load(f)["gap"]
+        given = gap["statement"]
         described = {"id": gap["id"], "file": gap["file"], "module": gap["module"],
                      "imports": ",".join(gap.get("imports") or []),
-                     "statement": statement_sha256(gap["statement"])}
+                     "statement": statement_sha256(given)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Verdict(ERROR, "the script's state file for the unit, .pnp/%s.json, cannot be "
                              "read: %r" % (opts.unit, exc))
@@ -265,6 +270,7 @@ def as_unit_left(opts, ws):
         raise Verdict(ERROR, "the script's state file for the unit, .pnp/%s.json, does not "
                              "describe the unit the record holds (%s)"
                       % (opts.unit, ", ".join(differ)))
+    return given
 
 
 def read(path):
@@ -436,9 +442,11 @@ def format_refusals(text, imports):
     return found
 
 
-def statement_of(opts, text):
-    """Step 6: the text S of the last line-start `theorem M : (S) :=`, whose
-    normalised hash is the record's."""
+def statement_states(opts, text):
+    """Step 6: the text S of the last line-start `theorem M : (S) :=`,
+    normalised, hashes to the record's statement_sha256. S is not elaborated:
+    two texts with the same normalisation can parse differently, since Lean's
+    `let` and `letI` end at a line break."""
     starts = [m.start() for m in re.finditer(
         r"^theorem[ \t]+" + re.escape(opts.module) + r"(?![A-Za-z0-9_'!?.])", text, re.M)]
     if not starts:
@@ -460,7 +468,6 @@ def statement_of(opts, text):
         raise Verdict(MALFORMED, "the theorem %s does not state the unit's statement: the text "
                                  "in its parentheses, normalised, does not hash to the recorded "
                                  "statement_sha256" % opts.module, stated=tail(stated))
-    return stated
 
 
 def lean(opts, env, tmp, module, source, olean):
@@ -479,11 +486,15 @@ def lean(opts, env, tmp, module, source, olean):
     return run(argv + [path], os.path.join(opts.workspace, "lean"), env, LEAN_S)
 
 
-def proves_the_statement(opts, stated, env):
-    """Step 7: Lean gives M the statement, elaborated where nothing the
-    candidate declares exists, as its type; its axioms are Lean's standard
-    ones. The names are new on every run, so that nothing found on LEAN_PATH
-    or declared by the candidate stands in for them."""
+def proves_the_statement(opts, given, env):
+    """Step 7: Lean gives M the desk's statement `given`, elaborated where
+    nothing the candidate declares exists, as its type; its axioms are Lean's
+    standard ones. The statement is written as the desk gave it, line breaks
+    and indentation kept. The names are new on every run, so that nothing
+    found on LEAN_PATH or declared by the candidate stands in for them."""
+    if statement_sha256(given) != opts.statement_sha256:
+        raise Verdict(ERROR, "the desk's statement in .pnp/%s.json, normalised, does not hash to "
+                             "the recorded statement_sha256" % opts.unit)
     suffix = secrets.token_hex(8)
     statement, theorem = "ArfUnitStatement_" + suffix, "ArfCheck_" + suffix
     imports = ["Mathlib"] + [m for m in opts.imports.split(",") if m]
@@ -492,8 +503,8 @@ def proves_the_statement(opts, stated, env):
         code, out, err = lean(
             opts, env, tmp, statement,
             "".join("import %s\n" % m for m in imports)
-            + "\nset_option autoImplicit false\n\ndef %s : Prop := (%s)\n"
-            % (statement, normalised(stated)), olean=True)
+            + "\nset_option autoImplicit false\n\ndef %s : Prop := (\n%s\n)\n"
+            % (statement, given), olean=True)
         if code != 0:
             raise Verdict(ERROR, "the unit's statement could not be elaborated by itself, with "
                                  "only Mathlib and the unit's imports (lake env lean %s)"
@@ -510,7 +521,9 @@ def proves_the_statement(opts, stated, env):
     if code != 0:
         lines = {int(n) for n in re.findall(re.escape(theorem) + r"\.lean:([0-9]+):[0-9]+: error",
                                             out + err)}
-        if 4 in lines and not lines & {1, 2}:
+        mismatch = re.search(re.escape(theorem) + r"\.lean:4:[0-9]+: error: [Tt]ype mismatch",
+                             out + err)
+        if mismatch and not lines & {1, 2}:
             raise Verdict(MALFORMED, "the theorem %s does not have the unit's statement as its "
                                      "type: the statement, elaborated in a file that imports only "
                                      "Mathlib and the unit's imports, is not the type Lean gives "
@@ -543,7 +556,7 @@ def checked(opts, notes):
     env = environment(opts)
     with open(opts.candidate, "rb") as f:
         candidate = f.read()
-    as_unit_left(opts, Workspace(opts.workspace, env))
+    given = as_unit_left(opts, Workspace(opts.workspace, env))
     written_and_tidy(opts, candidate, env, notes)
     try:
         text = candidate.decode("utf-8")
@@ -556,8 +569,8 @@ def checked(opts, notes):
     if refused:
         raise Verdict(MALFORMED, "the candidate breaks the site's format rules: %s"
                       % "; ".join(refused[:20]))
-    stated = statement_of(opts, text)
-    found = proves_the_statement(opts, stated, env)
+    statement_states(opts, text)
+    found = proves_the_statement(opts, given, env)
     return {"reason": "the script's check builds the file, its last theorem %s states the "
                       "unit's statement, Lean gives the theorem that statement, elaborated by "
                       "itself, as its type, and it depends on no axiom beyond Lean's standard "

@@ -14,7 +14,9 @@ directory):
                               the file.
     lake env lean -R <root> -o <out> <File>
                               "elaborates" `def <Name> : Prop := (S)` in File
-                              (an error when S holds standin_elab_error) and
+                              (an error when S holds standin_elab_error, or
+                              when a `let` or `letI` binding in S is not
+                              ended by a line break or `;`, as in Lean) and
                               writes to <out> the module's name (File's path
                               from <root>) and S, normalised.
     lake env lean <File>      for a File that imports a module written as
@@ -117,6 +119,20 @@ def olean(name):
     return None
 
 
+def unterminated_binding(statement):
+    """The line of `statement` on which a `let` or `letI` binding's `:=` is
+    followed, before the line ends and with no `;`, by another `let`, `letI`
+    or `∀`: Lean ends such a binding at a line break or `;` only, and reports
+    "expected ';' or line break". A model, not Lean's parser: it misses most
+    such errors and refuses a `∀` inside a one-line value."""
+    for number, line in enumerate(statement.split("\n")):
+        m = re.search(r"(?<![A-Za-z0-9_])letI?(?![A-Za-z0-9_']).*?:=", line)
+        if m and re.search(r"(?<![A-Za-z0-9_])(letI?(?![A-Za-z0-9_'])|∀)",
+                           line[m.end():].split(";")[0]):
+            return number
+    return None
+
+
 def compile_statement(path, root, out):
     text = open(path, encoding="utf-8").read()
     m = re.search(r"^def[ \t]+(\S+)[ \t]+:[ \t]+Prop[ \t]+:=[ \t]+\(", text, re.M)
@@ -127,6 +143,11 @@ def compile_statement(path, root, out):
     if statement is None or holds(statement, "standin_elab_error"):
         line = text.count("\n", 0, m.start()) + 1
         print("%s:%d:%d: error: unknown identifier 'standin_elab_error'" % (path, line, m.end()))
+        return 1
+    unended = unterminated_binding(statement)
+    if unended is not None:
+        line = text.count("\n", 0, m.end()) + 1 + unended
+        print("%s:%d:0: error: expected ';' or line break" % (path, line))
         return 1
     name = os.path.relpath(path, root)[:-len(".lean")].replace(os.sep, ".")
     with open(out, "w") as f:
@@ -174,7 +195,7 @@ def check_file(path):
         if any(holds(module, w) for w in CHANGES_MEANING):
             meaning += " [as the module's declarations make it read]"
         if meaning != defined["statement"]:
-            print("%s:%d:30: error: type mismatch\n  @%s\nhas type\n  %s : Prop\nbut is expected "
+            print("%s:%d:30: error: Type mismatch\n  @%s\nhas type\n  %s : Prop\nbut is expected "
                   "to have type\n  %s : Prop" % (path, number, unit, meaning, name))
             return 1
         checks[check] = unit

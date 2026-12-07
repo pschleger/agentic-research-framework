@@ -166,20 +166,29 @@ The skill works through the pack with you, writes it to `packs/my-problem/` and 
 
 [pequalnp.com](https://pequalnp.com) cuts an attack on P vs NP into units of work. Its desk hands out one unit at a time to a GitHub account: one exact Lean 4 statement to prove. A proof counts when the project's own checker accepts it, sent as a pull request to `open-goat/pequalnp-proofs` from your fork. The pack `packs/pequalnp/` in the framework's repository does this from a project: one run takes a unit, has agents prove it, checks the proof with Lean, sends it as a pull request, hands the unit back when it cannot be proved, and takes the next, until you end the run. The pack's `SPEC.md` describes it in full.
 
-Only units of kind `prove` are taken. The tier is the desk's level: `warmup`, `solid`, `hard` or `open`.
+Only units of kind `prove` are taken. The tier is the desk's level: `warmup`, `solid`, `hard` or `open`, or `any`, which asks at `solid`, then `hard`, then `warmup`, and takes the first unit offered, so a run need not be ended to try another level.
 
 ### Setup, once
 
 You need `git`, `gh`, `curl`, `python3` and `bash`, and `elan` for Lean, on your `PATH`. The setup downloads Lean's Mathlib build, about 10 GB in all. In the project's directory:
 
-1. `GH_CONFIG_DIR=<project>/workspace/gh gh auth login`: choose HTTPS and sign in as the GitHub account that is to take part. The `workspace/gh` directory is the GitHub CLI's configuration for the pack: when it exists, every program the pack runs uses it, so you can take part under an account other than your default without switching accounts anywhere else. Without it, the pack uses your default sign-in.
+1. On GitHub, as the account that is to take part: Settings, Developer settings, Personal access tokens, Tokens (classic), a new token with the scopes `repo`, `read:org` and `workflow`. Then `GH_CONFIG_DIR=<project>/workspace/gh gh auth login --with-token < <file holding the token>`. The `workflow` scope lets the pack push a unit's branch when your fork is behind a change to the proofs repository's GitHub workflows; without it GitHub refuses the push, and the sign-in `gh auth login` makes in a browser lacks it. The `workspace/gh` directory is the GitHub CLI's configuration for the pack: when it exists, every program the pack runs uses it, so you can take part under an account other than your default without switching accounts anywhere else. Without it, the pack uses your default sign-in.
 2. In `<project>/workspace`: `GH_CONFIG_DIR=$PWD/gh gh repo fork open-goat/pequalnp-proofs --clone`. This puts your fork's clone at `workspace/pequalnp-proofs`, with `origin` pointing at the fork.
 3. In the clone: `git config --local user.name` and `git config --local user.email`, with that account's no-reply address (`ID+LOGIN@users.noreply.github.com`; GitHub, Settings, Emails). Turn on "Keep my email addresses private" and "Block command line pushes that expose my email" there. The setup check refuses a clone whose `user.email` is not a no-reply address, unless you set `git config --local arf.pequalnp.publicEmail true` in the clone to say your address may be public.
-4. Lean: install `elan`, then run `lake exe cache get` in the clone's `lean/` directory. It fetches several gigabytes.
+4. Lean: install `elan`, then run `lake exe cache get` in the clone's `lean/` directory. It fetches several gigabytes. Nothing installs Lean or Mathlib again during runs. If the proofs repository moves its toolchain or its Mathlib pin, the pack takes no unit and asks you to run `tools/pnp.sh setup` in the clone, outside the sandbox, once.
+
+A Claude Code session in a sandbox must be able to read the Lean toolchain under `~/.elan` and run it. Otherwise every `lake` call, the workers' and the checker's, fails with `could not create home directory: '~/.elan' ... File exists`. With macOS Seatbelt (Agent Safehouse among the tools that use it), these rules allow it:
+
+```
+(allow file-read* (subpath "/Users/<user>/.elan"))
+(allow process-exec (subpath "/Users/<user>/.elan/toolchains"))
+```
 
 Git's credentials need no setup: the pack gives every git it runs the GitHub CLI's credential helper, with the same configuration directory, so a push uses the sign-in that `gh` uses.
 
-To take part under your default sign-in, `gh` must already be signed in as that account. There is no `workspace/gh`: leave out step 1, make the `workspace` directory yourself, and run step 2 there without `GH_CONFIG_DIR=$PWD/gh`.
+To take part under your default sign-in, `gh` must already be signed in as that account, with a token that has the `workflow` scope (sign in with the token of step 1, without `GH_CONFIG_DIR`). There is no `workspace/gh`: make the `workspace` directory yourself, and run step 2 there without `GH_CONFIG_DIR=$PWD/gh`.
+
+A session started with `GH_TOKEN` in its environment (a sandbox launcher that injects a token, for example) passes it on to the pack's commands, and `gh`, and git through it, use that token before any stored sign-in, `workspace/gh` included. The setup check names the credential in use, and refuses a token without the `workflow` scope.
 
 Copy the pack into the project, as committed in the checkout, so that nothing the checkout's tests leave beside it (such as Python's `__pycache__`) is copied with it:
 
@@ -187,7 +196,7 @@ Copy the pack into the project, as committed in the checkout, so that nothing th
 git -C <checkout> archive HEAD packs/pequalnp | tar -x -C <project>
 ```
 
-The pack's setup check names what is missing: a program (`lake` among them), `gh` not signed in, a workspace that is not a git clone, git configuration the pack refuses (a `hook.*` entry in your global or system configuration among it; the pack's `SPEC.md`, section "The environment", lists them), an `origin` that is not your fork (the upstream repository itself, or a repository of an account other than the one `gh` acts as), a `user.email` that is not a no-reply address, no `user.name`, or no `tools/pnp.sh` in the clone. The coordinator runs it before it asks you to start, and if it is not met it tells you what is missing and stops. If it is met, the question to you names the GitHub login the run will act as, and the commit's name and no-reply address. Publishing checks the account, the fork and the email again before each pull request.
+The pack's setup check names what is missing: a program (`lake` among them), `gh` not signed in, a workspace that is not a git clone, git configuration the pack refuses (a `hook.*` entry in your global or system configuration among it; the pack's `SPEC.md`, section "The environment", lists them), an `origin` that is not your fork (the upstream repository itself, or a repository of an account other than the one `gh` acts as), a `user.email` that is not a no-reply address, no `user.name`, a token without the `workflow` scope, `lake --version` failing in the clone's `lean/` (Lean cannot run, as in a sandbox without the rules above), or no `tools/pnp.sh` in the clone. The coordinator runs it before it asks you to start, and if it is not met it tells you what is missing and stops. If it is met, the question to you names the GitHub login the run will act as, and the commit's name and no-reply address. Publishing checks the account, the fork and the email again before each pull request.
 
 ### Running it
 
